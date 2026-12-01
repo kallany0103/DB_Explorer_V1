@@ -232,7 +232,7 @@ def sync_servicenow_table(
     password = conn_data.get("password", "")
 
     if progress_callback:
-        progress_callback(f"Syncing '{table_name}' from ServiceNow...")
+        progress_callback(f"Syncing '{table_name}' from ServiceNow")
 
     pipeline = dlt.pipeline(
         pipeline_name=f"sn_v2_{conn_id}",
