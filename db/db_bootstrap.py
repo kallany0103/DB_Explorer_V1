@@ -68,9 +68,11 @@ SCHEMA_STATEMENTS = (
         service_url TEXT,
         file_path TEXT,
         config_json TEXT,
-        server_name TEXT,
-        fdw_name TEXT DEFAULT 'postgres_fdw',
-        status TEXT DEFAULT 'ACTIVE',
+        linked_connection_id INTEGER,
+        alias TEXT,
+        sync_mode TEXT DEFAULT 'live',
+        read_only INTEGER DEFAULT 1,
+        options_json TEXT DEFAULT '{}',
         FOREIGN KEY (connection_id) REFERENCES usf_connections(id) ON DELETE CASCADE
     )
     """,
@@ -146,10 +148,16 @@ def ensure_hierarchy_db():
                 cur = conn.cursor()
                 cur.execute("PRAGMA table_info(usf_data_sources)")
                 existing_cols = {row[1] for row in cur.fetchall()}
-                if "server_name" not in existing_cols:
-                    conn.execute("ALTER TABLE usf_data_sources ADD COLUMN server_name TEXT")
-                if "fdw_name" not in existing_cols:
-                    conn.execute("ALTER TABLE usf_data_sources ADD COLUMN fdw_name TEXT DEFAULT 'postgres_fdw'")
+                if "linked_connection_id" not in existing_cols:
+                    conn.execute("ALTER TABLE usf_data_sources ADD COLUMN linked_connection_id INTEGER")
+                if "alias" not in existing_cols:
+                    conn.execute("ALTER TABLE usf_data_sources ADD COLUMN alias TEXT")
+                if "sync_mode" not in existing_cols:
+                    conn.execute("ALTER TABLE usf_data_sources ADD COLUMN sync_mode TEXT DEFAULT 'live'")
+                if "read_only" not in existing_cols:
+                    conn.execute("ALTER TABLE usf_data_sources ADD COLUMN read_only INTEGER DEFAULT 1")
+                if "options_json" not in existing_cols:
+                    conn.execute("ALTER TABLE usf_data_sources ADD COLUMN options_json TEXT DEFAULT '{}'")
             except Exception as e:
                 print(f"Migration check error: {e}")
 
@@ -193,7 +201,7 @@ def ensure_hierarchy_db():
 
             conn.commit()
     except sqlite.OperationalError as e:
-        print(f"Database I/O error: {e}. Attempting to recover...")
+        print(f"Database I/O error: {e}. Attempting to recover")
         bundled_db = get_bundled_path("databases/hierarchy.db")
         same_file = (
             os.path.normpath(bundled_db) == os.path.normpath(DB_FILE)
