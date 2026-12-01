@@ -145,7 +145,7 @@ def _preview_note() -> QPixmap:
     p.drawText(8, 20, "Note")
     p.setPen(QPen(QColor("#9CA3AF")))
     p.setFont(QFont("Segoe UI Variable", 7))
-    p.drawText(8, 36, "Type your note...")
+    p.drawText(8, 36, "Type your note")
     p.end()
     return _to_pix(img)
 
