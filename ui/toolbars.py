@@ -33,7 +33,7 @@ class NavigationHeader(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(34)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 2)
+        layout.setContentsMargins(0, 3, 0, 2)
         layout.setSpacing(4)
 
         self.button_group = QButtonGroup(self)
@@ -83,7 +83,7 @@ class WorksheetToolbar(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setContentsMargins(0, 3, 0, 3)
         layout.setSpacing(6)
 
         # Open
@@ -705,7 +705,7 @@ class ProcessFilterBar(QWidget):
         layout.addStretch()
         
         # Search Field
-        self.search_edit = SearchBox("Search processes...")
+        self.search_edit = SearchBox("Search processes")
         self.search_edit.setFixedHeight(26)
         self.search_edit.setMinimumWidth(180)
         self.search_edit.setMaximumWidth(220)
