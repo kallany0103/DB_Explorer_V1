@@ -61,7 +61,10 @@ def open_sql_file(main_window):
             with open(file_name, "r", encoding="utf-8") as f:
                 content = f.read()
                 editor.setPlainText(content)
+                editor.document().setModified(False)
                 editor.current_file_path = file_name
+                if hasattr(main_window, "file_watcher"):
+                    main_window.file_watcher.watch_file(file_name)
                 main_window.status.showMessage(f"File opened: {file_name}", 3000)
         except Exception as e:
             QMessageBox.critical(main_window, "Error", f"Could not read file:\n{e}")
@@ -102,8 +105,11 @@ def save_sql_file(main_window):
         return
 
     try:
+        if hasattr(main_window, "file_watcher"):
+            main_window.file_watcher.ignore_path(save_path)
         with open(save_path, "w", encoding="utf-8") as f:
             f.write(content)
+        editor.document().setModified(False)
         main_window.status.showMessage(f"File saved: {save_path}", 5000)
     except Exception:
         save_sql_file_as(main_window)
@@ -134,9 +140,14 @@ def save_sql_file_as(main_window):
 
     if file_name:
         try:
+            if hasattr(main_window, "file_watcher"):
+                main_window.file_watcher.ignore_path(file_name)
             with open(file_name, "w", encoding="utf-8") as f:
                 f.write(content)
+            editor.document().setModified(False)
             editor.current_file_path = file_name
+            if hasattr(main_window, "file_watcher"):
+                main_window.file_watcher.watch_file(file_name)
             main_window.status.showMessage(f"File saved: {file_name}", 3000)
         except Exception as e:
             QMessageBox.critical(main_window, "Error", f"Could not save file:\n{e}")
@@ -231,7 +242,7 @@ def import_connections(main_window):
         with open(file_name, 'r', encoding='utf-8') as f:
             data = json.load(f)
             
-        progress = QProgressDialog("Importing connections...", "Cancel", 0, 0, main_window)
+        progress = QProgressDialog("Importing connections", "Cancel", 0, 0, main_window)
         progress.setWindowTitle("Importing")
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setCancelButton(None)

@@ -1,6 +1,5 @@
-import json
 import os
-
+from pathlib import Path
 
 from PySide6.QtCore import QByteArray
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QWidget
@@ -10,10 +9,59 @@ from ui.feature_flags import (
     default_feature_flags,
     is_feature_enabled,
 )
+from utils.app_paths import get_settings_file_path
+from utils.session_schema import dumps_session, loads_session
+from settings.user_settings import UserSettings, dumps_settings, loads_settings
 from widgets.worksheet.code_editor import CodeEditor
 
 
-def save_main_window_session(main_window, session_file):
+def _resolve_settings_file(main_window, session_file=None, settings_file=None) -> str:
+    """Resolve the settings/settings.json path for *main_window* or test *session_file*."""
+    if settings_file:
+        return settings_file
+    mw_path = getattr(main_window, "SETTINGS_FILE", None)
+    if mw_path:
+        return mw_path
+    if session_file:
+        return str(Path(session_file).parent / "settings" / "settings.json")
+    return get_settings_file_path()
+
+
+def save_user_settings(main_window, settings_file=None) -> None:
+    """Persist permanent user preferences to settings/settings.json."""
+    target = _resolve_settings_file(main_window, settings_file=settings_file)
+    try:
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        raw = dumps_settings(UserSettings.from_main_window(main_window))
+        with open(target, "wb") as f:
+            f.write(raw)
+    except Exception as e:
+        print(f"Error saving settings: {e}")
+
+
+def restore_user_settings(main_window, settings_file=None, legacy_session_file=None) -> None:
+    """Load permanent user preferences from settings/settings.json (migrating legacy session_state.json once)."""
+    target = _resolve_settings_file(main_window, session_file=legacy_session_file, settings_file=settings_file)
+    try:
+        if os.path.exists(target):
+            with open(target, "rb") as f:
+                loads_settings(f.read()).apply_to(main_window)
+            return
+        if legacy_session_file and os.path.exists(legacy_session_file):
+            with open(legacy_session_file, "rb") as f:
+                migrated = loads_settings(f.read())
+            migrated.apply_to(main_window)
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "wb") as f:
+                f.write(dumps_settings(migrated))
+    except Exception as e:
+        print(f"Error restoring settings: {e}")
+
+
+def save_main_window_session(main_window, session_file, settings_file=None):
+    resolved_settings = _resolve_settings_file(main_window, session_file=session_file, settings_file=settings_file)
+    save_user_settings(main_window, resolved_settings)
+
     should_restore = bool(getattr(main_window, "restore_session_on_startup", True))
     if should_restore:
         main_window.connection_manager._save_tree_expansion_state()
@@ -40,37 +88,6 @@ def save_main_window_session(main_window, session_file):
         "window_geometry": main_window.saveGeometry().toBase64().data().decode(),
         "window_state": main_window.saveState().toBase64().data().decode(),
         "window_rect": window_rect,
-        "pg_bin_path": getattr(main_window, "pg_bin_path", ""),
-        "oracle_bin_path": getattr(main_window, "oracle_bin_path", ""),
-        "use_wsl": getattr(main_window, "use_wsl", False),
-        "wsl_distro": getattr(main_window, "wsl_distro", None),
-        "theme": getattr(main_window, "theme", "Grey (Default)"),
-        "default_connection_id": getattr(main_window, "default_connection_id", None),
-        "confirm_tab_close": getattr(main_window, "confirm_tab_close", True),
-        "restore_session_on_startup": should_restore,
-        "editor_font_family": getattr(main_window, "editor_font_family", "Consolas"),
-        "editor_font_size": getattr(main_window, "editor_font_size", 10),
-        "editor_tab_size": getattr(main_window, "editor_tab_size", 4),
-        "editor_word_wrap": getattr(main_window, "editor_word_wrap", False),
-        "editor_line_numbers": getattr(main_window, "editor_line_numbers", True),
-        "editor_auto_uppercase": getattr(main_window, "editor_auto_uppercase", True),
-        "editor_autocomplete": getattr(main_window, "editor_autocomplete", True),
-        "editor_highlight_line": getattr(main_window, "editor_highlight_line", True),
-        "editor_keyword_casing": getattr(main_window, "editor_keyword_casing", "UPPERCASE"),
-        "editor_identifier_casing": getattr(main_window, "editor_identifier_casing", "Preserve (As-is)"),
-        "editor_auto_close_chars": getattr(main_window, "editor_auto_close_chars", True),
-        "editor_auto_indent": getattr(main_window, "editor_auto_indent", True),
-        "query_timeout_sec": getattr(main_window, "query_timeout_sec", 300),
-        "default_row_limit": getattr(main_window, "default_row_limit", "No Limit"),
-        "grid_null_text": getattr(main_window, "grid_null_text", "NULL"),
-        "grid_datetime_format": getattr(main_window, "grid_datetime_format", "YYYY-MM-DD HH:mm:ss"),
-        "grid_page_size": getattr(main_window, "grid_page_size", "100"),
-        "grid_show_row_numbers": getattr(main_window, "grid_show_row_numbers", True),
-        "grid_copy_headers": getattr(main_window, "grid_copy_headers", True),
-        "ai_provider": getattr(main_window, "ai_provider", "OpenAI"),
-        "ai_model": getattr(main_window, "ai_model", ""),
-        "ai_api_key": getattr(main_window, "ai_api_key", ""),
-        "ai_base_url": getattr(main_window, "ai_base_url", ""),
         "saved_tree_paths": list(getattr(main_window.connection_manager, "_saved_tree_paths", [])) if should_restore else [],
         "saved_selection_name": getattr(main_window.connection_manager, "_saved_selection_name", None) if should_restore else None,
         "schema_states": getattr(main_window.connection_manager, "_schema_states", {}) if should_restore else {},
@@ -93,6 +110,8 @@ def save_main_window_session(main_window, session_file):
                 tab_type = "psql"
             elif tab.__class__.__name__ == "SQLPlusToolWidget":
                 tab_type = "sqlplus"
+            elif tab.__class__.__name__ == "USQLToolWidget":
+                tab_type = "usql"
 
             tab_data = {
                 "title": main_window.tab_widget.tabText(i),
@@ -110,7 +129,7 @@ def save_main_window_session(main_window, session_file):
                 # Try to save current object context
                 tab_data["item_data"] = getattr(tab, "item_data", None)
                 tab_data["obj_name"] = getattr(tab, "obj_name", None)
-            elif tab_type in ("psql", "sqlplus"):
+            elif tab_type in ("psql", "sqlplus", "usql"):
                 c = getattr(tab, "_conn", {}) or {}
                 tab_data["conn_id"] = c.get("id")
                 tab_data["conn_name"] = c.get("name") or c.get("short_name") or ""
@@ -127,8 +146,9 @@ def save_main_window_session(main_window, session_file):
         session_data["active_tab_index"] = main_window.tab_widget.currentIndex()
 
     try:
-        with open(session_file, "w") as f:
-            json.dump(session_data, f, indent=4)
+        raw = dumps_session(session_data)
+        with open(session_file, "wb") as f:
+            f.write(raw)
     except Exception as e:
         print(f"Error saving session: {e}")
 
@@ -151,7 +171,10 @@ def _find_connection_for_restore(conn_id, name="", host=""):
     return None
 
 
-def restore_main_window_session(main_window, session_file):
+def restore_main_window_session(main_window, session_file, settings_file=None):
+    resolved_settings = _resolve_settings_file(main_window, session_file=session_file, settings_file=settings_file)
+    restore_user_settings(main_window, settings_file=resolved_settings, legacy_session_file=session_file)
+
     if not os.path.exists(session_file):
         # First launch: no saved session — apply VS Code standard default geometry
         # (1200×800, centered on the primary screen).
@@ -168,8 +191,9 @@ def restore_main_window_session(main_window, session_file):
         return
 
     try:
-        with open(session_file, "r") as f:
-            session_data = json.load(f)
+        with open(session_file, "rb") as f:
+            session_state = loads_session(f.read())
+        session_data = session_state.model_dump()
 
         if session_data.get("window_rect"):
             x, y, w, h = session_data["window_rect"]
@@ -246,37 +270,6 @@ def restore_main_window_session(main_window, session_file):
             if hasattr(main_window, "_title_bar"):
                 main_window._title_bar.update_maximize_button()
   
-        main_window.pg_bin_path = session_data.get("pg_bin_path", "")
-        main_window.oracle_bin_path = session_data.get("oracle_bin_path", "")
-        main_window.use_wsl = session_data.get("use_wsl", False)
-        main_window.wsl_distro = session_data.get("wsl_distro", None)
-        main_window.theme = session_data.get("theme", "Grey (Default)")
-        main_window.default_connection_id = session_data.get("default_connection_id", None)
-        main_window.confirm_tab_close = session_data.get("confirm_tab_close", True)
-        main_window.restore_session_on_startup = session_data.get("restore_session_on_startup", True)
-        main_window.editor_font_family = session_data.get("editor_font_family", "Consolas")
-        main_window.editor_font_size = session_data.get("editor_font_size", 10)
-        main_window.editor_tab_size = session_data.get("editor_tab_size", 4)
-        main_window.editor_word_wrap = session_data.get("editor_word_wrap", False)
-        main_window.editor_line_numbers = session_data.get("editor_line_numbers", True)
-        main_window.editor_auto_uppercase = session_data.get("editor_auto_uppercase", True)
-        main_window.editor_autocomplete = session_data.get("editor_autocomplete", True)
-        main_window.editor_highlight_line = session_data.get("editor_highlight_line", True)
-        main_window.editor_keyword_casing = session_data.get("editor_keyword_casing", "UPPERCASE")
-        main_window.editor_identifier_casing = session_data.get("editor_identifier_casing", "Preserve (As-is)")
-        main_window.editor_auto_close_chars = session_data.get("editor_auto_close_chars", True)
-        main_window.editor_auto_indent = session_data.get("editor_auto_indent", True)
-        main_window.query_timeout_sec = session_data.get("query_timeout_sec", 300)
-        main_window.default_row_limit = session_data.get("default_row_limit", "No Limit")
-        main_window.grid_null_text = session_data.get("grid_null_text", "NULL")
-        main_window.grid_datetime_format = session_data.get("grid_datetime_format", "YYYY-MM-DD HH:mm:ss")
-        main_window.grid_page_size = session_data.get("grid_page_size", "100")
-        main_window.grid_show_row_numbers = session_data.get("grid_show_row_numbers", True)
-        main_window.grid_copy_headers = session_data.get("grid_copy_headers", True)
-        main_window.ai_provider = session_data.get("ai_provider", "OpenAI")
-        main_window.ai_model = session_data.get("ai_model", "")
-        main_window.ai_api_key = session_data.get("ai_api_key", "")
-        main_window.ai_base_url = session_data.get("ai_base_url", "")
         main_window.feature_flags = default_feature_flags()
 
         if any(not main_window.feature_flags.get(key, True) for key in CONNECTOR_FEATURE_KEYS):
@@ -397,6 +390,17 @@ def restore_main_window_session(main_window, session_file):
                         conn_copy["database"] = tab_data["database"]
                     from widgets.sqlplus_tool.terminal_widget import open_sqlplus_tool
                     open_sqlplus_tool(conn_copy, getattr(main_window, "connection_manager", None))
+            elif tab_type == "usql":
+                if not is_feature_enabled(main_window, "terminal_psql"):
+                    continue
+                conn = _find_connection_for_restore(
+                    tab_data.get("conn_id"),
+                    tab_data.get("conn_name", ""),
+                    tab_data.get("conn_host", ""),
+                )
+                if conn:
+                    from widgets.usql_tool.terminal_widget import open_usql_tool
+                    open_usql_tool(dict(conn), getattr(main_window, "connection_manager", None))
             else:
                 main_window.add_tab()
                 current_tab_index = main_window.tab_widget.count() - 1
