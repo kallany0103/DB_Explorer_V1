@@ -2,7 +2,6 @@
 import os
 import time
 import logging
-import pandas as pd
 import re
 import shutil
 import sqlglot
@@ -11,6 +10,7 @@ import sqlparse
 from PySide6.QtCore import QRunnable, QThread, Qt, Signal
 import db
 from db.duckdb_manager import DuckDBManager
+from utils.export_utils import write_csv_chunks, write_xlsx_chunks
 from db.result_metadata import resolve_column_specs
 from db.query_context import (
     resolve_object_writability,
@@ -27,41 +27,6 @@ from workers.signals import (
 )
 
 logger = logging.getLogger(__name__)
-
-def transform_csv_query(query, folder_path):
-    """
-    Convert table name in SELECT query into CSV file reference.
-    e.g. "SELECT * FROM test" -> "SELECT * FROM [test.csv]"
-    Only applies if test.csv exists in folder_path.
-    """
-    q = query.strip().rstrip(";")
-    pattern = r"from\s+([a-zA-Z0-9_]+)"  # simple table name
-    match = re.search(pattern, q, re.IGNORECASE)
-
-    if not match:
-        return query  # no FROM found
-
-    table_name = match.group(1)
-    csv_file = f"{table_name}.csv"
-    csv_path = os.path.join(folder_path, csv_file)
-
-    if os.path.exists(csv_path):
-        return re.sub(pattern, f"FROM [{csv_file}]", q, flags=re.IGNORECASE) + ";"
-
-    return query
-
-
-def _normalize_cell(value):
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    return str(value)
-
-
-def _normalize_rows(rows):
-    normalized = []
-    for row in rows:
-        normalized.append([_normalize_cell(cell) for cell in row])
-    return normalized
 
 
 def _extract_servicenow_table_names(query: str) -> list[str]:
@@ -180,6 +145,10 @@ class RunnableExport(QRunnable):
                  _ensure_servicenow_tables_synced(conn_data, [self.table_name])
                  conn = db.create_servicenow_connection(conn_data)
                  query = f'SELECT * FROM "{self.table_name}"'
+            elif code == 'UDS':
+                 conn = db.create_uds_connection(conn_data)
+                 qual = self.item_data.get("qualified_name") or self.table_name
+                 query = f'SELECT * FROM {qual}'
             elif code in ('ORACLE', 'ORACLE_DB'):
                  conn = db.get_pooled_oracle_connection(conn_data=conn_data)
                  query = f'SELECT * FROM {self.table_name}'
@@ -197,49 +166,34 @@ class RunnableExport(QRunnable):
 
             file_path = self.export_options['filename']
             file_format = os.path.splitext(file_path)[1].lower()
-            delimiter = self.export_options.get('delimiter', ',')
-            if not delimiter:
-                delimiter = ','
-            
-            #Check Semicolon for CSV/TXT
-            # Restriction removed to allow user selected delimiter
+            delimiter = self.export_options.get('delimiter', ',') or ','
+            include_header = bool(self.export_options.get('header', True))
 
+            def _iter_chunks():
+                chunk_size = 10000
+                while True:
+                    rows = cursor.fetchmany(chunk_size)
+                    if not rows:
+                        break
+                    yield rows
 
-            #CHUNKING LOGIC (To Fix Memory Issues)
-            chunk_size = 10000  # Process 10k rows at a time
-            row_count = 0
-            is_first_chunk = True
-            
-            while True:
-                # Fetch small amount of data
-                rows = cursor.fetchmany(chunk_size)
-                if not rows:
-                    break
-                
-                df = pd.DataFrame(rows, columns=headers)
-                
-                # Append mode ('a') vs Write mode ('w')
-                mode = 'w' if is_first_chunk else 'a'
-                header = is_first_chunk if is_first_chunk else False
-                
-                if file_format == '.xlsx':
-                    # Excel append is tricky, better to use CSV for huge data.
-                    # Simple workaround for first chunk:
-                    if is_first_chunk:
-                         df.to_excel(file_path, index=False, header=self.export_options['header'])
-                    else:
-                        # Append to existing excel (requires openpyxl)
-                        with pd.ExcelWriter(file_path, mode='a', if_sheet_exists='overlay', engine='openpyxl') as writer:
-                             # Write without header, offset by row_count + 1 (for header)
-                             df.to_excel(writer, index=False, header=False, startrow=row_count+1)
-                else:
-                    # CSV/TXT Handling
-                    df.to_csv(file_path, mode=mode, index=False, header=self.export_options['header'] and header, 
-                              sep=delimiter, encoding=self.export_options['encoding'], 
-                              quotechar=self.export_options['quote'])
-                
-                row_count += len(rows)
-                is_first_chunk = False
+            if file_format == '.xlsx':
+                row_count = write_xlsx_chunks(
+                    file_path,
+                    headers,
+                    _iter_chunks(),
+                    include_header=include_header,
+                )
+            else:
+                row_count = write_csv_chunks(
+                    file_path,
+                    headers,
+                    _iter_chunks(),
+                    include_header=include_header,
+                    delimiter=delimiter,
+                    encoding=self.export_options.get('encoding', 'utf-8'),
+                    quotechar=self.export_options.get('quote', '"'),
+                )
             
             time_taken = time.time() - start_time
             success_message = f"Successfully exported {row_count} rows to {os.path.basename(file_path)}"
@@ -275,44 +229,35 @@ class RunnableExportFromModel(QRunnable):
 
             rows, cols = self.model.rowCount(), self.model.columnCount()
             headers = [self.model.headerData(c, Qt.Orientation.Horizontal) for c in range(cols)]
-            data = []
-            
-            # Extract data from QAbstractItemModel
-            for r in range(rows):
-                row_data = []
-                for c in range(cols):
-                    index = self.model.index(r, c)
-                    row_data.append(self.model.data(index))
-                data.append(row_data)
-                
-            df = pd.DataFrame(data, columns=headers)
+            data = [
+                [self.model.data(self.model.index(r, c)) for c in range(cols)]
+                for r in range(rows)
+            ]
 
             file_path = self.export_options['filename']
             file_format = os.path.splitext(file_path)[1].lower()
+            include_header = bool(self.export_options.get('header', True))
 
             if file_format == ".xlsx":
-                df.to_excel(file_path, index=False, header=self.export_options['header'])
-            else:
-                delimiter = self.export_options.get('delimiter', ',')
-                
-                # --- Enforce Semicolon (;) ---
-                # Restriction removed to allow user selected delimiter
- 
-                
-                if not delimiter:
-                    delimiter = ','
-                
-                df.to_csv(
+                row_count = write_xlsx_chunks(
                     file_path,
-                    index=False,
-                    header=self.export_options['header'],
-                    sep=delimiter,
-                    encoding=self.export_options['encoding'],
-                    quotechar=self.export_options['quote']
+                    headers,
+                    [data],
+                    include_header=include_header,
+                )
+            else:
+                delimiter = self.export_options.get('delimiter', ',') or ','
+                row_count = write_csv_chunks(
+                    file_path,
+                    headers,
+                    [data],
+                    include_header=include_header,
+                    delimiter=delimiter,
+                    encoding=self.export_options.get('encoding', 'utf-8'),
+                    quotechar=self.export_options.get('quote', '"'),
                 )
 
             time_taken = time.time() - start_time
-            row_count = len(df)
             msg = f"Exported {row_count} rows to {os.path.basename(file_path)}"
              
             emit_process_finished(self.signals, self.process_id, msg, time_taken, row_count)
@@ -417,12 +362,26 @@ class RunnableQuery(QRunnable):
             should_handle_dbms = False
             is_oracle_explain = False
             oracle_explain_json = None
-
+            oracle_dml_rows = None
+            oracle_script_output = None
+            oracle_implicit_rows = None
+            oracle_implicit_desc = None
+            on_dbms_chunk = (
+                (lambda chunk: self.signals.dbms_chunk.emit(chunk))
+                if hasattr(self.signals, "dbms_chunk")
+                else None
+            )
             # DB Execution
             if code == "CSV":
                 self._conn = db.create_csv_connection(self.conn_data)
                 if not self._conn:
                     raise ConnectionError("Failed to connect to CSV DuckDB data source")
+                cursor = self._conn.cursor()
+                cursor.execute(self.query)
+            elif code == "UDS":
+                self._conn = db.create_uds_connection(self.conn_data)
+                if not self._conn:
+                    raise ConnectionError("Failed to connect to Unified Data Source workspace")
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
             elif code == "SERVICENOW":
@@ -485,14 +444,20 @@ class RunnableQuery(QRunnable):
                     elapsed_time = expl_elapsed
                     is_oracle_explain = True
                 else:
-                    oracle_query, is_plsql, query_handles_dbms = db.prepare_oracle_query(self.query)
-                    should_handle_dbms = is_oracle and query_handles_dbms and enable_dbms
-                    buffer_size = self.conn_data.get("dbms_buffer_size") if isinstance(self.conn_data, dict) else None
-                    if should_handle_dbms:
-                        db.enable_dbms_output(cursor, buffer_size=buffer_size)
-                    elif not enable_dbms:
-                        db.disable_dbms_output(cursor)
-                    cursor.execute(oracle_query)
+                    (
+                        should_handle_dbms,
+                        oracle_dml_rows,
+                        oracle_script_output,
+                        oracle_implicit_rows,
+                        oracle_implicit_desc,
+                    ) = db.execute_oracle_script(
+                        cursor,
+                        self._conn,
+                        self.conn_data,
+                        self.query,
+                        enable_dbms=enable_dbms,
+                        on_chunk=on_dbms_chunk,
+                    )
             else:
                 if self.conn_data.get("db_path"):
                     self._conn = db.create_sqlite_connection(self.conn_data["db_path"])
@@ -508,28 +473,35 @@ class RunnableQuery(QRunnable):
 
             # Handle Results FIRST so the active cursor result set is read before any other call
             if not is_oracle_explain:
-                results = cursor.fetchall() if cursor.description else []
+                active_desc = cursor.description or oracle_implicit_desc
+                results = (
+                    cursor.fetchall()
+                    if cursor.description
+                    else (oracle_implicit_rows or [])
+                )
                 columns = []
                 column_specs = []
-                if cursor.description:
+                if active_desc:
                     columns, column_specs = resolve_column_specs(
                         code,
                         self._conn,
                         self.conn_data,
                         self.query,
-                        cursor.description,
+                        active_desc,
                     )
-                row_count = len(results) if cursor.description else (cursor.rowcount if hasattr(cursor, 'rowcount') else 0)
+                if active_desc:
+                    row_count = len(results)
+                elif oracle_dml_rows is not None:
+                    row_count = oracle_dml_rows
+                else:
+                    row_count = cursor.rowcount if hasattr(cursor, 'rowcount') else 0
                 is_returning_results = bool(columns)
 
             dbms_output = None
             if should_handle_dbms and cursor:
-                on_chunk = (
-                    (lambda chunk: self.signals.dbms_chunk.emit(chunk))
-                    if hasattr(self.signals, "dbms_chunk")
-                    else None
-                )
-                dbms_output = db.fetch_dbms_output(cursor, on_chunk=on_chunk)
+                dbms_output = db.fetch_dbms_output(cursor, on_chunk=on_dbms_chunk)
+            if oracle_script_output:
+                dbms_output = f"{oracle_script_output}\n{dbms_output}" if dbms_output else oracle_script_output
 
             elapsed_time = time.time() - start_time
             
@@ -682,6 +654,15 @@ class RunnableTransactionQuery(QRunnable):
 
             is_oracle_explain = False
             oracle_explain_json = None
+            oracle_dml_rows = None
+            oracle_script_output = None
+            oracle_implicit_rows = None
+            oracle_implicit_desc = None
+            on_dbms_chunk = (
+                (lambda chunk: self.signals.dbms_chunk.emit(chunk))
+                if hasattr(self.signals, "dbms_chunk")
+                else None
+            )
             if is_oracle:
                 from db.oracle_utils import is_oracle_explain_query, execute_oracle_explain
                 is_expl, is_anlz, clean_expl_sql = is_oracle_explain_query(self._query)
@@ -694,14 +675,20 @@ class RunnableTransactionQuery(QRunnable):
                     elapsed_time = expl_elapsed
                     is_oracle_explain = True
                 else:
-                    oracle_query, is_plsql, query_handles_dbms = db.prepare_oracle_query(self._query)
-                    should_handle_dbms = is_oracle and query_handles_dbms and enable_dbms
-                    buffer_size = self._conn_data.get("dbms_buffer_size") if isinstance(self._conn_data, dict) else None
-                    if should_handle_dbms:
-                        db.enable_dbms_output(cursor, buffer_size=buffer_size)
-                    elif not enable_dbms:
-                        db.disable_dbms_output(cursor)
-                    cursor.execute(oracle_query)
+                    (
+                        should_handle_dbms,
+                        oracle_dml_rows,
+                        oracle_script_output,
+                        oracle_implicit_rows,
+                        oracle_implicit_desc,
+                    ) = db.execute_oracle_script(
+                        cursor,
+                        self._conn,
+                        self._conn_data,
+                        self._query,
+                        enable_dbms=enable_dbms,
+                        on_chunk=on_dbms_chunk,
+                    )
             else:
                 cursor.execute(self._query)
 
@@ -709,33 +696,37 @@ class RunnableTransactionQuery(QRunnable):
                 return
 
             if not is_oracle_explain:
-                results = cursor.fetchall() if cursor.description else []
+                active_desc = cursor.description or oracle_implicit_desc
+                results = (
+                    cursor.fetchall()
+                    if cursor.description
+                    else (oracle_implicit_rows or [])
+                )
             columns: list = []
             column_specs: list = []
-            if cursor.description:
+            active_desc = cursor.description or oracle_implicit_desc
+            if active_desc:
                 columns, column_specs = resolve_column_specs(
                     code,
                     self._conn,
                     self._conn_data,
                     self._query,
-                    cursor.description,
+                    active_desc,
                 )
-            row_count = (
-                len(results)
-                if cursor.description
-                else (cursor.rowcount if hasattr(cursor, "rowcount") else 0)
-            )
+            if active_desc:
+                row_count = len(results)
+            elif oracle_dml_rows is not None:
+                row_count = oracle_dml_rows
+            else:
+                row_count = cursor.rowcount if hasattr(cursor, "rowcount") else 0
             is_returning_results = bool(columns)
             elapsed_time = time.time() - start_time
 
             dbms_output = None
             if should_handle_dbms and cursor:
-                on_chunk = (
-                    (lambda chunk: self.signals.dbms_chunk.emit(chunk))
-                    if hasattr(self.signals, "dbms_chunk")
-                    else None
-                )
-                dbms_output = db.fetch_dbms_output(cursor, on_chunk=on_chunk)
+                dbms_output = db.fetch_dbms_output(cursor, on_chunk=on_dbms_chunk)
+            if oracle_script_output:
+                dbms_output = f"{oracle_script_output}\n{dbms_output}" if dbms_output else oracle_script_output
             
             if not is_returning_results:
                 if hasattr(self._session, "has_pending_changes"):
