@@ -74,7 +74,7 @@ class UDSVirtualViewMaskingDialog(QDialog):
         self.view_type_combo.setStyleSheet("combobox-popup: 0;")
         self.view_type_combo.setView(QListView())
         self.view_type_combo.setMaxVisibleItems(15)
-        self.view_type_combo.addItems(["Standard VIEW", "MATERIALIZED VIEW"])
+        self.view_type_combo.addItems(["Live View", "Materialized Snapshot"])
         self.view_type_combo.currentTextChanged.connect(self._generate_sql)
 
         # Two-step primary table picker — created empty, filled after data loads
@@ -376,13 +376,13 @@ class UDSVirtualViewMaskingDialog(QDialog):
         """
         ds_combo = QComboBox(self)
         ds_combo.setStyleSheet("combobox-popup: 0;")
-        ds_combo.setPlaceholderText("Data source...")
+        ds_combo.setPlaceholderText("Data source")
         ds_combo.setView(QListView())
         ds_combo.setMaxVisibleItems(15)
 
         table_combo = QComboBox(self)
         table_combo.setStyleSheet("combobox-popup: 0;")
-        table_combo.setPlaceholderText("Table...")
+        table_combo.setPlaceholderText("Table")
         table_combo.setView(QListView())
         table_combo.setMaxVisibleItems(15)
 
@@ -585,8 +585,7 @@ class UDSVirtualViewMaskingDialog(QDialog):
 
     def _generate_sql(self):
         view_name = self.view_name_input.text().strip() or "v_uds_view"
-        schema_name = "uds_views"  # always target the UDS views schema
-        is_mat = "MATERIALIZED" in self.view_type_combo.currentText()
+        is_snapshot = "Snapshot" in self.view_type_combo.currentText()
 
         p_data = self.primary_table_combo.currentData()
         if not p_data:
@@ -625,8 +624,8 @@ class UDSVirtualViewMaskingDialog(QDialog):
 
         joins_str = ("\n" + "\n".join(join_strs)) if join_strs else ""
 
-        mat_kw = "MATERIALIZED VIEW" if is_mat else "VIEW"
-        sql = f'CREATE OR REPLACE {mat_kw} "{schema_name}"."{view_name}" AS\nSELECT\n{cols_str}\n{from_str}{joins_str};'
+        obj_kw = "TABLE" if is_snapshot else "VIEW"
+        sql = f'CREATE OR REPLACE {obj_kw} "{view_name}" AS\nSELECT\n{cols_str}\n{from_str}{joins_str};'
 
         self.sql_editor.setText(sql)
 
