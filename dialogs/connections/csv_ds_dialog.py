@@ -84,10 +84,10 @@ class CSVDataSourceDialog(QDialog):
         # Path Picker
         path_box = QHBoxLayout()
         self.path_input = QLineEdit()
-        self.path_input.setPlaceholderText("Select CSV file or directory path...")
+        self.path_input.setPlaceholderText("Select CSV file or directory path")
         self.path_input.textChanged.connect(self._on_path_changed)
 
-        self.browse_btn = QPushButton("Browse...")
+        self.browse_btn = QPushButton("Browse")
         self.browse_btn.clicked.connect(self._browse_path)
         path_box.addWidget(self.path_input)
         path_box.addWidget(self.browse_btn)

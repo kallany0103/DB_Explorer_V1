@@ -20,6 +20,7 @@ class TreeHelpers:
         tree = getattr(self.manager, "schema_tree", None)
         header = tree.header() if tree else None
         if header and obj == header and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self.update_schema_column_widths()
             btn = getattr(self.manager, "schema_search_btn", None)
             if btn:
                 x = max(4, header.width() - btn.width() - 6)
@@ -44,6 +45,33 @@ class TreeHelpers:
                     tree.setFocus()
                 return True
         return False
+
+    def update_schema_column_widths(self):
+        """Size Name to fit visible content (capped) so Type gets remaining space."""
+        tree = getattr(self.manager, "schema_tree", None)
+        model = getattr(self.manager, "schema_model", None)
+        if not tree or not model or model.columnCount() < 2:
+            return
+        header = tree.header()
+        avail = header.width()
+        if avail <= 0:
+            return
+        min_name_width = 100
+        min_type_width = 85
+        content_name = tree.sizeHintForColumn(0)
+        content_type = tree.sizeHintForColumn(1)
+        needed_name = (content_name + 12) if content_name > 0 else int(avail * 0.65)
+        needed_type = (content_type + 16) if content_type > 0 else 110
+        max_name = max(min_name_width, avail - min_type_width)
+        if avail >= needed_name + needed_type:
+            extra = avail - (needed_name + needed_type)
+            target_name = min(max_name, needed_name + int(extra * 0.6))
+        elif avail >= needed_name + min_type_width:
+            target_name = max(min_name_width, min(needed_name, max_name))
+        else:
+            target_name = max(min_name_width, min(needed_name, int(avail * 0.65), max_name))
+        if header.sectionSize(0) != target_name:
+            header.resizeSection(0, target_name)
 
     def toggle_schema_search(self):
         container = getattr(self.manager, "schema_search_container", None)
@@ -309,6 +337,8 @@ class TreeHelpers:
             "SERVICENOW":  "assets/servicenow.svg",
             "UDS":         "assets/unified_data_source.svg",
             "CSV":         "assets/csv.svg",
+            "EXCEL":       "assets/excel.svg",
+            "XLSX":        "assets/excel.svg",
         }
         icon_path = icon_map.get(code, "assets/database.svg")
         if hasattr(sys, '_MEIPASS'):

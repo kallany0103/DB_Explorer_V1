@@ -45,7 +45,7 @@ class TableDesignerDialog(QDialog):
         form.addRow("Schema:", self.schema_input)
 
         self.name_input = QLineEdit(table_name)
-        self.name_input.setPlaceholderText("Entity name...")
+        self.name_input.setPlaceholderText("Entity name")
         form.addRow("Entity Name:", self.name_input)
         layout.addLayout(form)
 

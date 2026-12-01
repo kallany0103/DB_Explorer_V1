@@ -177,10 +177,10 @@ class ExplorerMenuBuilder:
         act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item))
         menu.addAction(act)
 
-        # Terminal submenu — show only enabled terminal tools
+        # Terminal submenu — show only enabled terminal tools (not for UDS)
         psql_on = is_feature_enabled(self.manager, "terminal_psql")
         sqlplus_on = is_feature_enabled(self.manager, "terminal_sqlplus")
-        if psql_on or sqlplus_on:
+        if code != "UDS" and (psql_on or sqlplus_on):
             term_sub = submenu(menu, "Terminal", "mdi.console")
 
             if psql_on:
@@ -217,11 +217,6 @@ class ExplorerMenuBuilder:
             act.triggered.connect(lambda: self.manager.connection_dialogs.edit_uds_connection(item))
             menu.addAction(act)
 
-            if is_feature_enabled(self.manager, "unified_data_source"):
-                act = action(self.manager, "Create Virtual View...", "mdi.eye-plus")
-                act.triggered.connect(lambda _, it=connection_item: self.manager.connection_actions.open_uds_virtual_view_dialog(it.data(Qt.ItemDataRole.UserRole)))
-                menu.addAction(act)
-
             if is_feature_enabled(self.manager, "terminal_psql"):
                 act = action(self.manager, "USQL Tool", "mdi.console")
                 act.triggered.connect(lambda: self.manager.connection_actions.open_usql_tool(conn_data))
@@ -231,10 +226,6 @@ class ExplorerMenuBuilder:
 
             act = action(self.manager,"Refresh","mdi.refresh",shortcut="F5")
             act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
-            menu.addAction(act)
-
-            act = action(self.manager,"Reset Tree","mdi.arrow-collapse-all")
-            act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=True))
             menu.addAction(act)
 
             menu.addSeparator()
@@ -248,7 +239,7 @@ class ExplorerMenuBuilder:
         menu.addSeparator()
         
         # Search Objects Dialog
-        act = action(self.manager, "Search Objects...", "mdi.magnify", shortcut="Alt+Shift+F")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+F")
         act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
         menu.addAction(act)
         
@@ -266,11 +257,11 @@ class ExplorerMenuBuilder:
 
         if is_feature_enabled(self.manager, "backup_restore"):
             menu.addSeparator()
-            act = action(self.manager, "Backup...", "mdi.backup-restore")
+            act = action(self.manager, "Backup", "mdi.backup-restore")
             act.triggered.connect(lambda: self.manager.connection_actions.open_backup_dialog(conn_data))
             menu.addAction(act)
 
-            act = action(self.manager, "Restore...", "mdi.database-import")
+            act = action(self.manager, "Restore", "mdi.database-import")
             act.triggered.connect(lambda: self.manager.connection_actions.open_restore_dialog(conn_data))
             menu.addAction(act)
 
@@ -316,10 +307,6 @@ class ExplorerMenuBuilder:
         # Refresh Logic (Targeted)
         act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
         act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
-        menu.addAction(act)
-        
-        act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
-        act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=True))
         menu.addAction(act)
         
         menu.addSeparator()
@@ -383,10 +370,6 @@ class ExplorerMenuBuilder:
         act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
         act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
         menu.addAction(act)
-        
-        act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
-        act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=True))
-        menu.addAction(act)
 
     def _data_source_menu(self, menu, item, index):
         ds_data = item.data(Qt.ItemDataRole.UserRole) or {}
@@ -403,10 +386,6 @@ class ExplorerMenuBuilder:
 
         act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
         act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
-        menu.addAction(act)
-
-        act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
-        act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=True))
         menu.addAction(act)
 
         menu.addSeparator()

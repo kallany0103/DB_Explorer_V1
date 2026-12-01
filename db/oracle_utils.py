@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError as FuturesTimeoutError
 import ctypes
 import ctypes.wintypes
+from dataclasses import dataclass, field
 import logging
 import os
 import re
 import struct
 import string
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,11 +34,6 @@ _ORACLE_DIR_KEYWORDS: tuple[str, ...] = (
 _oracle_thick_mode_attempted = False
 _active_oracle_client_dir: str | None = None
 _last_thick_mode_error: str | None = None
-
-
-def get_active_oracle_client_dir() -> str | None:
-    """Return the currently loaded Oracle Client directory, if thick mode is active."""
-    return _active_oracle_client_dir
 
 
 def get_last_thick_mode_error() -> str | None:
@@ -917,6 +915,65 @@ def is_oracle_plsql(query: str) -> bool:
     return False
 
 
+_ORACLE_DIRECTIVE_RE = re.compile(
+    r"^\s*(SET|PROMPT|DEFINE|UNDEFINE|WHENEVER|REM|REMARK|SPOOL|SHOW\s+ERR(?:ORS)?|DESC(?:RIBE)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _split_non_plsql_chunk(chunk: str) -> list[str]:
+    """Split a non-PL/SQL chunk into SQL*Plus directives and semicolon-delimited SQL statements."""
+    import sqlparse
+
+    parts: list[str] = []
+    sql_buf: list[str] = []
+
+    def _flush_sql() -> None:
+        raw = "\n".join(sql_buf).strip()
+        sql_buf.clear()
+        if not raw:
+            return
+        for stmt in sqlparse.split(raw):
+            cleaned = stmt.strip()
+            uncommented = re.sub(r"--[^\n]*", "", cleaned)
+            uncommented = re.sub(r"/\*.*?\*/", "", uncommented, flags=re.DOTALL).strip()
+            if uncommented:
+                parts.append(cleaned)
+
+    def _has_active_sql() -> bool:
+        for buf_line in sql_buf:
+            s = buf_line.strip()
+            if s and not s.startswith("--"):
+                return True
+        return False
+
+    for line in chunk.splitlines():
+        if not _has_active_sql() and _ORACLE_DIRECTIVE_RE.match(line):
+            sql_buf.clear()
+            parts.append(line.strip())
+        else:
+            sql_buf.append(line)
+    _flush_sql()
+    return parts
+
+
+def split_oracle_statements(query: str) -> list[str]:
+    """Split an Oracle SQL/PL-SQL script into executable statements without breaking PL/SQL blocks."""
+    if not query or not query.strip():
+        return []
+
+    statements: list[str] = []
+    for slash_chunk in re.split(r"(?m)^\s*/\s*$", query):
+        chunk = slash_chunk.strip()
+        if not chunk:
+            continue
+        if is_oracle_plsql(chunk):
+            statements.append(chunk)
+            continue
+        statements.extend(_split_non_plsql_chunk(chunk))
+    return statements
+
+
 def prepare_oracle_query(query: str) -> tuple[str, bool, bool]:
     """Prepare an Oracle query for execution by oracledb.
 
@@ -954,6 +1011,327 @@ def prepare_oracle_query(query: str) -> tuple[str, bool, bool]:
         prepared = cleaned[:-1].rstrip() if cleaned.endswith(";") else cleaned
 
     return prepared, is_plsql, should_handle_dbms
+
+
+@dataclass
+class OracleScriptState:
+    """Client-side execution state for SQL*Plus / SQL Developer style Oracle scripts."""
+
+    serveroutput: bool = True
+    serveroutput_size: int | None = None
+    define_char: str | None = "&"
+    feedback: bool = True
+    timing: bool = False
+    variables: dict[str, str] = field(default_factory=dict)
+    on_error_rollback: bool = False
+    on_error_continue: bool = False
+
+
+def _substitute_define_vars(sql: str, state: OracleScriptState) -> str:
+    if not state.define_char or not state.variables:
+        return sql
+    esc_ch = re.escape(state.define_char)
+    pattern = re.compile(rf"{esc_ch}{{1,2}}([A-Za-z_][A-Za-z0-9_]*)\.?")
+
+    def _repl(m: re.Match[str]) -> str:
+        key = m.group(1).upper()
+        return state.variables.get(key, m.group(0))
+
+    return pattern.sub(_repl, sql)
+
+
+def _format_oracle_feedback(sql: str, is_plsql: bool, rowcount: int | None) -> str | None:
+    if is_plsql:
+        return "PL/SQL procedure successfully completed."
+    uncommented = re.sub(r"--[^\n]*", "", sql)
+    uncommented = re.sub(r"/\*.*?\*/", "", uncommented, flags=re.DOTALL).strip()
+    tokens = uncommented.upper().split()
+    if not tokens:
+        return None
+    verb = tokens[0]
+    second = tokens[1] if len(tokens) > 1 else ""
+    if verb == "COMMIT":
+        return "Commit complete."
+    if verb == "ROLLBACK":
+        return "Rollback complete."
+    if verb == "SAVEPOINT":
+        return "Savepoint created."
+    if verb in ("INSERT", "UPDATE", "DELETE", "MERGE"):
+        n = max(0, int(rowcount or 0))
+        noun = "row" if n == 1 else "rows"
+        past = {"INSERT": "inserted", "UPDATE": "updated", "DELETE": "deleted", "MERGE": "merged"}[verb]
+        return f"{n} {noun} {past}."
+    if verb in ("CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "COMMENT"):
+        if verb == "TRUNCATE":
+            return "Table truncated."
+        if verb in ("GRANT", "REVOKE"):
+            return f"{verb.title()} succeeded."
+        if verb == "COMMENT":
+            return "Comment created."
+        obj = second.title() if second else "Object"
+        action = {"CREATE": "created", "ALTER": "altered", "DROP": "dropped"}[verb]
+        return f"{obj} {action}."
+    return None
+
+
+def _run_show_errors(cursor: Any, arg: str) -> str:
+    tokens = arg.strip().rstrip(";").split()
+    obj_type: str | None = None
+    owner: str | None = None
+    name: str | None = None
+    if len(tokens) == 1:
+        target = tokens[0]
+    elif len(tokens) >= 2:
+        obj_type = tokens[0].upper()
+        target = tokens[1]
+    else:
+        target = ""
+
+    if target:
+        if "." in target:
+            owner, name = (p.strip('"').upper() for p in target.split(".", 1))
+        else:
+            name = target.strip('"').upper()
+
+    clauses: list[str] = []
+    params: dict[str, str] = {}
+    if owner:
+        clauses.append("owner = :owner")
+        params["owner"] = owner
+    if name:
+        clauses.append("name = :name")
+        params["name"] = name
+    if obj_type:
+        clauses.append("type = :otype")
+        params["otype"] = obj_type
+
+    view = "all_errors" if owner else "user_errors"
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    cursor.execute(
+        f"SELECT line, position, text FROM {view} {where} ORDER BY sequence",
+        params,
+    )
+    rows = cursor.fetchall() or []
+    if not rows:
+        return "No errors."
+    lines = ["LINE/COL  ERROR", "--------- -----------------------------------------------------------------"]
+    for line_no, pos, text in rows:
+        lines.append(f"{line_no}/{pos:<7} {text}")
+    return "\n".join(lines)
+
+
+def _run_describe_command(cursor: Any, target_expr: str) -> str:
+    clean = target_expr.strip().rstrip(";").strip()
+    if not clean:
+        return "Usage: DESCRIBE [schema.]object_name"
+    if "." in clean:
+        owner, obj = (p.strip('"').upper() for p in clean.split(".", 1))
+    else:
+        owner, obj = None, clean.strip('"').upper()
+
+    if owner:
+        cursor.execute(
+            "SELECT column_name, nullable, data_type, data_length, data_precision, data_scale "
+            "FROM all_tab_columns WHERE owner = :owner AND table_name = :tname ORDER BY column_id",
+            {"owner": owner, "tname": obj},
+        )
+    else:
+        cursor.execute(
+            "SELECT column_name, nullable, data_type, data_length, data_precision, data_scale "
+            "FROM user_tab_columns WHERE table_name = :tname ORDER BY column_id",
+            {"tname": obj},
+        )
+    rows = cursor.fetchall() or []
+    if not rows and not owner:
+        cursor.execute(
+            "SELECT column_name, nullable, data_type, data_length, data_precision, data_scale "
+            "FROM all_tab_columns WHERE table_name = :tname AND owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') "
+            "ORDER BY column_id",
+            {"tname": obj},
+        )
+        rows = cursor.fetchall() or []
+    if not rows:
+        return f"Object {clean} does not exist."
+
+    out = [f"{'Name':<30} {'Null?':<10} Type", f"{'-' * 30} {'-' * 10} {'-' * 24}"]
+    for cname, nullable, dtype, dlen, prec, scale in rows:
+        null_str = "NOT NULL" if nullable == "N" else ""
+        if dtype == "NUMBER" and prec is not None:
+            tstr = f"NUMBER({prec},{scale})" if scale else f"NUMBER({prec})"
+        elif dtype in ("VARCHAR2", "CHAR", "NVARCHAR2", "NCHAR") and dlen:
+            tstr = f"{dtype}({dlen})"
+        else:
+            tstr = str(dtype or "")
+        out.append(f"{cname:<30} {null_str:<10} {tstr}")
+    return "\n".join(out)
+
+
+def _handle_oracle_directive(
+    stmt: str,
+    cursor: Any,
+    conn_data: dict[str, Any] | None,
+    state: OracleScriptState,
+) -> tuple[bool, str | None]:
+    """Handle SQL*Plus / SQL Developer client directives. Returns (handled, output_line)."""
+    stripped = stmt.strip()
+    upper = stripped.upper()
+
+    if upper.startswith("REM ") or upper.startswith("REMARK ") or upper in ("REM", "REMARK"):
+        return True, None
+    if upper.startswith("PROMPT"):
+        msg = stripped[6:].lstrip() if len(stripped) > 6 else ""
+        return True, msg
+    if upper.startswith("SPOOL"):
+        return True, None
+    if upper.startswith("DEFINE"):
+        body = stripped[6:].strip().rstrip(";")
+        if "=" in body:
+            k, v = body.split("=", 1)
+            state.variables[k.strip().upper()] = v.strip().strip("'\"")
+        return True, None
+    if upper.startswith("UNDEFINE"):
+        for var in stripped[8:].strip().rstrip(";").split():
+            state.variables.pop(var.upper(), None)
+        return True, None
+    if upper.startswith("WHENEVER"):
+        if "SQLERROR" in upper:
+            if "CONTINUE" in upper:
+                state.on_error_continue = True
+                state.on_error_rollback = False
+            elif "EXIT" in upper:
+                state.on_error_continue = False
+                state.on_error_rollback = "ROLLBACK" in upper
+        return True, None
+    if upper.startswith("SHOW"):
+        m = re.match(r"^SHOW\s+ERR(?:ORS)?\b(.*)$", stripped, re.IGNORECASE)
+        if m:
+            return True, _run_show_errors(cursor, m.group(1))
+        return False, None
+    if upper.startswith("DESC"):
+        m = re.match(r"^DESC(?:RIBE)?\b(.*)$", stripped, re.IGNORECASE)
+        if m:
+            return True, _run_describe_command(cursor, m.group(1))
+        return False, None
+    if upper.startswith("SET "):
+        rest = stripped[4:].strip().rstrip(";")
+        parts = rest.split()
+        opt = parts[0].upper() if parts else ""
+        val = parts[1].upper() if len(parts) > 1 else ""
+        buf = conn_data.get("dbms_buffer_size") if isinstance(conn_data, dict) else None
+        if opt in ("SERVEROUTPUT", "SERVEROUT"):
+            state.serveroutput = val != "OFF"
+            if state.serveroutput:
+                enable_dbms_output(cursor, buffer_size=buf)
+            else:
+                disable_dbms_output(cursor)
+        elif opt in ("DEFINE", "SCAN"):
+            if val == "OFF":
+                state.define_char = None
+            elif val == "ON":
+                state.define_char = "&"
+            elif val:
+                state.define_char = parts[1][0]
+        elif opt == "FEEDBACK":
+            state.feedback = val != "OFF"
+        elif opt == "TIMING":
+            state.timing = val != "OFF"
+        return True, None
+
+    return False, None
+
+
+def execute_oracle_script(
+    cursor: Any,
+    conn: Any,
+    conn_data: dict[str, Any] | None,
+    raw_query: str,
+    enable_dbms: bool = True,
+    on_chunk: Callable[[str], None] | None = None,
+) -> tuple[bool, int | None, str | None, list[Any] | None, list[Any] | None]:
+    """Execute a single or multi-statement Oracle script with SQL Developer / SQL*Plus semantics.
+
+    Returns:
+        ``(should_handle_dbms, total_dml_rows, script_output, implicit_rows, implicit_desc)``
+    """
+    stmts = split_oracle_statements(raw_query) or [raw_query]
+    state = OracleScriptState(serveroutput=enable_dbms)
+    buf = conn_data.get("dbms_buffer_size") if isinstance(conn_data, dict) else None
+    dbms_initialized = False
+    should_handle_dbms = False
+    total_dml_rows = 0
+    saw_dml = False
+    messages: list[str] = []
+    implicit_rows: list[Any] | None = None
+    implicit_desc: list[Any] | None = None
+
+    def _emit_msg(msg: str) -> None:
+        messages.append(msg)
+        if on_chunk is not None:
+            on_chunk(msg + "\n")
+
+    for stmt in stmts:
+        handled, out_msg = _handle_oracle_directive(stmt, cursor, conn_data, state)
+        if handled:
+            if out_msg is not None:
+                _emit_msg(out_msg)
+            continue
+
+        resolved_stmt = _substitute_define_vars(stmt, state)
+        oracle_query, is_plsql, query_handles_dbms = prepare_oracle_query(resolved_stmt)
+        if not oracle_query:
+            continue
+
+        if query_handles_dbms and state.serveroutput:
+            should_handle_dbms = True
+            if not dbms_initialized:
+                enable_dbms_output(cursor, buffer_size=buf)
+                dbms_initialized = True
+        elif not state.serveroutput and not dbms_initialized:
+            disable_dbms_output(cursor)
+            dbms_initialized = True
+
+        t0 = time.perf_counter()
+        try:
+            cursor.execute(oracle_query)
+        except Exception as exc:
+            if state.on_error_rollback and conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            if state.on_error_continue:
+                _emit_msg(f"Error: {exc}")
+                continue
+            raise
+
+        if not cursor.description:
+            if hasattr(cursor, "getimplicitresults"):
+                try:
+                    imp = cursor.getimplicitresults()
+                    if imp:
+                        implicit_desc = imp[0].description
+                        implicit_rows = imp[0].fetchall()
+                except Exception:
+                    pass
+            rc = getattr(cursor, "rowcount", None)
+            if rc is not None and rc >= 0:
+                total_dml_rows += rc
+                saw_dml = True
+            if state.feedback and len(stmts) > 1:
+                fb = _format_oracle_feedback(oracle_query, is_plsql, rc)
+                if fb:
+                    _emit_msg(fb)
+        if state.timing:
+            _emit_msg(f"Elapsed: {time.perf_counter() - t0:.3f}s")
+
+    script_output = "\n".join(messages) if messages else None
+    return (
+        should_handle_dbms,
+        total_dml_rows if saw_dml and len(stmts) > 1 else None,
+        script_output,
+        implicit_rows,
+        implicit_desc,
+    )
 
 
 def parse_oracle_ddl_target(query: str) -> tuple[str, str] | None:

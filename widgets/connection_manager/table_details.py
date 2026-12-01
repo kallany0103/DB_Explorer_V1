@@ -5,6 +5,7 @@ import db
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QStandardItem, QColor
 from workers.connection_workers import ServiceNowTableDetailsWorker
+from workers.workers import WorkerThread
 
 
 
@@ -408,6 +409,8 @@ class TableDetailsLoader:
             self.load_csv_table_details(item, item_data)
         elif db_type == 'servicenow':
             self.load_servicenow_table_details(item, item_data)
+        elif db_type == 'uds':
+            self.load_uds_table_details(item, item_data)
         elif db_type == 'oracle':
             node_type = item_data.get('type', '')
             if node_type == 'oracle_schema':
@@ -936,6 +939,171 @@ class TableDetailsLoader:
                     conn.close()
                 except Exception:
                     pass
+
+    def load_uds_table_details(self, item, item_data):
+        """Loads column metadata for a UDS table or view asynchronously."""
+        if not item_data or item.rowCount() == 0 or item.child(0).text() != "Loading...":
+            return
+        qual = item_data.get("qualified_name") or item_data.get("table_name")
+        conn_data = item_data.get("conn_data") or {}
+        ds_data = item_data.get("ds_data")
+        if not qual:
+            item.removeRows(0, item.rowCount())
+            item.appendRow(_create_empty_item("No columns"))
+            return
+
+        if not hasattr(self, "_uds_workers"):
+            self._uds_workers: set[WorkerThread] = set()
+        if item_data.get("_uds_loading"):
+            return
+        item_data["_uds_loading"] = True
+
+        def _fetch_cols():
+            table_name = item_data.get("table_name") or ""
+            schema_name = item_data.get("schema_name") or ""
+            if ds_data and table_name:
+                stype = (ds_data.get("source_type") or ds_data.get("db_type") or "").upper()
+                sync_mode = (ds_data.get("sync_mode") or "live").lower()
+                if stype == "POSTGRES" and sync_mode != "cached":
+                    pg_conn = None
+                    try:
+                        pg_conn = db.get_pooled_postgres_connection(ds_data)
+                        if pg_conn:
+                            cur = pg_conn.cursor()
+                            cur.execute(
+                                "SELECT a.attname, format_type(a.atttypid, a.atttypmod), "
+                                "a.attnotnull, COALESCE(i.indisprimary, false) "
+                                "FROM pg_attribute a "
+                                "LEFT JOIN pg_index i ON a.attrelid = i.indrelid "
+                                "AND a.attnum = ANY(i.indkey) AND i.indisprimary "
+                                "WHERE a.attrelid = %s::regclass "
+                                "AND a.attnum > 0 AND NOT a.attisdropped "
+                                "ORDER BY a.attnum",
+                                (f'"{schema_name or "public"}"."{table_name}"',),
+                            )
+                            pg_rows = cur.fetchall()
+                            cur.close()
+                            if pg_rows:
+                                return [
+                                    (r[0], r[1], bool(r[3]), bool(r[2]))
+                                    for r in pg_rows
+                                ]
+                    except Exception:
+                        pass
+                    finally:
+                        if pg_conn is not None:
+                            try:
+                                pg_conn.close()
+                            except Exception:
+                                pass
+                elif stype in ("ORACLE", "ORACLE_DB") and sync_mode != "cached" and schema_name.lower() != "main":
+                    ora_conn = None
+                    try:
+                        ora_conn = db.get_pooled_oracle_connection(conn_data=ds_data)
+                        if ora_conn:
+                            cur = ora_conn.cursor()
+                            owner = schema_name.upper()
+                            tname = table_name.upper()
+                            cur.execute(
+                                "SELECT column_name, data_type, nullable, data_length, "
+                                "data_precision, data_scale "
+                                "FROM all_tab_columns "
+                                "WHERE owner = :owner AND table_name = :tname "
+                                "ORDER BY column_id",
+                                {"owner": owner, "tname": tname},
+                            )
+                            ora_rows = cur.fetchall()
+                            cur.execute(
+                                "SELECT cols.column_name "
+                                "FROM all_constraints cons "
+                                "JOIN all_cons_columns cols ON cons.owner = cols.owner "
+                                "AND cons.constraint_name = cols.constraint_name "
+                                "WHERE cons.constraint_type = 'P' AND cons.owner = :owner "
+                                "AND cons.table_name = :tname",
+                                {"owner": owner, "tname": tname},
+                            )
+                            pk_set = {r[0] for r in cur.fetchall()}
+                            cur.close()
+                            if ora_rows:
+                                formatted = []
+                                for col_name, dtype, nullable, dlen, prec, scale in ora_rows:
+                                    if dtype == "NUMBER" and prec is not None:
+                                        tstr = f"NUMBER({prec},{scale or 0})"
+                                    elif dtype in ("VARCHAR2", "CHAR", "NVARCHAR2", "NCHAR") and dlen:
+                                        tstr = f"{dtype}({dlen})"
+                                    else:
+                                        tstr = dtype
+                                    formatted.append((col_name, tstr, col_name in pk_set, nullable == "N"))
+                                return formatted
+                    except Exception:
+                        pass
+                    finally:
+                        if ora_conn is not None:
+                            try:
+                                ora_conn.close()
+                            except Exception:
+                                pass
+
+            from db.duckdb_manager import DuckDBManager
+            uds_conn = None
+            try:
+                sources = [ds_data] if ds_data else None
+                uds_conn, _ = DuckDBManager.create_uds_session(conn_data, data_sources=sources)
+                desc_rows = uds_conn.execute(f"DESCRIBE {qual}").fetchall()
+                return [(r[0], r[1], False, False) for r in desc_rows]
+            finally:
+                if uds_conn is not None:
+                    try:
+                        uds_conn.close()
+                    except Exception:
+                        pass
+
+        worker = WorkerThread(_fetch_cols)
+        self._uds_workers.add(worker)
+
+        def _on_finished(rows, error):
+            self._uds_workers.discard(worker)
+            item_data.pop("_uds_loading", None)
+            try:
+                if item.model() is None or item.rowCount() == 0 or item.child(0).text() != "Loading...":
+                    return
+            except RuntimeError:
+                return
+
+            item.removeRows(0, item.rowCount())
+            if error:
+                item.appendRow(_create_empty_item(f"Error: {error}"))
+                return
+            if not rows:
+                item.appendRow(_create_empty_item("No columns"))
+                return
+            columns_folder = QStandardItem(f"Columns ({len(rows)})")
+            columns_folder.setEditable(False)
+            for col_info in rows:
+                col_name = str(col_info[0])
+                col_type = str(col_info[1])
+                is_pk = bool(col_info[2]) if len(col_info) > 2 else False
+                not_null = bool(col_info[3]) if len(col_info) > 3 else False
+                desc = f"{col_name} ({col_type})"
+                if is_pk:
+                    desc += " [PK]"
+                if not_null:
+                    desc += " [NOT NULL]"
+                col_item = QStandardItem(desc)
+                col_item.setEditable(False)
+                self.manager._set_tree_item_icon(col_item, level="COLUMN")
+                col_data = dict(item_data)
+                col_data["type"] = "column"
+                col_data["column_name"] = col_name
+                col_data["data_type"] = col_type
+                col_item.setData(col_data, Qt.ItemDataRole.UserRole)
+                columns_folder.appendRow(col_item)
+            item.appendRow(columns_folder)
+            if hasattr(self.manager, "schema_tree"):
+                self.manager.schema_tree.expand(columns_folder.index())
+
+        worker.finished_signal.connect(_on_finished)
+        worker.start()
 
     def load_sqlite_table_details(self, table_item, item_data):
         if not item_data or table_item.rowCount() == 0 or table_item.child(0).text() != "Loading...":

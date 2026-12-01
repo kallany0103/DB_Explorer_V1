@@ -16,6 +16,7 @@ from db.connection_pool import (
     invalidate_pool,
     invalidate_oracle_pool,
 )
+from utils.app_paths import get_user_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ __all__ = [
     "get_pooled_oracle_connection",
     "create_servicenow_connection",
     "create_csv_connection",
+    "create_uds_connection",
     "get_pooled_postgres_connection",
     "return_pooled_postgres_connection",
     "PooledPostgresConnection",
@@ -43,19 +45,8 @@ def resource_path(relative_path: str) -> str:
 
 
 def user_data_path(relative_path: str) -> str:
-    """Get absolute path to a user-writable data file.
-
-    When running as a PyInstaller bundle the file lives under
-    %APPDATA%\\Universal SQL Client so that it is writable even
-    when the app is installed in Program Files.
-    In development mode it falls back to the local project directory.
-    """
-    if getattr(sys, 'frozen', False):
-        base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")),
-                            "Universal SQL Client")
-    else:
-        base = os.path.abspath(".")
-    return os.path.join(base, relative_path)
+    """Get absolute path to a user-writable data file via platformdirs."""
+    return str(get_user_data_dir() / relative_path)
 
 
 def get_downloads_dir() -> str:
@@ -261,6 +252,8 @@ def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=N
     Get a pooled Oracle connection. Can accept either kwargs or a conn_data dictionary.
     Defaults to pure Python Thin mode (no client library required) unless Thick mode is requested.
     """
+    if conn_data is None and isinstance(host, dict):
+        conn_data = host
     if conn_data:
         driver_mode = str(conn_data.get("driver_mode", "")).lower()
         client_dir = conn_data.get("oracle_client_dir")
@@ -353,6 +346,17 @@ def create_csv_connection(conn_data):
         return DuckDBManager.create_csv_session(path)
     except Exception as e:
         logger.error(f"DuckDB CSV connection error: {e}")
+        return None
+
+
+def create_uds_connection(conn_data):
+    """Establishes an embedded UDS workspace session mounting all attached data sources."""
+    try:
+        from db.duckdb_manager import DuckDBManager
+        conn, _statuses = DuckDBManager.create_uds_session(conn_data)
+        return conn
+    except Exception as e:
+        logger.error(f"UDS workspace connection error: {e}")
         return None
 
 

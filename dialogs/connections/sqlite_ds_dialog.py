@@ -99,7 +99,7 @@ class SQLiteDataSourceDialog(QDialog):
         toolbar_layout = QHBoxLayout()
         toolbar_layout.setSpacing(8)
 
-        self.search_box = SearchBox(placeholder="Filter tables...")
+        self.search_box = SearchBox(placeholder="Filter tables")
         self.search_box.textChanged.connect(self._filter_tables)
         toolbar_layout.addWidget(self.search_box, stretch=1)
 
@@ -244,7 +244,7 @@ class SQLiteDataSourceDialog(QDialog):
             return
 
         try:
-            self.table_count_label.setText("Reading SQLite database tables...")
+            self.table_count_label.setText("Reading SQLite database tables")
             self.table_count_label.repaint()
 
             conn = sqlite.connect(path, timeout=3.0)

@@ -143,7 +143,9 @@ QTreeView QHeaderView::section {
 
 #objectExplorerHeader {
     background-color: #E4E8ED;
-    border-bottom: 1px solid #D3D8DF;
+    border-top: 1px solid #C5CCD6;
+    border-bottom: 1px solid #C5CCD6;
+    border-right: 1px solid #C5CCD6;
 }
 
 /* ── Custom title bar ─────────────────────────────────────── */
@@ -621,7 +623,7 @@ QLabel#explainDetailsTitle {
 QGroupBox { font-size: 9pt; font-weight: bold; color: #1f2937; }
 QTabWidget::pane { 
     border: none;
-    border-top: 1px solid #C9CFD8;
+    border-top: 1px solid #C5CCD6;
     background: transparent;
 }
 QTabBar {
@@ -811,7 +813,9 @@ QTabBar::close-button:pressed {
 /* Dialog and Input Styles */
 #objectExplorerHeader {
     background-color: #E4E8ED;
-    border-bottom: 1px solid #D3D8DF;
+    border-top: 1px solid #C5CCD6;
+    border-bottom: 1px solid #C5CCD6;
+    border-right: 1px solid #C5CCD6;
 }
 #objectExplorerLabel {
     color: #1f2937; 
@@ -843,17 +847,20 @@ QTabBar::close-button:pressed {
     font-size: 11px;
     padding: 3px 8px;
     border: none;
-    border-bottom: 1px solid #D3D8DF;
-    border-right: 1px solid #E4E8ED;
+    border-top: 1px solid #C5CCD6;
+    border-bottom: 1px solid #C5CCD6;
+    border-right: 1px solid #C5CCD6;
 }
 #schemaTreeHeader::section:last {
-    border-right: none;
+    border-right: 1px solid #C5CCD6;
     padding-right: 30px;
 }
 #schemaHeaderCorner {
     background-color: #E4E8ED;
     border: none;
-    border-bottom: 1px solid #D3D8DF;
+    border-top: 1px solid #C5CCD6;
+    border-bottom: 1px solid #C5CCD6;
+    border-right: 1px solid #C5CCD6;
 }
 QDialog {
     background-color: #f6f8fb;

@@ -21,24 +21,30 @@ from PySide6.QtGui import QFont, QTextCursor
 from ui.icons import get_icon, AppIcons
 
 from ui.components import PrimaryButton
+from utils.syntax_highlight import highlight_code_html
 from widgets.ai_assistant.ai_service import explain_query_ai
 from ui.menu_style import apply_menu_style
 
 
 def markdown_to_html(md_text: str) -> str:
     """Converts a subset of markdown to styled HTML suitable for QTextBrowser."""
-    escaped = html.escape(md_text)
+    code_blocks: list[str] = []
 
-    # Code blocks ```sql ... ```
-    def replace_code_block(match):
-        code = match.group(1).strip()
-        return (
+    def _stash_code_block(match: re.Match[str]) -> str:
+        lang = (match.group(1) or "sql").strip()
+        raw_code = match.group(2).strip("\r\n")
+        highlighted = highlight_code_html(raw_code, lang)
+        block_html = (
             f'<div style="background-color: #F8FAFC; border: 1px solid #E2E8F0; '
             f'border-radius: 5px; padding: 8px 10px; margin: 8px 0; font-family: Consolas, monospace; '
-            f'font-size: 9pt; color: #0F172A; white-space: pre-wrap; line-height: 1.4;">{code}</div>'
+            f'font-size: 9pt; color: #0F172A; white-space: pre-wrap; line-height: 1.4;">{highlighted}</div>'
         )
+        token = f"\x00CODEBLOCK{len(code_blocks)}\x00"
+        code_blocks.append(block_html)
+        return token
 
-    escaped = re.sub(r'```(?:sql|SQL)?(.*?)```', replace_code_block, escaped, flags=re.DOTALL)
+    stashed = re.sub(r'```([a-zA-Z0-9_+-]*)\s*\n?(.*?)```', _stash_code_block, md_text, flags=re.DOTALL)
+    escaped = html.escape(stashed)
 
     # Inline code `code`
     escaped = re.sub(
@@ -90,7 +96,12 @@ def markdown_to_html(md_text: str) -> str:
     if in_list:
         formatted_lines.append('</ul>')
 
-    return "".join(formatted_lines)
+    result = "".join(formatted_lines)
+    for idx, block_html in enumerate(code_blocks):
+        token = f"\x00CODEBLOCK{idx}\x00"
+        result = result.replace(f'<p style="margin: 4px 0; line-height: 1.5; color: #334155;">{token}</p>', block_html)
+        result = result.replace(token, block_html)
+    return result
 
 
 class AIWorkerSignals(QObject):
@@ -422,7 +433,7 @@ class AIChatPanel(QWidget):
         self.input_edit.setEnabled(False)
 
         # Show typing indicator
-        self.chat_view.append("<p id='typing' style='color: #64748B; font-style: italic; font-size: 8.5pt;'>Analyzing code with AI...</p>")
+        self.chat_view.append("<p id='typing' style='color: #64748B; font-style: italic; font-size: 8.5pt;'>Analyzing code with AI</p>")
         self.chat_view.moveCursor(QTextCursor.MoveOperation.End)
 
         self._worker_thread = AIWorkerThread(
@@ -474,7 +485,7 @@ class AIChatPanel(QWidget):
         cursor = QTextCursor(doc)
         cursor.movePosition(QTextCursor.MoveOperation.End)
         html_all = self.chat_view.toHtml()
-        cleaned_html = html_all.replace("<p id=\"typing\" style=\"color: #64748B; font-style: italic; font-size: 8.5pt;\">Analyzing code with AI...</p>", "")
+        cleaned_html = html_all.replace("<p id=\"typing\" style=\"color: #64748B; font-style: italic; font-size: 8.5pt;\">Analyzing code with AI</p>", "")
         self.chat_view.setHtml(cleaned_html)
         self.chat_view.moveCursor(QTextCursor.MoveOperation.End)
 

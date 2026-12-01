@@ -206,7 +206,7 @@ class BatchOptimizerDialog(QDialog):
         hdr_row.addWidget(title_lbl)
         hdr_row.addStretch()
 
-        self.tune_btn = SecondaryButton("Tune Selected Query...", container)
+        self.tune_btn = SecondaryButton("Tune Selected Query", container)
         self.tune_btn.setIcon(get_icon("msc.search", color="#475569"))
         self.tune_btn.clicked.connect(self._open_single_tune_dialog)
         hdr_row.addWidget(self.tune_btn)

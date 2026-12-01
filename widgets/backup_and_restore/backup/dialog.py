@@ -46,7 +46,7 @@ class BackupDialog(QDialog):
         
         # Process Name
         self.process_name_edit = QLineEdit()
-        self.process_name_edit.setPlaceholderText("Optional process identifier...")
+        self.process_name_edit.setPlaceholderText("Optional process identifier")
         general_layout.addRow("Process Name:", self.process_name_edit)
         
         # Output File

@@ -16,7 +16,7 @@ class TriggerMenuBuilder:
 
         # Create submenu
         create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
-        act = action(self.manager, "Trigger...", "mdi.lightning-bolt-outline")
+        act = action(self.manager, "Trigger", "mdi.lightning-bolt-outline")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_create_trigger_dialog(item_data)
         )
@@ -31,7 +31,7 @@ class TriggerMenuBuilder:
         act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=True))
         menu.addAction(act)
 
-        act = action(self.manager, "Search Objects...", "mdi.magnify", shortcut="Alt+Shift+S")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+S")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
         )

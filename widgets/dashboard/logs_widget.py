@@ -346,7 +346,7 @@ class LogsWidget(QWidget):
 
         # Filter box
         self._filter_box = QLineEdit()
-        self._filter_box.setPlaceholderText("Filter logs...")
+        self._filter_box.setPlaceholderText("Filter logs")
         self._filter_box.setFixedWidth(180)
         self._filter_box.setFixedHeight(26)
         self._filter_box.setStyleSheet("""

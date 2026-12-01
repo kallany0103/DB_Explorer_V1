@@ -93,7 +93,7 @@ class SearchObjectsDialog(QDialog):
             return
 
         self.search_btn.setEnabled(False)
-        self.search_btn.setText("Searching...")
+        self.search_btn.setText("Searching")
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
         try:

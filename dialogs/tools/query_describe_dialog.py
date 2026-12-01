@@ -284,7 +284,7 @@ class QueryDescribeDialog(QDialog):
         self.save_btn.setFixedSize(28, 28)
         self.save_btn.setStyleSheet(tb_btn_style)
         self.save_btn.setIcon(get_icon(AppIcons.SAVE, color="#475569"))
-        self.save_btn.setToolTip("Save Describe Output to File...")
+        self.save_btn.setToolTip("Save Describe Output to File")
         self.save_btn.clicked.connect(self._save_to_file)
         toolbar.addWidget(self.save_btn)
 
@@ -334,7 +334,7 @@ class QueryDescribeDialog(QDialog):
         toolbar.addStretch()
 
         # Search / Filter Box
-        self.search_box = SearchBox(placeholder="Filter columns...")
+        self.search_box = SearchBox(placeholder="Filter columns")
         self.search_box.setClearButtonEnabled(True)
         self.search_box.setFixedWidth(190)
         self.search_box.setFixedHeight(28)

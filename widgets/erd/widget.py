@@ -228,7 +228,7 @@ class ERDWidget(QWidget):
 
     def _build_floating_search(self) -> None:
         """Create the floating search input overlay and its Ctrl+F shortcut."""
-        self.search_input = SearchBox("Search...", self.view_container)
+        self.search_input = SearchBox("Search", self.view_container)
         self.search_input.setFixedHeight(28)
         self.search_input.setFixedWidth(220)
         self.search_input.hide()

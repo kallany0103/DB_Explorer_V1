@@ -105,7 +105,7 @@ class ObjectDescribeDialog(QDialog):
         top_row.addStretch()
 
         # Search / Filter Box
-        self.search_box = SearchBox(placeholder="Filter columns / tables...")
+        self.search_box = SearchBox(placeholder="Filter columns / tables")
         self.search_box.setClearButtonEnabled(True)
         self.search_box.setFixedWidth(200)
         self.search_box.setFixedHeight(28)
@@ -247,7 +247,7 @@ class ObjectDescribeDialog(QDialog):
 
     def _start_fetch(self):
         self._loading_overlay.show_overlay()
-        self.status_label.setText("Fetching metadata...")
+        self.status_label.setText("Fetching metadata")
 
         self._worker = WorkerThread(describe_database_object, self.conn_data, self.target)
         self._worker.finished_signal.connect(self._on_fetch_finished)
@@ -810,7 +810,7 @@ class ObjectDescribeDialog(QDialog):
         tb_layout.addWidget(worksheet_btn)
 
         save_btn = QToolButton()
-        save_btn.setText("Save...")
+        save_btn.setText("Save")
         save_btn.setIcon(get_icon(AppIcons.SAVE, color="#475569"))
         save_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         save_btn.setToolTip("Save script as .sql file")

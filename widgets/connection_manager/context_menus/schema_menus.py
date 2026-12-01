@@ -39,13 +39,13 @@ class SchemaMenuBuilder:
     def _add_backup_restore_actions(self, menu, item_data):
         if not is_feature_enabled(self.manager, "backup_restore"):
             return
-        act = action(self.manager, "Backup...", "mdi.backup-restore")
+        act = action(self.manager, "Backup", "mdi.backup-restore")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_backup_dialog(item_data)
         )
         menu.addAction(act)
 
-        act = action(self.manager, "Restore...", "mdi.database-import")
+        act = action(self.manager, "Restore", "mdi.database-import")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_restore_dialog(item_data)
         )
@@ -192,7 +192,7 @@ class SchemaMenuBuilder:
 
     def _columns_group_menu(self, menu, item, item_data, index):
         create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
-        act = action(self.manager, "Column...", "mdi.table-column-plus-after")
+        act = action(self.manager, "Column", "mdi.table-column-plus-after")
         act.triggered.connect(stub("create_column"))
         create_sub.addAction(act)
         
@@ -213,23 +213,23 @@ class SchemaMenuBuilder:
     def _constraints_group_menu(self, menu, item, item_data, index):
         create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
         
-        act = action(self.manager, "Primary Key...", "mdi.key-outline")
+        act = action(self.manager, "Primary Key", "mdi.key-outline")
         act.triggered.connect(stub("create_pk"))
         create_sub.addAction(act)
         
-        act = action(self.manager, "Foreign Key...", "mdi.key-link")
+        act = action(self.manager, "Foreign Key", "mdi.key-link")
         act.triggered.connect(stub("create_fk"))
         create_sub.addAction(act)
         
-        act = action(self.manager, "Check...", "mdi.check-network-outline")
+        act = action(self.manager, "Check", "mdi.check-network-outline")
         act.triggered.connect(stub("create_check"))
         create_sub.addAction(act)
         
-        act = action(self.manager, "Unique...", "mdi.fingerprint")
+        act = action(self.manager, "Unique", "mdi.fingerprint")
         act.triggered.connect(stub("create_unique"))
         create_sub.addAction(act)
         
-        act = action(self.manager, "Exclude...", "mdi.minus-circle-outline")
+        act = action(self.manager, "Exclude", "mdi.minus-circle-outline")
         act.triggered.connect(stub("create_exclude"))
         create_sub.addAction(act)
 
@@ -249,7 +249,7 @@ class SchemaMenuBuilder:
 
     def _indexes_group_menu(self, menu, item, item_data, index):
         create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
-        act = action(self.manager, "Index...", "mdi.sort-alphabetical-ascending")
+        act = action(self.manager, "Index", "mdi.sort-alphabetical-ascending")
         act.triggered.connect(stub("create_index"))
         create_sub.addAction(act)
 
@@ -378,7 +378,7 @@ class SchemaMenuBuilder:
         query_act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
         query_act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item_data))
 
-        export_act = action(self.manager, "Export Rows...", "mdi.export")
+        export_act = action(self.manager, "Export Rows", "mdi.export")
         export_act.triggered.connect(
             lambda: self.manager.connection_actions.export_schema_table_rows(item_data, display_name)
         )
@@ -386,20 +386,20 @@ class SchemaMenuBuilder:
         sql_sub = self._create_sql_submenu(menu, item_data, display_name)
 
         if not hide_pg_style_actions:
-            desc_act = action(self.manager, "Describe...", "mdi.information-outline", shortcut="F4")
+            desc_act = action(self.manager, "Describe", "mdi.information-outline", shortcut="F4")
             desc_act.triggered.connect(
                 lambda _checked=False, data=item_data, name=display_name: self.manager.describe_object(data, name)
             )
-            quick_desc_act = action(self.manager, "Quick Describe...", "fa5s.search-plus", shortcut="Ctrl+D")
+            quick_desc_act = action(self.manager, "Quick Describe", "fa5s.search-plus", shortcut="Ctrl+D")
             quick_desc_act.triggered.connect(
                 lambda _checked=False, data=item_data, name=display_name: self.manager.quick_describe_object(data, name)
             )
             if is_feature_enabled(self.manager, "object_inspector"):
-                prop_act = action(self.manager, "Properties...", "mdi.tune", shortcut="Alt+Shift+E")
+                prop_act = action(self.manager, "Properties", "mdi.tune", shortcut="Alt+Shift+E")
                 prop_act.triggered.connect(
                     lambda _checked=False, data=item_data, name=display_name: self.manager.open_properties_workbench(data, name)
                 )
-                stat_act = action(self.manager, "Statistics...", "mdi.chart-bar", shortcut="Alt+Shift+S")
+                stat_act = action(self.manager, "Statistics", "mdi.chart-bar", shortcut="Alt+Shift+S")
                 stat_act.triggered.connect(
                     lambda _checked=False, data=item_data, name=display_name: self.manager.open_statistics_workbench(data, name)
                 )
@@ -418,7 +418,7 @@ class SchemaMenuBuilder:
                 erd_act = None
 
             if is_feature_enabled(self.manager, "unified_data_source"):
-                cross_source_act = action(self.manager, "Cross-Source Join Helper...", "mdi.transit-connection-variant")
+                cross_source_act = action(self.manager, "Cross-Source Join Helper", "mdi.transit-connection-variant")
                 cross_source_act.triggered.connect(
                     lambda: self.manager.connection_actions.open_cross_source_query_dialog(item_data, display_name)
                 )
@@ -426,11 +426,11 @@ class SchemaMenuBuilder:
                 cross_source_act = None
 
             if is_feature_enabled(self.manager, "backup_restore"):
-                backup_act = action(self.manager, "Backup...", "mdi.backup-restore")
+                backup_act = action(self.manager, "Backup", "mdi.backup-restore")
                 backup_act.triggered.connect(
                     lambda: self.manager.connection_actions.open_backup_dialog(item_data)
                 )
-                restore_act = action(self.manager, "Restore...", "mdi.database-import")
+                restore_act = action(self.manager, "Restore", "mdi.database-import")
                 restore_act.triggered.connect(
                     lambda: self.manager.connection_actions.open_restore_dialog(item_data)
                 )
@@ -623,23 +623,23 @@ class SchemaMenuBuilder:
     def _schema_node_menu(self, menu, item, item_data, db_type, schema_name, index):
         create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
 
-        act = action(self.manager, "Table...", "mdi.table-plus")
+        act = action(self.manager, "Table", "mdi.table-plus")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_create_table_template(item_data)
         )
         create_sub.addAction(act)
 
-        act = action(self.manager, "View...", "mdi.eye-plus-outline")
+        act = action(self.manager, "View", "mdi.eye-plus-outline")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_create_view_template(item_data)
         )
         create_sub.addAction(act)
 
-        act = action(self.manager, "Index...", "mdi.database-arrow-up-outline")
+        act = action(self.manager, "Index", "mdi.database-arrow-up-outline")
         act.triggered.connect(stub("create_index"))
         create_sub.addAction(act)
 
-        act = action(self.manager, "Schema...", "mdi.folder-plus-outline")
+        act = action(self.manager, "Schema", "mdi.folder-plus-outline")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_create_schema_dialog(item_data)
         )
@@ -685,7 +685,7 @@ class SchemaMenuBuilder:
 
         menu.addSeparator()
 
-        act = action(self.manager, "Search Objects...", "mdi.magnify", shortcut="Alt+Shift+F")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+F")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
         )
@@ -709,14 +709,14 @@ class SchemaMenuBuilder:
         create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
 
         # *** WIRED — opens the Create Schema dialog ***
-        act = action(self.manager, "Schema...", "mdi.folder-plus-outline")
+        act = action(self.manager, "Schema", "mdi.folder-plus-outline")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_create_schema_dialog(item_data)
         )
         create_sub.addAction(act)
 
         menu.addSeparator()
-        act = action(self.manager, "Search Objects...", "mdi.magnify", shortcut="Alt+Shift+F")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+F")
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
         )
@@ -746,43 +746,43 @@ class SchemaMenuBuilder:
         #  Type-specific Create action 
         _wired = {
             "Tables": (
-                "Create Table...", "mdi.table-plus",
+                "Create Table", "mdi.table-plus",
                 lambda: self.manager.connection_actions.open_create_table_template(item_data)
             ),
             "Views": (
-                "Create View...", "mdi.eye-plus-outline",
+                "Create View", "mdi.eye-plus-outline",
                 lambda: self.manager.connection_actions.open_create_view_template(item_data)
             ),
             "Functions": (
-                "Create Function...", "mdi.function-variant",
+                "Create Function", "mdi.function-variant",
                 lambda: self.manager.connection_actions.open_create_function_dialog(item_data)
             ),
             "Trigger Functions": (
-                "Create Trigger Function...", "mdi.lightning-bolt-outline",
+                "Create Trigger Function", "mdi.lightning-bolt-outline",
                 lambda: self.manager.connection_actions.open_create_trigger_function_dialog(item_data)
             ),
             "Sequences": (
-                "Create Sequence...", "mdi.numeric-1-box-multiple-outline",
+                "Create Sequence", "mdi.numeric-1-box-multiple-outline",
                 lambda: self.manager.connection_actions.open_create_sequence_dialog(item_data)
             ),
             "Foreign Tables": (
-                "Create Foreign Table...", "mdi.table-network",
+                "Create Foreign Table", "mdi.table-network",
                 lambda: self.manager.connection_actions.open_create_foreign_table_dialog(item_data)
             ),
             "Materialized Views": (
-                "Create Materialized View...", "mdi.eye-settings-outline",
+                "Create Materialized View", "mdi.eye-settings-outline",
                 lambda: self.manager.connection_actions.open_create_materialized_view_dialog(item_data)
             ),
         }
         _stubbed = {
-            "Procedures":           ("Create Procedure...",          "mdi.cog-play-outline"),
-            "Aggregates":           ("Create Aggregate...",          "mdi.sigma"),
-            "Collations":           ("Create Collation...",          "mdi.sort-alphabetical-ascending"),
-            "Domains":              ("Create Domain...",             "mdi.shape-outline"),
-            "Types":                ("Create Type...",               "mdi.code-braces"),
-            "Operators":            ("Create Operator...",           "mdi.math-compass"),
-            "Rules":                ("Create Rule...",               "mdi.format-list-checks"),
-            "Triggers":             ("Create Trigger...",            "mdi.lightning-bolt-outline"),
+            "Procedures":           ("Create Procedure",          "mdi.cog-play-outline"),
+            "Aggregates":           ("Create Aggregate",          "mdi.sigma"),
+            "Collations":           ("Create Collation",          "mdi.sort-alphabetical-ascending"),
+            "Domains":              ("Create Domain",             "mdi.shape-outline"),
+            "Types":                ("Create Type",               "mdi.code-braces"),
+            "Operators":            ("Create Operator",           "mdi.math-compass"),
+            "Rules":                ("Create Rule",               "mdi.format-list-checks"),
+            "Triggers":             ("Create Trigger",            "mdi.lightning-bolt-outline"),
         }
 
         if group in _wired:
@@ -1118,23 +1118,11 @@ class SchemaMenuBuilder:
         self._add_query_tool_action(menu, item_data)
 
         if is_feature_enabled(self.manager, "unified_data_source"):
-            act = action(self.manager, "Create Unified View...", "mdi.eye-plus")
+            act = action(self.manager, "Create Unified View", "mdi.eye-plus")
             act.triggered.connect(
                 lambda: self.manager.connection_actions.open_uds_virtual_view_dialog(item_data)
             )
             menu.addAction(act)
-
-        act = action(self.manager, "Test Connection", "mdi.connection")
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.test_data_source_connection(item_data, item)
-        )
-        menu.addAction(act)
-
-        act = action(self.manager, "Sync Foreign Schema", "mdi.sync")
-        act.triggered.connect(
-            lambda: self.manager.connection_dialogs.sync_foreign_schema(item)
-        )
-        menu.addAction(act)
 
         act = action(self.manager, "Edit Data Source", "mdi.square-edit-outline")
         act.triggered.connect(
@@ -1154,7 +1142,7 @@ class SchemaMenuBuilder:
 
     def _unified_views_root_menu(self, menu, item, item_data, index):
         if is_feature_enabled(self.manager, "unified_data_source"):
-            act = action(self.manager, "Create Unified View...", "mdi.eye-plus")
+            act = action(self.manager, "Create Unified View", "mdi.eye-plus")
             act.triggered.connect(
                 lambda: self.manager.connection_actions.open_uds_virtual_view_dialog(item_data)
             )

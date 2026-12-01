@@ -191,17 +191,22 @@ class ConnectionActions:
                 break
 
         db_type = str(item_data.get("db_type") or conn_data.get("code") or "").lower()
-        schema = item_data.get("schema_name")
-        if db_type in ("postgres", "postgresql", "uds") and not schema:
-            schema = "public"
-
-        if schema:
-            schema_quoted = f'"{schema}"'
-            new_tab.table_name = f'{schema_quoted}.{table_name}'
-            query = f'SELECT * FROM {schema_quoted}."{table_name}";'
+        if db_type == "uds" and item_data.get("qualified_name"):
+            qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
+            new_tab.table_name = qual
+            query = f'SELECT * FROM {qual};'
         else:
-            new_tab.table_name = table_name
-            query = f'SELECT * FROM "{table_name}";'
+            schema = item_data.get("schema_name")
+            if db_type in ("postgres", "postgresql", "uds") and not schema:
+                schema = "public"
+
+            if schema:
+                schema_quoted = f'"{schema}"'
+                new_tab.table_name = f'{schema_quoted}.{table_name}'
+                query = f'SELECT * FROM {schema_quoted}."{table_name}";'
+            else:
+                new_tab.table_name = table_name
+                query = f'SELECT * FROM "{table_name}";'
         query_editor.setPlainText(query)
 
         self.manager.tab_widget.setCurrentWidget(new_tab)
@@ -324,7 +329,7 @@ class ConnectionActions:
         if not conn_data:
             return
 
-        self.manager.status.showMessage(f"Re-syncing '{table_name}' from ServiceNow...", 15000)
+        self.manager.status.showMessage(f"Re-syncing '{table_name}' from ServiceNow", 15000)
         from workers.connection_workers import ServiceNowSyncWorker
         worker = ServiceNowSyncWorker(conn_data, table_name)
 
@@ -553,7 +558,11 @@ class ConnectionActions:
         conn_data['code'] = (conn_data.get('code') or item_data.get('db_type') or '').upper()
 
         code = conn_data.get('code')
-        if code in ('POSTGRES', 'UDS'):
+        if code == 'UDS' and item_data.get("qualified_name"):
+            qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
+            new_tab.table_name = qual
+            query = f'SELECT * FROM {qual}'
+        elif code in ('POSTGRES', 'UDS'):
             schema = item_data.get("schema_name", "public")
             schema_quoted = f'"{schema}"'
             new_tab.table_name = f'{schema_quoted}.{table_name}'
@@ -1946,7 +1955,11 @@ SERVER "{data["server"]}"
 
         code = conn_data.get('code')
 
-        if code == 'POSTGRES':
+        if code == 'UDS' and item_data.get('qualified_name'):
+            qual = ".".join(f'"{part}"' for part in str(item_data['qualified_name']).split("."))
+            query = f'SELECT * FROM {qual}'
+            object_name = str(item_data['qualified_name'])
+        elif code == 'POSTGRES':
             schema_name = item_data.get('schema_name', 'public')
             schema_quoted = f'"{schema_name}"'
             query = f'SELECT * FROM {schema_quoted}.{table_name}'
@@ -1959,7 +1972,7 @@ SERVER "{data["server"]}"
         short_id = full_process_id[:8]
 
         def on_data_fetched_for_export(_conn_data, _query, results, columns, _column_specs, row_count, _elapsed_time, _is_select_query):
-            self.manager.status_message_label.setText("Data fetched. Starting export process...")
+            self.manager.status_message_label.setText("Data fetched. Starting export process")
             model = QStandardItemModel()
             model.setColumnCount(len(columns))
             model.setRowCount(len(results))
@@ -1998,7 +2011,7 @@ SERVER "{data["server"]}"
 
             emit_process_started(signals, short_id, initial_data)
 
-        self.manager.status_message_label.setText(f"Fetching data from {table_name} for export...")
+        self.manager.status_message_label.setText(f"Fetching data from {table_name} for export")
 
         query_signals = QuerySignals()
         query_runnable = RunnableQuery(conn_data, query, query_signals)

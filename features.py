@@ -12,7 +12,7 @@ ENABLED_FEATURES: dict[str, bool] = {
     "connector_oracle": True,
     "connector_servicenow": True,
     "connector_csv": True,
-    "unified_data_source": False,
+    "unified_data_source": True,
 
     # AI & Query Intelligence
     "ai_assistant": False,

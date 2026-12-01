@@ -203,7 +203,7 @@ class ServiceNowDataSourceDialog(QDialog):
             return
 
         self.test_btn.setEnabled(False)
-        self.test_btn.setText("Testing...")
+        self.test_btn.setText("Testing")
         QApplication.processEvents()
 
         try:

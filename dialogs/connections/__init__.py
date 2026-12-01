@@ -13,6 +13,11 @@ UDSConnectionDialog = import_feature_symbol(
     "dialogs.connections.uds_dialog",
     "UDSConnectionDialog",
 )
+UDSSourceDialog = import_feature_symbol(
+    "unified_data_source",
+    "dialogs.connections.uds_source_dialog",
+    "UDSSourceDialog",
+)
 from .unified_connection_dialog import UnifiedConnectionDialog
 
 from .postgres_ds_dialog import PostgresDataSourceDialog
@@ -30,6 +35,7 @@ __all__ = [
     "CSVConnectionDialog",
     "ServiceNowConnectionDialog",
     "UDSConnectionDialog",
+    "UDSSourceDialog",
     "UnifiedConnectionDialog",
     "PostgresDataSourceDialog",
     "SQLiteDataSourceDialog",

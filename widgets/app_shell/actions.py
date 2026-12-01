@@ -168,7 +168,7 @@ def build_main_window_actions(main_window):
     main_window.query_tool_action.triggered.connect(main_window.add_tab)
 
     main_window.reset_layout_action = QAction(get_icon("msc.layout"), "Reset Layout", main_window)
-    main_window.preferences_action = QAction(get_icon(AppIcons.SETTINGS), "Settings...", main_window)
+    main_window.preferences_action = QAction(get_icon(AppIcons.SETTINGS), "Settings", main_window)
     main_window.preferences_action.setShortcut("Ctrl+,")
     main_window.preferences_action.triggered.connect(main_window.show_preferences)
 
@@ -182,7 +182,7 @@ def build_main_window_actions(main_window):
     main_window.statistics_tool_action = QAction(get_icon("msc.graph"), "Statistics", main_window)
     main_window.statistics_tool_action.triggered.connect(main_window.add_statistics_tab)
 
-    main_window.schema_diff_tool_action = QAction(get_icon("msc.diff", color="#0284c7"), "Schema Compare & Diff Tool...", main_window)
+    main_window.schema_diff_tool_action = QAction(get_icon("msc.diff", color="#0284c7"), "Schema Compare & Diff Tool", main_window)
     main_window.schema_diff_tool_action.triggered.connect(lambda: main_window.connection_manager.connection_actions.open_schema_diff_dialog())
 
     main_window.dashboard_action = QAction(get_icon("msc.dashboard"), "Dashboard", main_window)
@@ -239,21 +239,21 @@ def build_main_window_actions(main_window):
     main_window.clear_query_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     main_window.clear_query_action.triggered.connect(main_window.clear_query_text)
 
-    main_window.find_action = QAction(get_icon(AppIcons.FIND), "Find...", main_window)
+    main_window.find_action = QAction(get_icon(AppIcons.FIND), "Find", main_window)
     main_window.find_action.setShortcut("Ctrl+F")
     main_window.find_action.triggered.connect(lambda: main_window.open_find_dialog(False))
 
-    main_window.replace_action = QAction(get_icon(AppIcons.REPLACE), "Replace...", main_window)
+    main_window.replace_action = QAction(get_icon(AppIcons.REPLACE), "Replace", main_window)
     main_window.replace_action.setShortcut("Ctrl+H")
     main_window.replace_action.triggered.connect(lambda: main_window.open_find_dialog(True))
 
-    main_window.create_table_action = QAction(get_icon(AppIcons.TABLE), "Table...", main_window)
+    main_window.create_table_action = QAction(get_icon(AppIcons.TABLE), "Table", main_window)
     main_window.create_table_action.triggered.connect(main_window._create_table_from_menu)
 
-    main_window.create_view_action = QAction(get_icon(AppIcons.VIEW), "View...", main_window)
+    main_window.create_view_action = QAction(get_icon(AppIcons.VIEW), "View", main_window)
     main_window.create_view_action.triggered.connect(main_window._create_view_from_menu)
 
-    main_window.delete_object_action = QAction(QIcon("assets/trash.svg"), "Delete/Drop...", main_window)
+    main_window.delete_object_action = QAction(QIcon("assets/trash.svg"), "Delete/Drop", main_window)
 
     main_window.query_tool_obj_action = QAction(QIcon("assets/sql_sheet_plus.svg"), "Query Tool", main_window)
     main_window.query_tool_obj_action.triggered.connect(main_window._query_tool_from_menu)

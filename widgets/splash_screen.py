@@ -83,7 +83,7 @@ class SplashScreen(QDialog):
         bottom_layout = QVBoxLayout()
         bottom_layout.setContentsMargins(30, 0, 30, 10)
 
-        self.status_label = QLabel("Starting up...")
+        self.status_label = QLabel("Starting up")
         self.status_label.setObjectName("splashStatus")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
 

@@ -69,7 +69,7 @@ class MaterializedViewMenuBuilder:
 
         menu.addSeparator()
         
-        act = action(self.manager, "Export Data...", "mdi.export")
+        act = action(self.manager, "Export Data", "mdi.export")
         act.triggered.connect(
             lambda: self.manager.connection_actions.export_schema_table_rows(item_data, display_name)
         )
@@ -100,13 +100,13 @@ class MaterializedViewMenuBuilder:
 
         if is_feature_enabled(self.manager, "backup_restore"):
             menu.addSeparator()
-            act = action(self.manager, "Backup...", "mdi.backup-restore")
+            act = action(self.manager, "Backup", "mdi.backup-restore")
             act.triggered.connect(
                 lambda: self.manager.connection_actions.open_backup_dialog(item_data)
             )
             menu.addAction(act)
 
-            act = action(self.manager, "Restore...", "mdi.database-import")
+            act = action(self.manager, "Restore", "mdi.database-import")
             act.triggered.connect(
                 lambda: self.manager.connection_actions.open_restore_dialog(item_data)
             )

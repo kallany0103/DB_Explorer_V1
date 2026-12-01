@@ -2,7 +2,7 @@ import os
 import re
 import json
 import sqlite3 as sqlite
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 from db.db_connections import DB_FILE
@@ -433,7 +433,7 @@ class OracleSchemaWorker(QRunnable):
 
 
 class UDSSchemaWorker(QRunnable):
-    """Fetches all data sources, foreign servers, and foreign tables for a UDS host connection off the GUI thread."""
+    """Fetches all data sources, schemas, tables, and unified views for a UDS workspace off the GUI thread."""
 
     def __init__(self, conn_data):
         super().__init__()
@@ -441,157 +441,181 @@ class UDSSchemaWorker(QRunnable):
         self.signals = SchemaWorkerSignals()
 
     def run(self):
-        conn = None
+        uds_conn = None
         try:
+            from db.duckdb_manager import DuckDBManager
+
             conn_id = self.conn_data.get("id")
             raw_data_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
             if not raw_data_sources:
                 raw_data_sources = self.conn_data.get("usf_data_sources", [])
 
-            app_name = f"Universal SQL Client (UDS Schema) - {self.conn_data.get('database', 'postgres')}"
-            try:
-                conn = db.get_pooled_postgres_connection(self.conn_data, application_name=app_name, use_pool=True)
-                if conn:
-                    try:
-                        # Automatically ensure necessary FDW extensions on host database
-                        db.ensure_host_fdw_extensions(self.conn_data)
-                    except Exception as ext_init_err:
-                        print(f"Notice: FDW auto-initialization notice: {ext_init_err}")
-            except Exception as conn_err:
-                print(f"Warning: could not connect to UDS host database: {conn_err}")
-                conn = None
+            sys_schemas = {"information_schema", "pg_catalog", "system", "temp"}
 
-            cursor = conn.cursor() if conn else None
-            data_sources_result = []
+            def _build_ds_entry(ds, catalog, status_info):
+                alias = DuckDBManager.sanitize_alias(
+                    ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+                )
+                source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+                ds_opts = DuckDBManager._parse_source_options(ds)
+                hide_sys = bool(ds_opts.get("hide_system_schemas", True))
+                ds["is_healthy"] = bool(status_info.get("ok"))
+                ds["health_error"] = status_info.get("error")
+                ds["mode_label"] = status_info.get("mode") or "Live"
+                ds["alias"] = alias
 
-            for ds in raw_data_sources:
-                server_name = ds.get("server_name")
-                if not server_name:
-                    raw_name = ds.get("short_name") or ds.get("source_name") or ds.get("name") or "foreign_source"
-                    cleaned = re.sub(r'[^a-zA-Z0-9_]', '_', str(raw_name)).strip('_').lower()
-                    server_name = f"srv_{cleaned}"
-
-                server_info = {
-                    "server_name": server_name,
-                    "fdw_name": ds.get("fdw_name", "postgres_fdw"),
-                    "user_mappings": [],
-                }
-                foreign_tables = []
-
-                if cursor:
-                    try:
-                        # 1. Foreign Server details
-                        cursor.execute("""
-                            SELECT s.srvname, f.fdwname
-                            FROM pg_foreign_server s
-                            JOIN pg_foreign_data_wrapper f ON f.oid = s.srvfdw
-                            WHERE s.srvname = %s;
-                        """, (server_name,))
-                        srv_row = cursor.fetchone()
-                        if srv_row:
-                            server_info["fdw_name"] = srv_row[1]
-
-                        # User mappings
-                        try:
-                            cursor.execute("""
-                                SELECT usename
-                                FROM pg_user_mappings
-                                WHERE srvname = %s
-                                ORDER BY 1;
-                            """, (server_name,))
-                            server_info["user_mappings"] = [r[0] for r in cursor.fetchall() if r[0]]
-                        except Exception:
-                            try:
-                                cursor.execute("""
-                                    SELECT authorization_identifier
-                                    FROM information_schema.user_mappings
-                                    WHERE foreign_server_name = %s
-                                    ORDER BY 1;
-                                """, (server_name,))
-                                server_info["user_mappings"] = [r[0] for r in cursor.fetchall() if r[0]]
-                            except Exception:
-                                server_info["user_mappings"] = []
-
-                        # 2. Foreign Tables associated with this Foreign Server
-                        cursor.execute("""
-                            SELECT c.relname, n.nspname
-                            FROM pg_foreign_table ft
-                            JOIN pg_class c ON c.oid = ft.ftrelid
-                            JOIN pg_namespace n ON n.oid = c.relnamespace
-                            JOIN pg_foreign_server s ON s.oid = ft.ftserver
-                            WHERE s.srvname = %s AND c.relname NOT IN ('emp_ft', 'epm_f', 'epm_foreign')
-                            ORDER BY c.relname;
-                        """, (server_name,))
-                        foreign_tables = [
-                            {"table_name": r[0], "schema_name": r[1]}
-                            for r in cursor.fetchall()
+                schemas_map: dict[str, list[dict[str, str]]] = {}
+                is_flattened_main = False
+                if source_type in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX") or (
+                    source_type in ("ORACLE", "ORACLE_DB") and alias not in catalog
+                ):
+                    is_flattened_main = True
+                    for _cat_name, sch_dict in catalog.items():
+                        if alias in sch_dict:
+                            schemas_map["main"] = sch_dict[alias]
+                            break
+                elif source_type == "SERVICENOW":
+                    if alias in catalog:
+                        use_raw = bool(ds_opts.get("use_raw_values", False))
+                        target_sch = "_sn_raw_vals" if (use_raw and "_sn_raw_vals" in catalog[alias]) else "main"
+                        sn_tbls = [
+                            t for t in catalog[alias].get(target_sch, [])
+                            if not t["name"].startswith("_dlt_")
                         ]
-                    except Exception as ds_err:
-                        print(f"Notice: error reading foreign objects for data source {server_name}: {ds_err}")
+                        schemas_map = {"main": sn_tbls}
+                else:
+                    if alias in catalog:
+                        schemas_map = {
+                            sch: tbls
+                            for sch, tbls in catalog[alias].items()
+                            if not (hide_sys and sch in sys_schemas)
+                        }
 
-                # If SQLite data source and foreign_tables is empty (e.g. cloud host without sqlite_fdw extension),
-                # introspect the local SQLite database file directly so all tables and columns appear seamlessly
-                source_type = (ds.get("source_type") or "").upper()
-                if source_type == "SQLITE" and not foreign_tables:
-                    db_path = ds.get("db_path") or ds.get("file_path")
-                    if db_path and os.path.exists(db_path):
-                        try:
-                            import sqlite3 as sqlite_reader
-                            with sqlite_reader.connect(db_path) as s_conn:
-                                s_cur = s_conn.cursor()
-                                s_cur.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name;")
-                                foreign_tables = [{"table_name": r[0], "schema_name": "main"} for r in s_cur.fetchall()]
-                        except Exception as s_err:
-                            print(f"Notice: error reading SQLite tables for {db_path}: {s_err}")
-                elif source_type in ("CSV", "FILE", "FLAT_FILE") and not foreign_tables:
-                    f_path = ds.get("file_path") or ds.get("db_path")
-                    csv_files = ds.get("csv_files") or []
-                    if csv_files:
-                        for cf in csv_files:
-                            tbl_name = cf.get("table_name") or os.path.splitext(os.path.basename(cf.get("file_path", "")))[0]
-                            if tbl_name:
-                                foreign_tables.append({"table_name": tbl_name, "schema_name": "csv_main"})
-                    elif f_path and os.path.exists(f_path):
-                        if os.path.isfile(f_path):
-                            tbl_name = os.path.splitext(os.path.basename(f_path))[0]
-                            foreign_tables = [{"table_name": tbl_name, "schema_name": "csv_main"}]
-                        elif os.path.isdir(f_path):
-                            for root, _, files in os.walk(f_path):
-                                for f in files:
-                                    if f.lower().endswith(".csv"):
-                                        tbl_name = os.path.splitext(f)[0]
-                                        foreign_tables.append({"table_name": tbl_name, "schema_name": "csv_main"})
+                selected = ds.get("selected_tables") or []
+                if selected:
+                    allowed = {
+                        (
+                            (item.get("schema") or item.get("schema_name") or "").lower(),
+                            (item.get("table") or item.get("name") or item.get("table_name") or "").lower(),
+                        )
+                        for item in selected
+                        if isinstance(item, dict)
+                    }
+                    if allowed:
+                        allowed_tables = {tbl for _sch, tbl in allowed}
+                        filtered_map: dict[str, list[dict[str, str]]] = {}
+                        for sch_name, tbls in schemas_map.items():
+                            kept = [
+                                t for t in tbls
+                                if (sch_name.lower(), t["name"].lower()) in allowed
+                                or ("", t["name"].lower()) in allowed
+                                or (is_flattened_main and t["name"].lower() in allowed_tables)
+                            ]
+                            if kept:
+                                filtered_map[sch_name] = kept
+                        schemas_map = filtered_map
 
-                try:
-                    is_healthy, ping_msg, latency_ms = db.test_data_source_connection(ds, self.conn_data)
-                    ds["is_healthy"] = is_healthy
-                except Exception as ping_err:
-                    print(f"Notice: ping error for data source {ds.get('short_name')}: {ping_err}")
-                    ds["is_healthy"] = False
+                foreign_tables = []
+                for sch_name, tbls in schemas_map.items():
+                    for t in tbls:
+                        foreign_tables.append({
+                            "table_name": t["name"],
+                            "schema_name": sch_name,
+                            "table_type": t["type"],
+                        })
 
-                data_sources_result.append({
+                return {
                     "ds_data": ds,
-                    "server_info": server_info,
+                    "schemas": schemas_map,
                     "foreign_tables": foreign_tables,
-                })
+                }
+
+            live_sources = [ds for ds in raw_data_sources if (ds.get("sync_mode") or "live").lower() != "cached"]
+            cached_sources = [ds for ds in raw_data_sources if (ds.get("sync_mode") or "live").lower() == "cached"]
+            entries_by_id: dict[int, dict] = {}
+
+            def _load_single_live(ds):
+                selected = ds.get("selected_tables") or []
+                source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+                alias = DuckDBManager.sanitize_alias(
+                    ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+                )
+                if selected and source_type in ("POSTGRES", "ORACLE", "ORACLE_DB", "SQLITE"):
+                    schemas_map: dict[str, list[dict[str, str]]] = {}
+                    foreign_tables: list[dict[str, str]] = []
+                    for item in selected:
+                        if not isinstance(item, dict):
+                            continue
+                        sch_name = item.get("schema") or item.get("schema_name") or "main"
+                        tbl_name = item.get("table") or item.get("name") or item.get("table_name") or ""
+                        if not tbl_name:
+                            continue
+                        schemas_map.setdefault(sch_name, []).append({"name": tbl_name, "type": "TABLE"})
+                        foreign_tables.append({
+                            "table_name": tbl_name,
+                            "schema_name": sch_name,
+                            "table_type": "TABLE",
+                        })
+                    ok, msg, _ms = db.test_data_source_connection(ds)
+                    ds["is_healthy"] = bool(ok)
+                    ds["health_error"] = None if ok else msg
+                    ds["mode_label"] = "Direct"
+                    ds["alias"] = alias
+                    return {
+                        "ds_data": ds,
+                        "schemas": schemas_map,
+                        "foreign_tables": foreign_tables,
+                    }
+
+                mem_conn = None
+                try:
+                    mem_cfg = dict(self.conn_data)
+                    mem_cfg["storage_mode"] = "memory"
+                    mem_conn, single_statuses = DuckDBManager.create_uds_session(mem_cfg, data_sources=[ds])
+                    single_cat = DuckDBManager.list_uds_catalog(mem_conn, hide_system=False)
+                    st = single_statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
+                    return _build_ds_entry(ds, single_cat, st)
+                finally:
+                    if mem_conn is not None:
+                        try:
+                            mem_conn.close()
+                        except Exception:
+                            pass
+
+            if live_sources:
+                with ThreadPoolExecutor(max_workers=min(4, len(live_sources))) as pool:
+                    futures = {pool.submit(_load_single_live, ds): id(ds) for ds in live_sources}
+                    for fut, ds_key in futures.items():
+                        entries_by_id[ds_key] = fut.result()
 
             unified_views = []
-            if cursor:
-                try:
-                    cursor.execute(r"""
-                        SELECT c.relname, n.nspname
-                        FROM pg_class c
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                        WHERE c.relkind IN ('v', 'm')
-                          AND (n.nspname = 'uds_views' OR (n.nspname = 'public' AND (c.relname LIKE 'v\_%' ESCAPE '\' OR c.relname LIKE 'uds\_%' ESCAPE '\')))
-                        ORDER BY c.relname;
-                    """)
-                    unified_views = [
-                        {"view_name": r[0], "schema_name": r[1]}
-                        for r in cursor.fetchall()
-                    ]
-                except Exception as v_err:
-                    print(f"Notice: error reading unified views on UDS host: {v_err}")
+            uds_db_path = DuckDBManager.get_uds_duckdb_path(conn_id) if conn_id else ""
+            if cached_sources or (uds_db_path and os.path.exists(uds_db_path)):
+                uds_conn, statuses = DuckDBManager.create_uds_session(self.conn_data, data_sources=cached_sources)
+                catalog = DuckDBManager.list_uds_catalog(uds_conn, hide_system=False)
+                for ds in cached_sources:
+                    alias = DuckDBManager.sanitize_alias(
+                        ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+                    )
+                    st = statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
+                    entries_by_id[id(ds)] = _build_ds_entry(ds, catalog, st)
+                attached_aliases = {
+                    DuckDBManager.sanitize_alias(
+                        d.get("alias") or d.get("short_name") or d.get("source_name") or d.get("name") or "source"
+                    )
+                    for d in raw_data_sources
+                }
+                for cat_name, sch_dict in catalog.items():
+                    if cat_name not in attached_aliases:
+                        for sch_name in ("main", "uds_views"):
+                            for obj in sch_dict.get(sch_name, []):
+                                unified_views.append({
+                                    "view_name": obj["name"],
+                                    "schema_name": sch_name,
+                                    "object_type": obj["type"],
+                                })
+
+            data_sources_result = [entries_by_id[id(ds)] for ds in raw_data_sources if id(ds) in entries_by_id]
 
             try:
                 self.signals.finished.emit({
@@ -607,9 +631,9 @@ class UDSSchemaWorker(QRunnable):
             except RuntimeError:
                 pass
         finally:
-            if conn:
+            if uds_conn is not None:
                 try:
-                    db.return_pooled_postgres_connection(self.conn_data, conn=conn)
+                    uds_conn.close()
                 except Exception:
                     pass
 
@@ -821,14 +845,15 @@ class ImportConnectionsWorker(QRunnable):
         c.execute(
             """SELECT id, source_name, display_name, source_type, host, port,
                       database_name, username, password, schema_name, service_url,
-                      file_path, config_json, server_name, fdw_name, status, connection_id
+                      file_path, config_json, linked_connection_id, alias, sync_mode,
+                      read_only, options_json, connection_id
                FROM usf_data_sources
-               ORDER BY connection_id, source_name"""
+               ORDER BY connection_id, COALESCE(alias, source_name)"""
         )
         for ds in c.fetchall():
             (ds_id, ds_src, ds_disp, ds_type, ds_host, ds_port, ds_db,
              ds_user, ds_pwd, ds_schema, ds_url, ds_fpath, ds_cfg,
-             ds_srv, ds_fdw, ds_stat, conn_id) = ds
+             ds_linked_id, ds_alias, ds_sync, ds_ro, ds_opts, conn_id) = ds
             if conn_id in conns_by_id:
                 conns_by_id[conn_id]["usf_data_sources"].append({
                     "id": ds_id, "connection_id": conn_id,
@@ -839,8 +864,12 @@ class ImportConnectionsWorker(QRunnable):
                     "user": ds_user, "username": ds_user, "password": ds_pwd,
                     "schema": ds_schema, "schema_name": ds_schema,
                     "service_url": ds_url, "file_path": ds_fpath,
-                    "config_json": ds_cfg, "server_name": ds_srv,
-                    "fdw_name": ds_fdw or "postgres_fdw", "status": ds_stat,
+                    "config_json": ds_cfg,
+                    "linked_connection_id": ds_linked_id,
+                    "alias": ds_alias or ds_src,
+                    "sync_mode": ds_sync or "live",
+                    "read_only": True if ds_ro is None else bool(ds_ro),
+                    "options_json": ds_opts or "{}",
                     "db_type": (ds_type or "postgres").lower(),
                 })
 

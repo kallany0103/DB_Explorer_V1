@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3 as sqlite
 import datetime
-from db.db_connections import DB_FILE, create_postgres_connection
+from db.db_connections import DB_FILE, create_postgres_connection, get_pooled_oracle_connection
 from db.servicenow_metadata import _normalize_instance_url
 
 def terminate_postgres_backend(conn_data, pid):
@@ -143,7 +143,9 @@ def add_connection(data, connection_group_id):
                 )
             )
 
+        new_id = connection_id if data.get("instance_url") else c.lastrowid
         conn.commit()
+        return new_id
 
 
 
@@ -159,7 +161,7 @@ def update_connection(data):
             c.execute(
                 """
                 UPDATE usf_connections
-                SET name = ?, short_name = ?, connection_group_id = ?, db_path = ?, password = NULL,
+                SET name = ?, short_name = ?, connection_group_id = COALESCE(?, connection_group_id), db_path = ?, password = NULL,
                     config_json = ?, auth_type = ?, ssl_mode = ?
                 WHERE id = ?
                 """,
@@ -181,7 +183,7 @@ def update_connection(data):
             c.execute(
                 """
                 UPDATE usf_connections
-                SET name = ?, short_name = ?, connection_group_id = ?, instance_url = ?, "user" = ?, password = ?,
+                SET name = ?, short_name = ?, connection_group_id = COALESCE(?, connection_group_id), instance_url = ?, "user" = ?, password = ?,
                     config_json = ?, auth_type = ?, ssl_mode = ?
                 WHERE id = ?
                 """,
@@ -204,7 +206,7 @@ def update_connection(data):
             c.execute(
                 """
                 UPDATE usf_connections
-                SET name = ?, short_name = ?, connection_group_id = ?, host = ?, "database" = ?, "user" = ?, password = ?, port = ?, dsn = ?, role = ?,
+                SET name = ?, short_name = ?, connection_group_id = COALESCE(?, connection_group_id), host = ?, "database" = ?, "user" = ?, password = ?, port = ?, dsn = ?, role = ?,
                     config_json = ?, auth_type = ?, ssl_mode = ?
                 WHERE id = ?
                 """,
@@ -313,7 +315,30 @@ def delete_connection_type(type_id):
         conn.commit()
 #{moitre}
 
-def add_data_source(connection_id, source_type, data, server_name=None, fdw_name="postgres_fdw"):
+_SQL_RESERVED_ALIASES = frozenset({
+    "all", "and", "as", "asc", "between", "by", "case", "cast", "create",
+    "cross", "default", "delete", "desc", "distinct", "drop", "else", "end",
+    "except", "exists", "false", "from", "full", "group", "having", "in",
+    "inner", "insert", "intersect", "into", "is", "join", "left", "like",
+    "limit", "main", "memory", "not", "null", "on", "or", "order", "outer",
+    "right", "select", "set", "system", "table", "temp", "then", "true",
+    "union", "update", "using", "values", "view", "when", "where", "with",
+})
+
+
+def sanitize_sql_alias(name: str) -> str:
+    """Sanitizes a display name into a valid, unquoted lowercase SQL catalog alias."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", str(name or "")).strip("_").lower()
+    if not cleaned:
+        return "source_db"
+    if cleaned[0].isdigit():
+        cleaned = f"src_{cleaned}"
+    if cleaned in _SQL_RESERVED_ALIASES:
+        cleaned = f"{cleaned}_src"
+    return cleaned
+
+
+def add_data_source(connection_id, source_type, data):
     """Inserts a new data source into usf_data_sources table."""
     config_json = data.get("config_json")
     if not config_json and data.get("selected_tables") is not None:
@@ -321,6 +346,18 @@ def add_data_source(connection_id, source_type, data, server_name=None, fdw_name
             config_json = json.dumps({"selected_tables": data.get("selected_tables")})
         except Exception:
             config_json = None
+
+    options_json = data.get("options_json")
+    if options_json is None and isinstance(data.get("options"), dict):
+        options_json = json.dumps(data["options"])
+    if not options_json:
+        options_json = "{}"
+
+    raw_alias = data.get("alias") or data.get("short_name") or data.get("source_name") or data.get("name")
+    alias = sanitize_sql_alias(raw_alias)
+    linked_conn_id = data.get("linked_connection_id")
+    sync_mode = data.get("sync_mode") or "live"
+    read_only = 1 if data.get("read_only", True) else 0
 
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
@@ -340,16 +377,18 @@ def add_data_source(connection_id, source_type, data, server_name=None, fdw_name
                 service_url,
                 file_path,
                 config_json,
-                server_name,
-                fdw_name,
-                status
+                linked_connection_id,
+                alias,
+                sync_mode,
+                read_only,
+                options_json
             )
             VALUES
-            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             connection_id,
-            data.get("short_name") or data.get("source_name") or data.get("name"),
-            data.get("name") or data.get("display_name") or data.get("short_name"),
+            data.get("short_name") or data.get("source_name") or alias,
+            data.get("name") or data.get("display_name") or data.get("short_name") or alias,
             source_type,
             data.get("host"),
             data.get("port"),
@@ -357,18 +396,20 @@ def add_data_source(connection_id, source_type, data, server_name=None, fdw_name
             data.get("user") or data.get("username"),
             data.get("password"),
             data.get("schema") or data.get("schema_name"),
-            data.get("instance_url"),
-            data.get("db_path"),
+            data.get("instance_url") or data.get("service_url"),
+            data.get("db_path") or data.get("file_path"),
             config_json,
-            server_name or data.get("server_name"),
-            fdw_name or data.get("fdw_name", "postgres_fdw"),
-            "ACTIVE"
+            linked_conn_id,
+            alias,
+            sync_mode,
+            read_only,
+            options_json,
         ))
         conn.commit()
         return c.lastrowid
 
 
-def update_data_source(data_source_id, data, server_name=None):
+def update_data_source(data_source_id, data):
     """Updates an existing data source in usf_data_sources."""
     config_json = data.get("config_json")
     if not config_json and data.get("selected_tables") is not None:
@@ -377,9 +418,20 @@ def update_data_source(data_source_id, data, server_name=None):
         except Exception:
             config_json = None
 
+    options_json = data.get("options_json")
+    if options_json is None and isinstance(data.get("options"), dict):
+        options_json = json.dumps(data["options"])
+
+    raw_alias = data.get("alias") or data.get("short_name") or data.get("source_name") or data.get("name")
+    alias = sanitize_sql_alias(raw_alias) if raw_alias else None
+    read_only = None if "read_only" not in data else (1 if data.get("read_only") else 0)
+
+    has_linked_key = "linked_connection_id" in data
+    linked_clause = "linked_connection_id = ?," if has_linked_key else "linked_connection_id = COALESCE(?, linked_connection_id),"
+
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.execute("""
+        c.execute(f"""
             UPDATE usf_data_sources
             SET source_name = ?,
                 display_name = ?,
@@ -392,10 +444,14 @@ def update_data_source(data_source_id, data, server_name=None):
                 service_url = ?,
                 file_path = ?,
                 config_json = ?,
-                server_name = COALESCE(?, server_name)
+                {linked_clause}
+                alias = COALESCE(?, alias),
+                sync_mode = COALESCE(?, sync_mode),
+                read_only = COALESCE(?, read_only),
+                options_json = COALESCE(?, options_json)
             WHERE id = ?
         """, (
-            data.get("short_name") or data.get("source_name") or data.get("name"),
+            data.get("short_name") or data.get("source_name") or alias or data.get("name"),
             data.get("name") or data.get("display_name"),
             data.get("host"),
             data.get("port"),
@@ -403,10 +459,14 @@ def update_data_source(data_source_id, data, server_name=None):
             data.get("user") or data.get("username"),
             data.get("password"),
             data.get("schema") or data.get("schema_name"),
-            data.get("instance_url"),
-            data.get("db_path"),
+            data.get("instance_url") or data.get("service_url"),
+            data.get("db_path") or data.get("file_path"),
             config_json,
-            server_name or data.get("server_name"),
+            data.get("linked_connection_id"),
+            alias,
+            data.get("sync_mode"),
+            read_only,
+            options_json,
             data_source_id
         ))
         conn.commit()
@@ -842,6 +902,18 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
         elapsed_ms = round((time.time() - start_time) * 1000, 1)
         return True, "CSV file/directory accessible and healthy.", elapsed_ms
 
+    elif source_type in ("EXCEL", "XLSX"):
+        file_path = ds_data.get("file_path") or ds_data.get("db_path")
+        if not file_path or not os.path.exists(file_path):
+            return False, f"Excel file or directory not found: '{file_path}'", 0.0
+        try:
+            from db.duckdb_manager import _discover_excel_sheets
+            sheets = _discover_excel_sheets(file_path)
+            elapsed_ms = round((time.time() - start_time) * 1000, 1)
+            return True, f"Excel source accessible ({len(sheets)} sheet(s) found).", elapsed_ms
+        except Exception as e:
+            return False, f"Excel source check failed: {e}", 0.0
+
     elif source_type in ("POSTGRES", "POSTGRESQL"):
         target_conn = {
             'host': ds_data.get("host"),
@@ -872,22 +944,28 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
         except Exception as e:
             return False, f"PostgreSQL ping error: {e}", 0.0
 
-    elif source_type in ("ORACLE", "ORACLE_DB"):
+    elif source_type in ("ORACLE", "ORACLE_DB", "ORACLE_FA"):
         try:
-            import cx_Oracle
-            dsn = ds_data.get("dsn") or ds_data.get("host")
-            user = ds_data.get("user") or ds_data.get("username")
-            pwd = ds_data.get("password")
-            o_conn = cx_Oracle.connect(user, pwd, dsn)
-            o_cur = o_conn.cursor()
-            o_cur.execute("SELECT 1 FROM DUAL")
-            o_cur.fetchone()
-            o_cur.close()
-            o_conn.close()
+            o_conn = get_pooled_oracle_connection(ds_data, use_pool=False)
+            if not o_conn:
+                return False, "Could not establish connection to Oracle database.", 0.0
+            try:
+                o_cur = o_conn.cursor()
+                o_cur.execute("SELECT 1 FROM DUAL")
+                o_cur.fetchone()
+                o_cur.close()
+            finally:
+                o_conn.close()
             elapsed_ms = round((time.time() - start_time) * 1000, 1)
             return True, "Oracle connection succeeded.", elapsed_ms
         except Exception as e:
             return False, f"Oracle ping error: {e}", 0.0
+
+    elif source_type == "SERVICENOW":
+        from db.servicenow_metadata import test_servicenow_connection
+        ok, msg = test_servicenow_connection(ds_data)
+        elapsed_ms = round((time.time() - start_time) * 1000, 1)
+        return ok, msg, elapsed_ms
 
     elapsed_ms = round((time.time() - start_time) * 1000, 1)
     return True, "Data Source registered.", elapsed_ms

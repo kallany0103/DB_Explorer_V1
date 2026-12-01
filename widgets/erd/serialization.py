@@ -1,7 +1,7 @@
 """ERD diagram serialization: save/load .erd files and image/PDF export."""
-import json
 import os
 import base64
+import orjson
 from widgets.erd.items.note_item import ERDNoteItem
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from PySide6.QtGui import QPixmap, QPainter, QPdfWriter, QPageSize, QPageLayout
@@ -129,8 +129,8 @@ def save_erd(widget) -> None:
             state["notes"].append({"text": item.text(), "x": pos.x(), "y": pos.y()})
 
     try:
-        with open(file_path, 'w', encoding='utf-8') as f:
-            json.dump(state, f, indent=4)
+        with open(file_path, 'wb') as f:
+            f.write(orjson.dumps(state, option=orjson.OPT_INDENT_2))
     except Exception as e:
         QMessageBox.critical(widget, "Error", f"Failed to save ERD: {str(e)}")
 
@@ -144,8 +144,8 @@ def load_erd_file(widget, file_path: str | None = None) -> None:
         return
 
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            state = json.load(f)
+        with open(file_path, 'rb') as f:
+            state = orjson.loads(f.read())
 
         if "schema_data" in state:
             widget.schema_data = state["schema_data"]

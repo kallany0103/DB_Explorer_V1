@@ -1,11 +1,11 @@
 import os
 import time
-import pandas as pd
 from PySide6.QtCore import QSize, QSortFilterProxyModel, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QMessageBox, QTabWidget, QTableView, QWidget
 from ui.icons import get_icon
 from ui.components import ToastNotification
+from utils.export_utils import write_csv_chunks, write_xlsx_chunks
 
 import db
 from db.db_connections import get_downloads_dir
@@ -158,23 +158,23 @@ def delete_selected_row(manager):
         ToastNotification.show_toast(manager.main_window, "\n".join(errors[:5]), kind="error")
 
 
-def model_to_dataframe(manager, model):
+def _extract_model_rows(model):
+    """Extract (headers, rows) from a QAbstractItemModel without DataFrame overhead."""
     rows = model.rowCount()
     cols = model.columnCount()
-
-    headers = [
-        model.headerData(c, Qt.Orientation.Horizontal)
-        for c in range(cols)
+    headers = [model.headerData(c, Qt.Orientation.Horizontal) for c in range(cols)]
+    data = [
+        [model.data(model.index(r, c)) for c in range(cols)]
+        for r in range(rows)
     ]
+    return headers, data
 
-    data = []
-    for r in range(rows):
-        row = []
-        for c in range(cols):
-            index = model.index(r, c)
-            row.append(model.data(index))
-        data.append(row)
 
+def model_to_dataframe(manager, model):
+    """Return a pandas DataFrame for callers that explicitly request one."""
+    import pandas as pd
+
+    headers, data = _extract_model_rows(model)
     return pd.DataFrame(data, columns=headers)
 
 
@@ -185,11 +185,11 @@ def download_result(manager, tab_content):
         return
 
     model = table.model()
-    df = model_to_dataframe(manager, model)
-
-    if df.empty:
+    if model.rowCount() == 0:
         ToastNotification.show_toast(manager.main_window, "Result is empty.", kind="warning")
         return
+
+    headers, data = _extract_model_rows(model)
 
     file_path, selected_filter = QFileDialog.getSaveFileName(
         manager.main_window,
@@ -202,10 +202,10 @@ def download_result(manager, tab_content):
         return
 
     try:
-        if file_path.endswith(".csv"):
-            df.to_csv(file_path, index=False)
-        elif file_path.endswith(".xlsx"):
-            df.to_excel(file_path, index=False)
+        if file_path.lower().endswith(".xlsx"):
+            write_xlsx_chunks(file_path, headers, [data], include_header=True)
+        else:
+            write_csv_chunks(file_path, headers, [data], include_header=True)
 
         ToastNotification.show_toast(
             manager.main_window,
@@ -280,7 +280,7 @@ def save_new_row(manager, tab=None):
             )
         )
         if hasattr(manager, "status") and manager.status:
-            manager.status.showMessage("Saving changes to database...")
+            manager.status.showMessage("Saving changes to database")
         QApplication.processEvents()
 
     start_time = time.time()

@@ -46,9 +46,6 @@ CORE_SERVICENOW_TABLES: List[Tuple[str, str]] = [
     ("sys_attachment", "Attachment"),
 ]
 
-# Backward compatibility alias
-DEFAULT_SERVICENOW_TABLES = CORE_SERVICENOW_TABLES
-
 # Common ServiceNow table inheritance shortcuts (unknown tables resolve dynamically via sys_db_object)
 _KNOWN_PARENT_TABLES: Dict[str, str] = {
     "incident": "task",
@@ -270,6 +267,10 @@ def test_servicenow_connection(conn_data: Dict[str, Any]) -> Tuple[bool, str]:
             if last_resp is not None:
                 return False, _format_servicenow_error_message(instance_url, last_resp.status_code, last_resp.text)
             return False, "ServiceNow connection test received no response."
+    except httpx.TimeoutException:
+        return False, "Connection timed out: ServiceNow instance did not respond in time (it may be waking up or unreachable)."
+    except httpx.ConnectError:
+        return False, "Cannot reach ServiceNow instance. Please verify the Instance URL and your network/VPN connection."
     except Exception as exc:
         return False, f"Connection error: {exc}"
 

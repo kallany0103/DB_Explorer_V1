@@ -649,7 +649,7 @@ class OptimizeSqlDialog(QDialog):
 
             # Runtime & Speedup column
             if v.benchmark_status == "running":
-                time_str = "Benchmarking..."
+                time_str = "Benchmarking"
             elif v.actual_time_ms is not None:
                 if v.id == 0:
                     time_str = f"{v.actual_time_ms:.1f} ms"
@@ -773,7 +773,7 @@ class OptimizeSqlDialog(QDialog):
 
     def _run_benchmark(self) -> None:
         self.benchmark_btn.setEnabled(False)
-        self.benchmark_btn.setText("Benchmarking...")
+        self.benchmark_btn.setText("Benchmarking")
 
         for v in self.variants:
             v.benchmark_status = "running"
@@ -799,7 +799,7 @@ class OptimizeSqlDialog(QDialog):
         if not hasattr(self, "sim_btn"):
             return
         self.sim_btn.setEnabled(False)
-        self.sim_btn.setText("Simulating...")
+        self.sim_btn.setText("Simulating")
 
         worker = VirtualIndexWorker(ddl, self.original_sql, self.conn_data)
         worker.signals.finished.connect(self._on_virtual_index_finished)

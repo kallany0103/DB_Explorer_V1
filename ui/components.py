@@ -497,7 +497,7 @@ class SearchBox(QLineEdit):
     """
     A standard search input field with a leading magnifying glass icon.
     """
-    def __init__(self, placeholder: str = "Search...", parent=None):
+    def __init__(self, placeholder: str = "Search", parent=None):
         super().__init__(parent)
         self.setPlaceholderText(placeholder)
         

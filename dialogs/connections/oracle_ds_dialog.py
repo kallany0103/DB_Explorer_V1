@@ -138,7 +138,7 @@ class OracleDataSourceDialog(QDialog):
         # Toolbar: Filter search box + Selection buttons + Fetch
         toolbar_layout = QHBoxLayout()
         self.search_box = SearchBox()
-        self.search_box.setPlaceholderText("Filter tables...")
+        self.search_box.setPlaceholderText("Filter tables")
         self.search_box.textChanged.connect(self._filter_table_tree)
 
         self.check_all_btn = QPushButton("Check All")

@@ -391,7 +391,7 @@ class SchemaDiffDialog(QDialog):
             return
 
         self.compare_btn.setEnabled(False)
-        self.compare_btn.setText("Comparing...")
+        self.compare_btn.setText("Comparing")
 
         worker = SchemaDiffWorker(src_conn, src_schema, tgt_conn, tgt_schema)
         worker.signals.finished.connect(self._on_compare_finished)

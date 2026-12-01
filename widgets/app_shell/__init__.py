@@ -1,6 +1,11 @@
 from widgets.app_shell.actions import build_main_window_actions
 from widgets.app_shell.menus import build_main_window_menu
-from widgets.app_shell.session import save_main_window_session, restore_main_window_session
+from widgets.app_shell.session import (
+	save_main_window_session,
+	restore_main_window_session,
+	save_user_settings,
+	restore_user_settings,
+)
 from widgets.app_shell.file_ops import (
 	open_sql_file,
 	save_sql_file,
@@ -29,6 +34,8 @@ __all__ = [
 	"build_main_window_menu",
 	"save_main_window_session",
 	"restore_main_window_session",
+	"save_user_settings",
+	"restore_user_settings",
 	"open_sql_file",
 	"save_sql_file",
 	"save_sql_file_as",
