@@ -99,24 +99,34 @@ def get_hierarchy_data():
                     c.execute("""
                         SELECT id, source_name, display_name, source_type, host, port,
                                database_name, username, password, schema_name, service_url,
-                               file_path, config_json, server_name, fdw_name, status
+                               file_path, config_json,
+                               linked_connection_id, alias, sync_mode, read_only, options_json
                         FROM usf_data_sources
                         WHERE connection_id=?
-                        ORDER BY source_name
+                        ORDER BY COALESCE(alias, source_name)
                     """, (connection_id,))
                     ds_rows = c.fetchall()
                     for ds_row in ds_rows:
-                        ds_id, ds_src_name, ds_disp_name, ds_type, ds_host, ds_port, ds_db, ds_user, ds_pwd, ds_schema, ds_url, ds_fpath, ds_cfg, ds_srv, ds_fdw, ds_stat = ds_row
+                        (ds_id, ds_src_name, ds_disp_name, ds_type, ds_host, ds_port,
+                         ds_db, ds_user, ds_pwd, ds_schema, ds_url, ds_fpath, ds_cfg,
+                         ds_linked_id, ds_alias, ds_sync,
+                         ds_ro, ds_opts_raw) = ds_row
                         sel_tables = None
                         if ds_cfg:
                             try:
-                                cfg = json.loads(ds_cfg) if isinstance(ds_cfg, str) else ds_cfg
-                                if isinstance(cfg, dict):
-                                    sel_tables = cfg.get("selected_tables")
+                                cfg_ds = json.loads(ds_cfg) if isinstance(ds_cfg, str) else ds_cfg
+                                if isinstance(cfg_ds, dict):
+                                    sel_tables = cfg_ds.get("selected_tables")
                             except Exception:
                                 pass
+                        opts_dict = {}
+                        if ds_opts_raw:
+                            try:
+                                opts_dict = json.loads(ds_opts_raw) if isinstance(ds_opts_raw, str) else dict(ds_opts_raw)
+                            except Exception:
+                                opts_dict = {}
 
-                        conn_data["usf_data_sources"].append({
+                        ds_entry = {
                             "id": ds_id,
                             "connection_id": connection_id,
                             "source_name": ds_src_name,
@@ -134,14 +144,22 @@ def get_hierarchy_data():
                             "schema": ds_schema,
                             "schema_name": ds_schema,
                             "service_url": ds_url,
+                            "instance_url": ds_url,
                             "file_path": ds_fpath,
+                            "db_path": ds_fpath,
                             "config_json": ds_cfg,
                             "selected_tables": sel_tables,
-                            "server_name": ds_srv,
-                            "fdw_name": ds_fdw or "postgres_fdw",
-                            "status": ds_stat,
+                            "linked_connection_id": ds_linked_id,
+                            "alias": ds_alias or ds_src_name,
+                            "sync_mode": ds_sync or "live",
+                            "read_only": True if ds_ro is None else bool(ds_ro),
+                            "options_json": ds_opts_raw or "{}",
+                            "options": opts_dict,
                             "db_type": (ds_type or "postgres").lower(),
-                        })
+                        }
+                        if ds_linked_id:
+                            ds_entry = _resolve_linked_connection_fields(c, ds_entry, ds_linked_id)
+                        conn_data["usf_data_sources"].append(ds_entry)
                     
                     connection_group_data['usf_connections'].append(conn_data)
                 connection_type_data['usf_connection_groups'].append(connection_group_data)
@@ -544,6 +562,106 @@ def get_groups_by_type(type_id):
         rows = c.fetchall()
         return [{"id": r[0], "name": r[1]} for r in rows]
 
+def _resolve_linked_connection_fields(cursor, ds_entry: dict, linked_conn_id: int) -> dict:
+    """Hydrates connection credentials/paths from an existing saved connection."""
+    try:
+        cursor.execute("""
+            SELECT c.id, c.name, c.host, c."database", c."user", c.password, c.port,
+                   c.dsn, c.db_path, c.instance_url, c.role, c.config_json,
+                   c.auth_type, c.ssl_mode, t.code
+            FROM usf_connections c
+            JOIN usf_connection_groups g ON g.id = c.connection_group_id
+            JOIN usf_connection_types t ON t.id = g.connection_type_id
+            WHERE c.id = ?
+        """, (linked_conn_id,))
+        row = cursor.fetchone()
+        if not row:
+            return ds_entry
+        (_, c_name, c_host, c_db, c_user, c_pwd, c_port, c_dsn, c_db_path,
+         c_url, c_role, c_cfg_raw, c_auth, c_ssl, c_type_code) = row
+        ds_entry["linked_connection_name"] = c_name
+        ds_entry["host"] = c_host or ds_entry.get("host")
+        ds_entry["database"] = c_db or ds_entry.get("database")
+        ds_entry["database_name"] = ds_entry["database"]
+        ds_entry["user"] = c_user or ds_entry.get("user")
+        ds_entry["username"] = ds_entry["user"]
+        ds_entry["password"] = c_pwd if c_pwd is not None else ds_entry.get("password")
+        ds_entry["port"] = c_port or ds_entry.get("port")
+        ds_entry["dsn"] = c_dsn or ds_entry.get("dsn")
+        ds_entry["db_path"] = c_db_path or ds_entry.get("db_path")
+        ds_entry["file_path"] = ds_entry["db_path"]
+        ds_entry["instance_url"] = c_url or ds_entry.get("instance_url")
+        ds_entry["service_url"] = ds_entry["instance_url"]
+        ds_entry["role"] = c_role or "Normal"
+        ds_entry["auth_type"] = c_auth or "PASSWORD"
+        ds_entry["ssl_mode"] = c_ssl or "PREFER"
+        if c_type_code:
+            ds_entry["source_type"] = c_type_code.upper()
+            ds_entry["db_type"] = c_type_code.lower()
+        if c_cfg_raw:
+            try:
+                c_cfg = json.loads(c_cfg_raw) if isinstance(c_cfg_raw, str) else dict(c_cfg_raw)
+                for key in ("service_name", "oracle_db_type", "config_dir", "folder_path"):
+                    if key in c_cfg and key not in ds_entry:
+                        ds_entry[key] = c_cfg[key]
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return ds_entry
+
+
+def get_saved_connections_for_uds() -> list[dict]:
+    """Returns all saved non-UDS connections for the UDS 'Link Existing Connection' picker."""
+    with sqlite.connect(DB_FILE) as conn:
+        c = conn.cursor()
+        c.execute("""
+            SELECT c.id, c.name, c.short_name, c.host, c."database", c."user", c.password,
+                   c.port, c.dsn, c.db_path, c.instance_url, c.role, c.config_json,
+                   c.auth_type, c.ssl_mode, t.code, t.name, g.name
+            FROM usf_connections c
+            JOIN usf_connection_groups g ON g.id = c.connection_group_id
+            JOIN usf_connection_types t ON t.id = g.connection_type_id
+            WHERE UPPER(t.code) != 'UDS'
+            ORDER BY t.name, c.name
+        """)
+        results = []
+        for row in c.fetchall():
+            (cid, name, short_name, host, db_name, user, pwd, port, dsn, db_path,
+             url, role, cfg_raw, auth_type, ssl_mode, type_code, type_name, grp_name) = row
+            cfg = {}
+            if cfg_raw:
+                try:
+                    cfg = json.loads(cfg_raw) if isinstance(cfg_raw, str) else dict(cfg_raw)
+                except Exception:
+                    cfg = {}
+            item = {
+                "id": cid,
+                "name": name,
+                "short_name": short_name,
+                "host": host,
+                "database": db_name,
+                "user": user,
+                "password": pwd,
+                "port": port,
+                "dsn": dsn,
+                "db_path": db_path,
+                "instance_url": url,
+                "role": role or "Normal",
+                "auth_type": auth_type or "PASSWORD",
+                "ssl_mode": ssl_mode or "PREFER",
+                "type_code": (type_code or "").upper(),
+                "db_type": (type_code or "").lower(),
+                "type_name": type_name,
+                "group_name": grp_name,
+                "config_json": cfg_raw or "{}",
+            }
+            if cfg:
+                item.update(cfg)
+            results.append(item)
+        return results
+
+
 def get_data_sources_by_connection(connection_id):
     """Returns list of data sources for a connection as dicts."""
     with sqlite.connect(DB_FILE) as conn:
@@ -551,10 +669,11 @@ def get_data_sources_by_connection(connection_id):
         c.execute("""
             SELECT id, connection_id, source_name, display_name, source_type,
                    host, port, database_name, username, password, schema_name,
-                   service_url, file_path, config_json, server_name, fdw_name, status
+                   service_url, file_path, config_json,
+                   linked_connection_id, alias, sync_mode, read_only, options_json
             FROM usf_data_sources
             WHERE connection_id=?
-            ORDER BY source_name
+            ORDER BY COALESCE(alias, source_name)
         """, (connection_id,))
         rows = c.fetchall()
         result = []
@@ -567,8 +686,14 @@ def get_data_sources_by_connection(connection_id):
                         sel_tables = cfg.get("selected_tables")
                 except Exception:
                     pass
+            opts_dict = {}
+            if r[18]:
+                try:
+                    opts_dict = json.loads(r[18]) if isinstance(r[18], str) else dict(r[18])
+                except Exception:
+                    opts_dict = {}
 
-            result.append({
+            entry = {
                 "id": r[0],
                 "connection_id": r[1],
                 "source_name": r[2],
@@ -586,14 +711,22 @@ def get_data_sources_by_connection(connection_id):
                 "schema_name": r[10],
                 "schema": r[10],
                 "service_url": r[11],
+                "instance_url": r[11],
                 "file_path": r[12],
+                "db_path": r[12],
                 "config_json": r[13],
                 "selected_tables": sel_tables,
-                "server_name": r[14],
-                "fdw_name": r[15] or "postgres_fdw",
-                "status": r[16],
+                "linked_connection_id": r[14],
+                "alias": r[15] or r[2],
+                "sync_mode": r[16] or "live",
+                "read_only": True if r[17] is None else bool(r[17]),
+                "options_json": r[18] or "{}",
+                "options": opts_dict,
                 "db_type": (r[4] or "postgres").lower(),
-            })
+            }
+            if r[14]:
+                entry = _resolve_linked_connection_fields(c, entry, r[14])
+            result.append(entry)
         return result
 
 
