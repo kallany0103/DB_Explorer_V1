@@ -273,6 +273,8 @@ _DB_ICON_MAP: dict[str, str] = {
     "SERVICENOW": "assets/servicenow.svg",
     "UDS": "assets/unified_data_source.svg",
     "CSV": "assets/csv.svg",
+    "EXCEL": "assets/excel.svg",
+    "XLSX": "assets/excel.svg",
 }
 
 
@@ -299,6 +301,8 @@ def get_database_icon(item_data: Any) -> QIcon:
                 code = "SERVICENOW"
             elif "CSV" in db_type:
                 code = "CSV"
+            elif "EXCEL" in db_type or "XLSX" in db_type:
+                code = "EXCEL"
             elif "UDS" in db_type:
                 code = "UDS"
 
