@@ -53,12 +53,7 @@ SINGLE_FROM_PATTERN = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-FROM_TABLE_PATTERN = SINGLE_FROM_PATTERN
 COMMENT_PATTERN = re.compile(r"--.*?$|/\*.*?\*/", re.MULTILINE | re.DOTALL)
-CLAUSE_BOUNDARY_PATTERN = re.compile(
-    r"\bWHERE\b|\bGROUP\s+BY\b|\bORDER\s+BY\b|\bHAVING\b|\bLIMIT\b|\bOFFSET\b|\bFETCH\b|\bFOR\b|\bWINDOW\b",
-    re.IGNORECASE,
-)
 COMPLEX_FROM_PATTERN = re.compile(r"\bJOIN\b|\bUNION\b|\bINTERSECT\b|\bEXCEPT\b", re.IGNORECASE)
 
 
