@@ -502,13 +502,10 @@ def handle_query_result(
         is_table_editable = bool(output_state.get("is_editable"))
         for col_idx, col_name in enumerate(columns):
             spec = column_specs[col_idx] if col_idx < len(column_specs) else {}
-            dtype = spec.get("data_type") or ""
             header_text = _build_header_text(
                 manager, str(col_name), spec, is_table_editable=is_table_editable
             )
             model.setHeaderData(col_idx, Qt.Orientation.Horizontal, header_text)
-            if dtype:
-                model.setHeaderData(col_idx, Qt.Orientation.Horizontal, str(dtype), Qt.ItemDataRole.ToolTipRole)
 
         total_rows = len(results)
         null_text = get_grid_null_text(manager)

@@ -789,13 +789,13 @@ class ResultsManager(QObject):
         apply_menu_style(menu)
         selected_indexes = results_table.selectedIndexes()
         if selected_indexes:
-            inspect_action = QAction("View / Edit Cell...", self.main_window)
+            inspect_action = QAction("View / Edit Cell", self.main_window)
             inspect_action.setIcon(get_icon("msc.zoom-in", color="#2563EB"))
             inspect_action.setShortcut("Space")
             inspect_action.triggered.connect(lambda: self.open_cell_value_viewer(results_table))
             menu.addAction(inspect_action)
 
-            summarize_action = QAction("Summarize Selected Cells...", self.main_window)
+            summarize_action = QAction("Summarize Selected Cells", self.main_window)
             summarize_action.setIcon(get_icon("msc.symbol-numeric", color="#2563EB"))
             summarize_action.triggered.connect(lambda: self.show_cell_summary_dialog(results_table))
             menu.addAction(summarize_action)
