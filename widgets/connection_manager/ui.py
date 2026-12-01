@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QSizePolicy
 )
 from PySide6.QtGui import QKeySequence, QShortcut, QStandardItemModel
-from PySide6.QtCore import Qt, QSize, QSortFilterProxyModel
+from PySide6.QtCore import Qt, QSize, QSortFilterProxyModel, QTimer
 from ui.components import SearchBox
 from ui.icons import get_icon, AppIcons
 
@@ -43,7 +43,7 @@ class ConnectionUI:
         self.manager.explorer_search_layout.setContentsMargins(0, 0, 0, 0)
         self.manager.explorer_search_layout.setSpacing(4)
 
-        self.manager.explorer_search_box = SearchBox("Filter... (Esc to close)")
+        self.manager.explorer_search_box = SearchBox("Filter (Esc to close)")
         self.manager.explorer_search_box.setObjectName("explorer_search_box")
         self.manager.explorer_search_box.setMinimumWidth(0)
         self.manager.explorer_search_box.setClearButtonEnabled(True)
@@ -84,7 +84,7 @@ class ConnectionUI:
         self.add_new_type_btn = QToolButton()
         self.add_new_type_btn.setFixedSize(24, 24)
         self.add_new_type_btn.setIconSize(QSize(16, 16))
-        self.add_new_type_btn.setToolTip("New Connection...")
+        self.add_new_type_btn.setToolTip("New Connection")
         self.add_new_type_btn.setIcon(get_icon(AppIcons.NEW_CONNECTION))
         self.add_new_type_btn.setProperty("class", "sidebar-tool-btn")
         self.add_new_type_btn.clicked.connect(self.manager.add_connection_flow)
@@ -146,6 +146,12 @@ class ConnectionUI:
         self.manager.schema_tree.setDragEnabled(True)
         self.manager.schema_tree.customContextMenuRequested.connect(self.manager.show_schema_context_menu)
         self.manager.schema_tree.doubleClicked.connect(self.manager.schema_item_double_clicked)
+        self.manager.schema_tree.expanded.connect(
+            lambda _idx: QTimer.singleShot(0, self.manager.tree_helpers.update_schema_column_widths)
+        )
+        self.manager.schema_tree.collapsed.connect(
+            lambda _idx: QTimer.singleShot(0, self.manager.tree_helpers.update_schema_column_widths)
+        )
         self.manager.schema_tree.setIndentation(16)
 
         self.manager.schema_tree.header().resizeSection(0, 140)
@@ -205,7 +211,7 @@ class ConnectionUI:
         search_layout.setContentsMargins(6, 4, 6, 4)
         search_layout.setSpacing(4)
 
-        self.manager.schema_search_box = SearchBox("Filter tables... (Esc to close)")
+        self.manager.schema_search_box = SearchBox("Filter tables (Esc to close)")
         self.manager.schema_search_box.setObjectName("schema_search_box")
         self.manager.schema_search_box.setClearButtonEnabled(True)
         self.manager.schema_search_box.textChanged.connect(self.manager.filter_schema_tree)
@@ -265,7 +271,7 @@ class ConnectionUI:
         self.manager.collapsed_add_conn_btn = QToolButton()
         self.manager.collapsed_add_conn_btn.setFixedSize(24, 24)
         self.manager.collapsed_add_conn_btn.setIconSize(QSize(16, 16))
-        self.manager.collapsed_add_conn_btn.setToolTip("New Connection...")
+        self.manager.collapsed_add_conn_btn.setToolTip("New Connection")
         self.manager.collapsed_add_conn_btn.setIcon(get_icon(AppIcons.NEW_CONNECTION))
         self.manager.collapsed_add_conn_btn.setProperty("class", "sidebar-tool-btn")
         self.manager.collapsed_add_conn_btn.clicked.connect(self.manager.add_connection_flow)
@@ -308,4 +314,5 @@ class ConnectionUI:
         header.setFixedHeight(36)
         header.setMinimumSectionSize(50)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
