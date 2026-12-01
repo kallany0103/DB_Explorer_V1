@@ -40,12 +40,12 @@ class RestoreDialog(QDialog):
         
         # Process Name
         self.process_name_edit = QLineEdit()
-        self.process_name_edit.setPlaceholderText("Optional process identifier...")
+        self.process_name_edit.setPlaceholderText("Optional process identifier")
         general_layout.addRow("Process Name:", self.process_name_edit)
         
         # Filename
         self.filename_edit = QLineEdit()
-        self.filename_edit.setPlaceholderText("Select a backup file...")
+        self.filename_edit.setPlaceholderText("Select a backup file")
         browse_btn = IconButton(get_icon(AppIcons.OPEN_FILE))
         browse_btn.setFixedWidth(40)
         browse_btn.clicked.connect(self.browse_file)
