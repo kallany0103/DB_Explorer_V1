@@ -64,6 +64,7 @@ class ConnectionManager(QWidget):
         self._schema_load_token = 0
         self.active_postgres_conn = None
         self._schema_states = {}
+        self._uds_schema_cache = {}
         self._current_conn_id = None
         self._skip_expansion_restore = False
 
@@ -305,6 +306,13 @@ class ConnectionManager(QWidget):
             self.status.showMessage(f"Error refreshing explorer: {e}", 5000)
             traceback.print_exc()
     
+    def invalidate_uds_cache(self, conn_id=None):
+        """Clears cached UDS schema tree data for one or all UDS workspaces."""
+        if conn_id is None:
+            self._uds_schema_cache.clear()
+        else:
+            self._uds_schema_cache.pop(conn_id, None)
+
     def _refresh_connection_subtree(self, item, conn_data, collapse=False):
         """Refresh schema for a specific connection.
 
@@ -314,6 +322,8 @@ class ConnectionManager(QWidget):
         conn_id = conn_data.get("id")
         if not conn_id:
             return
+
+        self.invalidate_uds_cache(conn_id)
 
         conn_name = item.text()
 
@@ -637,7 +647,7 @@ class ConnectionManager(QWidget):
             self._save_schema_tree_expansion_state(self._current_conn_id)
         
         self.schema_model.clear()
-        self.schema_model.setHorizontalHeaderLabels(["Name", "Type"])
+        self.schema_model.setHorizontalHeaderLabels(["Database Schema"])
         if hasattr(self, "schema_status_label"):
             self.schema_status_label.setText("")
         self._default_schema_status = ""
@@ -674,6 +684,11 @@ class ConnectionManager(QWidget):
 
         if "unified" in connection_type_name or "uds" in connection_type_name or db_type == "uds":
             self.active_postgres_conn = conn_data
+            cached_uds = self._uds_schema_cache.get(new_conn_id) if new_conn_id else None
+            if cached_uds is not None:
+                self.schema_loader.populate_uds_schema(cached_uds, skip_restore=skip_restore)
+                self.status.showMessage(f"Loaded Unified Data Sources for {conn_name} (cached).", 2000)
+                return
             self.status.showMessage(f"Loading Unified Data Sources for {conn_name}...", 3000)
             worker = UDSSchemaWorker(conn_data)
             self._start_schema_load(item, worker, self.schema_loader.populate_uds_schema, skip_restore=skip_restore)
@@ -745,6 +760,7 @@ class ConnectionManager(QWidget):
                 populate_fn(data, skip_restore=skip_restore)
                 if skip_restore:
                     self.schema_tree.collapseAll()
+                self.tree_helpers.update_schema_column_widths()
             except Exception as exc:
                 self.status.showMessage(f"Error populating schema: {exc}", 5000)
                 self.show_error_popup(f"Failed to populate schema:\n{exc}")
@@ -902,7 +918,7 @@ class ConnectionManager(QWidget):
         self._start_schema_load(None, worker, self.schema_loader.populate_servicenow_schema)
 
     def handle_process_started(self, process_id, data):
-        self.status.showMessage(f"Export Started: {data.get('details', 'Processing...')}", 3000)
+        self.status.showMessage(f"Export Started: {data.get('details', 'Processing')}", 3000)
         if hasattr(self.main_window, "results_manager"):
             self.main_window.results_manager.handle_process_started(process_id, data)
 
