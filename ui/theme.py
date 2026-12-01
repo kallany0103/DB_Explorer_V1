@@ -3,16 +3,36 @@ from PySide6.QtWidgets import QApplication
 import os
 import json
 
+from utils.app_paths import get_session_file_path, get_settings_file_path
+
+
+_WINDOW_BORDER_COLORS: dict[str, tuple[str, str]] = {
+    "Light Blue": ("#7A9DB8", "#BCCBD6"),
+    "Light Green": ("#7FA17F", "#C0CFC0"),
+    "Grey (Default)": ("#9AA3AF", "#CBD2DA"),
+}
+
+
+def get_window_border_color(theme_name: str | None, is_active: bool) -> str:
+    """Return the 1px outer window border color for the given theme and focus state."""
+    active_color, inactive_color = _WINDOW_BORDER_COLORS.get(
+        theme_name or "Grey (Default)",
+        _WINDOW_BORDER_COLORS["Grey (Default)"],
+    )
+    return active_color if is_active else inactive_color
+
 
 def get_saved_theme():
-    """Reads the saved theme from session_state.json, defaulting to Grey (Default)."""
-    try:
-        if os.path.exists("session_state.json"):
-            with open("session_state.json", "r") as f:
-                data = json.load(f)
-                return data.get("theme", "Grey (Default)")
-    except Exception:
-        pass
+    """Reads the saved theme from settings/settings.json (falling back to session_state.json)."""
+    for candidate in (get_settings_file_path(), get_session_file_path()):
+        try:
+            if os.path.exists(candidate):
+                with open(candidate, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if "theme" in data:
+                        return data.get("theme", "Grey (Default)")
+        except Exception:
+            pass
     return "Grey (Default)"
 
 def setup_theme(app: QApplication, theme_name=None):
