@@ -130,7 +130,7 @@ class BinaryPathSelector(QWidget):
                     self.combo.addItem(f"Custom: {folder_name}", userData=self._current_val)
                     custom_idx = self.combo.count() - 1
 
-        self.combo.addItem("Browse custom path...", userData="__browse__")
+        self.combo.addItem("Browse custom path", userData="__browse__")
 
         if custom_idx >= 0:
             self.combo.setCurrentIndex(custom_idx)
@@ -144,7 +144,7 @@ class BinaryPathSelector(QWidget):
 
         row_layout.addWidget(self.combo, 1)
 
-        self.browse_btn = SecondaryButton("Browse...")
+        self.browse_btn = SecondaryButton("Browse")
         self.browse_btn.setAutoDefault(False)
         self.browse_btn.clicked.connect(self._on_browse_clicked)
         row_layout.addWidget(self.browse_btn)
@@ -405,7 +405,7 @@ class PreferencesDialog(QDialog):
         layout.setContentsMargins(10, 12, 10, 10)
         layout.setSpacing(10)
 
-        self.search_edit = SearchBox("Search settings...")
+        self.search_edit = SearchBox("Search settings")
         self.search_edit.setObjectName("settingsSearchEdit")
         self.search_edit.setStyleSheet("")
         self.search_edit.setClearButtonEnabled(True)
@@ -717,22 +717,6 @@ class PreferencesDialog(QDialog):
         if items:
             combo.addItems(items)
         return combo
-
-    def _create_path_picker(self, value: str, placeholder: str, handler) -> tuple[QWidget, QLineEdit]:
-        wrapper = QWidget()
-        layout = QHBoxLayout(wrapper)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-
-        edit = QLineEdit()
-        edit.setText(value)
-        edit.setPlaceholderText(placeholder)
-        browse_btn = SecondaryButton("Browse...")
-        browse_btn.clicked.connect(handler)
-
-        layout.addWidget(edit, stretch=1)
-        layout.addWidget(browse_btn)
-        return wrapper, edit
 
     # ── Page Builders ───────────────────────────────────────────────────
 
@@ -1123,14 +1107,6 @@ class PreferencesDialog(QDialog):
         else:
             if not self.ai_model_edit.text():
                 self.ai_model_edit.setPlaceholderText("gpt-4o-mini")
-
-    # ── Browse Handlers ─────────────────────────────────────────────────
-
-    def browse_pg_bin(self) -> None:
-        self.pg_bin_picker._on_browse_clicked()
-
-    def browse_oracle_bin(self) -> None:
-        self.oracle_bin_picker._on_browse_clicked()
 
     # ── Defaults & Values ───────────────────────────────────────────────
 
