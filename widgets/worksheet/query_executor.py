@@ -136,7 +136,7 @@ def explain_plan_query(manager):
         current_tab,
         conn_data,
         explain_sql,
-        "Executing Explain Plan...",
+        "Executing Explain Plan",
         start_query_worker,
         output_mode="current",
         output_tab_index=None,
@@ -171,7 +171,7 @@ def explain_query(manager):
         current_tab,
         conn_data,
         explain_sql,
-        "Executing Explain Analyze...",
+        "Executing Explain Analyze",
         start_query_worker,
         output_mode="current",
         output_tab_index=None,
@@ -429,7 +429,7 @@ def execute_query(manager, conn_data=None, query=None, output_mode="current", pr
         current_tab,
         conn_data,
         query,
-        "Executing query...",
+        "Executing query",
         start_query_worker,
         output_mode=output_mode,
         output_tab_index=output_tab_index,
@@ -439,7 +439,7 @@ def update_timer_label(manager, label, tab):
     if not label or tab not in manager.tab_timers:
         return
     elapsed = time.time() - manager.tab_timers[tab]["start_time"]
-    label.setText(f"Running... {elapsed:.1f} sec")
+    label.setText(f"Running {elapsed:.1f} sec")
 
 
 def show_error_popup(error_text, parent=None):
