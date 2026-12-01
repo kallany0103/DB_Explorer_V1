@@ -239,7 +239,7 @@ def add_tab(manager):
     editor_stack.setObjectName("editor_stack")
 
     text_edit = CodeEditor()
-    text_edit.setPlaceholderText("Write your SQL query here...")
+    text_edit.setPlaceholderText("Write your SQL query here")
     text_edit.setObjectName("query_editor")
     text_edit.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     text_edit.customContextMenuRequested.connect(lambda pos, editor=text_edit: manager.show_editor_context_menu(pos, editor))

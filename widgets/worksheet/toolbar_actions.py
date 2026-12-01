@@ -130,14 +130,14 @@ def build_worksheet_toolbar_actions(manager):
     manager.ws_select_all_action.triggered.connect(main_window.select_all_text)
 
     manager.ws_find_action = QAction(
-        get_icon(AppIcons.FIND), "Find...", manager
+        get_icon(AppIcons.FIND), "Find", manager
     )
     manager.ws_find_action.setShortcut("Ctrl+F")
     manager.ws_find_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_find_action.triggered.connect(lambda: main_window.open_find_dialog(False))
 
     manager.ws_replace_action = QAction(
-        get_icon(AppIcons.REPLACE), "Replace...", manager
+        get_icon(AppIcons.REPLACE), "Replace", manager
     )
     manager.ws_replace_action.setShortcut("Ctrl+H")
     manager.ws_replace_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
