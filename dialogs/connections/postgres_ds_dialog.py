@@ -100,7 +100,7 @@ class PostgresDataSourceDialog(QDialog):
         toolbar_layout = QHBoxLayout()
         toolbar_layout.setSpacing(8)
 
-        self.search_box = SearchBox(placeholder="Filter schemas & tables...")
+        self.search_box = SearchBox(placeholder="Filter schemas & tables")
         self.search_box.textChanged.connect(self._filter_tables)
         toolbar_layout.addWidget(self.search_box, stretch=1)
 
@@ -239,7 +239,7 @@ class PostgresDataSourceDialog(QDialog):
     def _fetch_remote_tables(self, show_popup=True):
         try:
             host, port, database, user, password, default_schema, extra = self._get_connection_params()
-            self.table_count_label.setText("Connecting and fetching remote schemas & tables...")
+            self.table_count_label.setText("Connecting and fetching remote schemas & tables")
             self.table_count_label.repaint()
 
             conn = psycopg2.connect(
