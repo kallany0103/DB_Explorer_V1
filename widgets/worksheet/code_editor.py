@@ -9,59 +9,20 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import (
     QColor,
     QTextFormat,
-    QFont,
     QFontMetrics,
     QPainter,
     QPolygon,
     QTextCursor,
     QTextDocument,
-    QSyntaxHighlighter,
-    QTextCharFormat,
     QPen,
     QWheelEvent,
 )
 from PySide6.QtCore import QRect, QSize, Qt, QPoint, QEvent
+from utils.syntax_highlight import PygmentsSqlHighlighter
 
 
-
-class SqlHighlighter(QSyntaxHighlighter):
-    def __init__(self, document):
-        super().__init__(document)
-        self.rules = []
-
-        keyword_format = QTextCharFormat()
-        keyword_format.setForeground(QColor("#0b63c7"))
-        keyword_format.setFontWeight(QFont.Weight.Bold)
-
-        keywords = [
-            "SELECT", "FROM", "WHERE", "GROUP", "BY", "ORDER", "HAVING", "LIMIT",
-            "OFFSET", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "ON",
-            "AS", "AND", "OR", "NOT", "IN", "IS", "NULL", "LIKE", "BETWEEN",
-            "UNION", "ALL", "DISTINCT", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
-            "DELETE", "CREATE", "TABLE", "VIEW", "DROP", "ALTER", "ADD", "PRIMARY",
-            "KEY", "FOREIGN", "REFERENCES", "INDEX", "CASE", "WHEN", "THEN", "ELSE",
-            "END", "WITH", "EXISTS",
-        ]
-        self.rules.extend((rf"\b{kw}\b", keyword_format) for kw in keywords)
-
-        string_format = QTextCharFormat()
-        string_format.setForeground(QColor("#b05500"))
-        self.rules.append((r"'[^']*'", string_format))
-
-        number_format = QTextCharFormat()
-        number_format.setForeground(QColor("#7d3ac1"))
-        self.rules.append((r"\b\d+(?:\.\d+)?\b", number_format))
-
-        self.comment_format = QTextCharFormat()
-        self.comment_format.setForeground(QColor("#2f7d4a"))
-
-    def highlightBlock(self, text):
-        for pattern, fmt in self.rules:
-            for match in re.finditer(pattern, text, re.IGNORECASE):
-                self.setFormat(match.start(), match.end() - match.start(), fmt)
-
-        for match in re.finditer(r"--.*$", text):
-            self.setFormat(match.start(), match.end() - match.start(), self.comment_format)
+class SqlHighlighter(PygmentsSqlHighlighter):
+    """Pygments-backed SQL syntax highlighter for the worksheet editor."""
 
 class LineNumberArea(QWidget):
     def __init__(self, editor):
