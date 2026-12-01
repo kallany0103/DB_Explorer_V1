@@ -275,7 +275,7 @@ class TableFrame(QFrame):
             h_lay.addSpacing(4)
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search...")
+        self.search_input.setPlaceholderText("Search")
         self.search_input.setFixedWidth(180)
         self.search_input.setFixedHeight(28)
         self.search_input.setStyleSheet("QLineEdit { background-color: #ffffff; border: 1px solid #d1d5db; border-radius: 4px; padding: 4px 8px; font-size: 12px; color: #1f2937; }")

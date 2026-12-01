@@ -4,15 +4,13 @@ import datetime as _dt
 from datetime import datetime
 
 from ui.icons import get_icon
-from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
-from PySide6.QtCore import Qt, QTimer, QObject, Signal, QPointF, QThread, QSize
-from PySide6.QtGui import QFont, QColor, QPainter, QPen, QBrush
+import pyqtgraph as pg
+from PySide6.QtCore import Qt, QTimer, QObject, Signal, QThread, QSize
+from PySide6.QtGui import QFont, QColor, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
-    QGraphicsEllipseItem,
-    QGraphicsLineItem,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -753,167 +751,149 @@ class DashboardWorker(QThread):
         # Cleanup dedicated connection on thread exit
         self._close_connection(conn)
 
-class LiveChartView(QChartView):
+class LiveChartView(pg.PlotWidget):
+    """High-performance real-time scrolling line chart backed by PyQtGraph."""
+
     def __init__(self, series_names, colors, parent=None):
         super().__init__(parent)
+        self.setBackground("#ffffff")
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setMouseTracking(True)
 
-        self.chart_obj = QChart()
-        self.chart_obj.legend().setVisible(False)
-        self.chart_obj.layout().setContentsMargins(0, 0, 0, 0)
-        self.chart_obj.setBackgroundRoundness(0)
+        plot_item = self.getPlotItem()
+        plot_item.hideButtons()
+        plot_item.setMenuEnabled(True)
+        plot_item.setMouseEnabled(x=False, y=False)
+        plot_item.setContentsMargins(0, 6, 8, 4)
+        plot_item.showAxis("bottom", False)
+        plot_item.showAxis("right", False)
+        plot_item.showGrid(x=False, y=True, alpha=0.55)
 
-        self.series_list = []
-
-        for name, color in zip(series_names, colors):
-            qcolor = QColor(color)
-
-            line = QLineSeries()
-            line.setName(name)
-            line_pen = QPen(qcolor)
-            line_pen.setWidth(2)
-            line.setPen(line_pen)
-
-            self.series_list.append(line)
-            self.chart_obj.addSeries(line)
-
-        self.max_points = 60
-        self.x_counter = 0
-
-        for series in self.series_list:
-            for i in range(self.max_points):
-                series.append(i, 0)
-        self.x_counter = self.max_points - 1
-
-        self.axis_x = QValueAxis()
-        self.axis_x.setLineVisible(False)
-        self.axis_x.setLabelsVisible(False)
-        self.axis_x.setGridLineVisible(False)
-        self.axis_x.setRange(0, self.max_points - 1)
-        self.chart_obj.addAxis(self.axis_x, Qt.AlignmentFlag.AlignBottom)
-
-        for series in self.series_list:
-            series.attachAxis(self.axis_x)
-
-        self.axis_y = QValueAxis()
-        self.axis_y.setRange(0, 5)
-        self.axis_y.setTickCount(6)
-        self.axis_y.setLabelFormat("%d")
-
-        grid_pen = QPen(QColor("#e5e7eb"))
-        grid_pen.setWidth(1)
-        self.axis_y.setGridLinePen(grid_pen)
-        self.axis_y.setLineVisible(False)
-        self.axis_y.setLabelsColor(QColor("#4b5563"))
-
+        left_axis = plot_item.getAxis("left")
+        left_axis.setPen(pg.mkPen(None))
+        left_axis.setTextPen(pg.mkPen("#4b5563"))
         font = QFont()
         font.setPointSize(9)
-        self.axis_y.setLabelsFont(font)
+        left_axis.setTickFont(font)
 
-        self.chart_obj.addAxis(self.axis_y, Qt.AlignmentFlag.AlignLeft)
-        for series in self.series_list:
-            series.attachAxis(self.axis_y)
+        self.max_points = 60
+        self.x_counter = self.max_points - 1
+        self._x_data = list(range(self.max_points))
+        self._y_data = [[0.0] * self.max_points for _ in series_names]
+        self._y_max = 5.0
+        self.series_list = []
+        self._series_meta = []
 
-        self.setChart(self.chart_obj)
-        self.setStyleSheet("background-color: transparent;")
+        for idx, (name, color) in enumerate(zip(series_names, colors)):
+            color_hex = QColor(color).name()
+            curve = plot_item.plot(
+                self._x_data,
+                self._y_data[idx],
+                name=name,
+                pen=pg.mkPen(color_hex, width=2),
+            )
+            self.series_list.append(curve)
+            self._series_meta.append((name, color_hex))
 
-        # Custom Tooltip and Crosshair elements
-        self.v_line = QGraphicsLineItem()
-        self.v_line.setPen(QPen(QColor("#6b7280"), 1, Qt.PenStyle.DashLine))
-        self.chart().scene().addItem(self.v_line)
+        plot_item.setXRange(0, self.max_points - 1, padding=0)
+        plot_item.setYRange(0, self._y_max, padding=0)
+
+        self.v_line = pg.InfiniteLine(
+            angle=90,
+            movable=False,
+            pen=pg.mkPen("#6b7280", width=1, style=Qt.PenStyle.DashLine),
+        )
+        plot_item.addItem(self.v_line, ignoreBounds=True)
         self.v_line.hide()
 
-        self.marker_items = []  # Circles on series
+        self._marker_scatter = pg.ScatterPlotItem(
+            size=8,
+            pen=pg.mkPen("#ffffff", width=1),
+        )
+        plot_item.addItem(self._marker_scatter, ignoreBounds=True)
+        self._marker_scatter.hide()
+
         self.floating_tooltip = ChartTooltip(self)
 
     def reset_series(self, _=None):
         """Clears all data points from the series and resets the counters."""
-        self.x_counter = 0
-        for series in self.series_list:
-            series.clear()
-            # Re-fill with initial zeros to maintain the scroll effect
-            for i in range(self.max_points):
-                series.append(i, 0)
         self.x_counter = self.max_points - 1
-        self.axis_x.setRange(0, self.max_points - 1)
-        self.axis_y.setRange(0, 5)
+        self._x_data = list(range(self.max_points))
+        self._y_data = [[0.0] * self.max_points for _ in self.series_list]
+        for idx, curve in enumerate(self.series_list):
+            curve.setData(self._x_data, self._y_data[idx])
+
+        self._y_max = 5.0
+        plot_item = self.getPlotItem()
+        plot_item.setXRange(0, self.max_points - 1, padding=0)
+        plot_item.setYRange(0, self._y_max, padding=0)
 
     def update_values(self, values):
+        """Append new sample values for each series and scroll the 60-second window."""
         self.x_counter += 1
-        for series, val in zip(self.series_list, values):
-            series.append(self.x_counter, val)
-            if series.count() > self.max_points + 20:
-                series.remove(0)
+        self._x_data.append(self.x_counter)
+        if len(self._x_data) > self.max_points:
+            self._x_data.pop(0)
 
-        self.axis_x.setRange(self.x_counter - self.max_points + 1, self.x_counter)
-        visible_min_x = self.x_counter - self.max_points + 1
-        window_max = 0
-        for series in self.series_list:
-            for p in series.pointsVector():
-                if p.x() >= visible_min_x:
-                    window_max = max(window_max, p.y())
+        window_max = 0.0
+        for idx, (curve, val) in enumerate(zip(self.series_list, values)):
+            y_val = float(val)
+            series_vals = self._y_data[idx]
+            series_vals.append(y_val)
+            if len(series_vals) > self.max_points:
+                series_vals.pop(0)
+            curve.setData(self._x_data, series_vals)
+            if series_vals:
+                window_max = max(window_max, max(series_vals))
 
-        max_val = max(window_max, 5)
-        current_max_y = self.axis_y.max()
+        plot_item = self.getPlotItem()
+        plot_item.setXRange(self.x_counter - self.max_points + 1, self.x_counter, padding=0)
 
-        # Grow axis if any visible data exceeds 90% of current range
-        if max_val > current_max_y * 0.9:
-            new_max = max(max_val * 1.2, 10)
-            self.axis_y.setRange(0, new_max)
-        # Only shrink once ALL visible points drop well below the current range
-        elif max_val < current_max_y * 0.15 and current_max_y > 10:
-            new_max = max(max_val * 2, 5)
-            self.axis_y.setRange(0, new_max)
+        max_val = max(window_max, 5.0)
+        if max_val > self._y_max * 0.9:
+            self._y_max = max(max_val * 1.2, 10.0)
+            plot_item.setYRange(0, self._y_max, padding=0)
+        elif max_val < self._y_max * 0.15 and self._y_max > 10.0:
+            self._y_max = max(max_val * 2.0, 5.0)
+            plot_item.setYRange(0, self._y_max, padding=0)
 
     def mouseMoveEvent(self, event):
-        if not self.series_list:
+        if not self.series_list or not self._x_data:
             super().mouseMoveEvent(event)
             return
 
-        # Map mouse position to value
-        val = self.chart().mapToValue(event.position())
-        x_val = int(round(val.x()))
-        
-        # Check if x_val is within the visible range
-        if x_val < self.axis_x.min() or x_val > self.axis_x.max():
+        plot_item = self.getPlotItem()
+        scene_pos = event.position()
+        if not plot_item.sceneBoundingRect().contains(scene_pos):
+            self.toggle_custom_tooltip(False)
+            super().mouseMoveEvent(event)
+            return
+
+        data_pos = plot_item.getViewBox().mapSceneToView(scene_pos)
+        x_val = int(round(data_pos.x()))
+        idx = x_val - self._x_data[0]
+        if idx < 0 or idx >= len(self._x_data):
             self.toggle_custom_tooltip(False)
             super().mouseMoveEvent(event)
             return
 
         data_items = []
-        marker_positions = []
-        
-        for series in self.series_list:
-            points = series.pointsVector()
-            target_p = None
-            for p in points:
-                if int(round(p.x())) == x_val:
-                    target_p = p
-                    break
-            
-            if target_p:
-                val_y = target_p.y()
-                # Use float with 1 decimal for rates, but if it's very close to an int, show int
-                if abs(val_y - round(val_y)) < 0.01:
-                    formatted_val = f"{int(round(val_y))}"
-                else:
-                    formatted_val = f"{val_y:.1f}"
-                color = series.pen().color().name()
-                data_items.append((series.name(), formatted_val, color))
-                
-                # Screen position for marker
-                screen_pos = self.chart().mapToPosition(target_p)
-                marker_positions.append((screen_pos, color))
+        spots = []
+        for s_idx, (name, color_hex) in enumerate(self._series_meta):
+            val_y = self._y_data[s_idx][idx]
+            formatted_val = (
+                f"{int(round(val_y))}"
+                if abs(val_y - round(val_y)) < 0.01
+                else f"{val_y:.1f}"
+            )
+            data_items.append((name, formatted_val, color_hex))
+            spots.append({"pos": (x_val, val_y), "brush": pg.mkBrush(color_hex)})
 
         if data_items:
-            # 1. Update Tooltip
             diff = int(self.x_counter - x_val)
             time_text = f"{diff} seconds ago" if diff > 0 else "Just now"
             self.floating_tooltip.update_content(time_text, data_items)
 
-            # Position tooltip in local coords (child widget of chart)
-            # Left side of cursor, vertically centered — clamped within chart widget bounds
             local_pos = event.position().toPoint()
             tip_w = self.floating_tooltip.sizeHint().width()
             tip_h = self.floating_tooltip.sizeHint().height()
@@ -921,39 +901,19 @@ class LiveChartView(QChartView):
 
             x = local_pos.x() - tip_w - gap
             y = local_pos.y() - (tip_h // 2)
-
-            # If no room on the left, flip to the right side of cursor
             if x < 4:
                 x = local_pos.x() + gap
-
-            # Clamp strictly inside chart widget bounds so it never goes outside
             x = max(4, min(x, self.width() - tip_w - 4))
             y = max(4, min(y, self.height() - tip_h - 4))
 
             self.floating_tooltip.move(x, y)
             self.floating_tooltip.raise_()
             self.floating_tooltip.show()
-            
-            # 2. Update Vertical Line
-            # Get chart plot area
-            plot_rect = self.chart().plotArea()
-            line_x = self.chart().mapToPosition(QPointF(x_val, 0)).x()
-            self.v_line.setLine(line_x, plot_rect.top(), line_x, plot_rect.bottom())
+
+            self.v_line.setPos(x_val)
             self.v_line.show()
-            
-            # 3. Update Markers
-            # Clear old markers
-            for m in self.marker_items:
-                self.chart().scene().removeItem(m)
-            self.marker_items.clear()
-            
-            for pos, color in marker_positions:
-                r = 4
-                ellipse = QGraphicsEllipseItem(pos.x() - r, pos.y() - r, r*2, r*2)
-                ellipse.setBrush(QBrush(QColor(color)))
-                ellipse.setPen(QPen(Qt.GlobalColor.white, 1))
-                self.chart().scene().addItem(ellipse)
-                self.marker_items.append(ellipse)
+            self._marker_scatter.setData(spots)
+            self._marker_scatter.show()
         else:
             self.toggle_custom_tooltip(False)
 
@@ -963,9 +923,7 @@ class LiveChartView(QChartView):
         if not visible:
             self.floating_tooltip.hide()
             self.v_line.hide()
-            for m in self.marker_items:
-                self.chart().scene().removeItem(m)
-            self.marker_items.clear()
+            self._marker_scatter.hide()
 
     def leaveEvent(self, event):
         self.toggle_custom_tooltip(False)
