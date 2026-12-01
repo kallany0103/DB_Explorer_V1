@@ -23,11 +23,11 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QShortcut,
-    QSyntaxHighlighter,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
 )
+from utils.syntax_highlight import PygmentsJsonXmlHighlighter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -136,182 +136,8 @@ def try_format_xml(text: str) -> Optional[str]:
     return None
 
 
-class JsonXmlHighlighter(QSyntaxHighlighter):
-    """
-    High-performance syntax highlighter for JSON and XML in CellValueViewerDialog.
-    Features single-pass tokenization, block-state multi-line comments, and
-    defensive block length capping for multi-megabyte payloads.
-    """
-
-    JSON_TOKEN_RE = re.compile(
-        r"""(?P<STRING>"(?:\\.|[^"\\\n])*(?:"|$)|'(?:\\.|[^'\\\n])*(?:'|$))|"""
-        r'(?P<NUMBER>(?<!\w)-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|'
-        r'(?P<KEYWORD>\b(?:true|false|null|True|False|None)\b)'
-    )
-
-    XML_TAG_TOKEN = re.compile(
-        r'(?P<TAG_OPEN></?[a-zA-Z0-9_\-:]+)|'
-        r'(?P<TAG_CLOSE>/?>)|'
-        r'(?P<ATTR_NAME>\b[a-zA-Z0-9_\-:]+(?=\s*=))|'
-        r"""(?P<ATTR_VAL>=\s*(?:"[^"\\\n]*(?:"|$)|'[^'\\\n]*(?:'|$)))|"""
-        r'(?P<PI><\?.*?\?>)|'
-        r'(?P<CDATA><!\[CDATA\[.*?\]\]>)'
-    )
-
-    MAX_LINE_LENGTH = 10_000
-
-    def __init__(self, parent: Optional[QTextDocument] = None) -> None:
-        super().__init__(parent)
-        self._mode = "text"
-
-        # JSON token formats
-        self.json_key_format = QTextCharFormat()
-        self.json_key_format.setForeground(QColor("#6D28D9"))  # Purple-700
-        self.json_key_format.setFontWeight(QFont.Weight.Medium)
-
-        self.json_string_format = QTextCharFormat()
-        self.json_string_format.setForeground(QColor("#15803D"))  # Green-700
-
-        self.json_number_format = QTextCharFormat()
-        self.json_number_format.setForeground(QColor("#C2410C"))  # Orange-700
-
-        self.json_keyword_format = QTextCharFormat()
-        self.json_keyword_format.setForeground(QColor("#1E40AF"))  # Navy-800
-        self.json_keyword_format.setFontWeight(QFont.Weight.Bold)
-
-        # XML token formats
-        self.xml_tag_format = QTextCharFormat()
-        self.xml_tag_format.setForeground(QColor("#1D4ED8"))  # Blue-700
-        self.xml_tag_format.setFontWeight(QFont.Weight.Medium)
-
-        self.xml_attr_format = QTextCharFormat()
-        self.xml_attr_format.setForeground(QColor("#0E7490"))  # Cyan-700
-
-        self.xml_attr_val_format = QTextCharFormat()
-        self.xml_attr_val_format.setForeground(QColor("#15803D"))  # Green-700
-
-        self.xml_comment_format = QTextCharFormat()
-        self.xml_comment_format.setForeground(QColor("#64748B"))  # Slate-500
-        self.xml_comment_format.setFontItalic(True)
-
-    def set_mode(self, mode: Optional[str]) -> None:
-        """Sets highlighting mode: 'json', 'xml', or 'text'."""
-        m = (mode or "").lower()
-        if "json" in m:
-            new_mode = "json"
-        elif "xml" in m:
-            new_mode = "xml"
-        else:
-            new_mode = "text"
-
-        if self._mode != new_mode:
-            self._mode = new_mode
-            self.rehighlight()
-
-    @property
-    def mode(self) -> str:
-        return self._mode
-
-    def highlightBlock(self, text: str) -> None:
-        if self._mode == "text":
-            self.setCurrentBlockState(0)
-            return
-
-        if not text:
-            if self._mode == "xml" and self.previousBlockState() == 1:
-                self.setCurrentBlockState(1)
-            else:
-                self.setCurrentBlockState(0)
-            return
-
-        if self._mode == "json":
-            self._highlight_json(text)
-        elif self._mode == "xml":
-            self._highlight_xml(text)
-
-    def _highlight_json(self, text: str) -> None:
-        self.setCurrentBlockState(0)
-        scan_text = text if len(text) <= self.MAX_LINE_LENGTH else text[: self.MAX_LINE_LENGTH]
-        for m in self.JSON_TOKEN_RE.finditer(scan_text):
-            kind = m.lastgroup
-            start = m.start()
-            length = m.end() - start
-            if kind == "STRING":
-                rest = scan_text[m.end() :]
-                if rest.lstrip().startswith(":"):
-                    self.setFormat(start, length, self.json_key_format)
-                else:
-                    self.setFormat(start, length, self.json_string_format)
-            elif kind == "NUMBER":
-                self.setFormat(start, length, self.json_number_format)
-            elif kind == "KEYWORD":
-                self.setFormat(start, length, self.json_keyword_format)
-
-    def _highlight_xml(self, text: str) -> None:
-        scan_text = text if len(text) <= self.MAX_LINE_LENGTH else text[: self.MAX_LINE_LENGTH]
-        idx = 0
-        state = self.previousBlockState()
-
-        # Check if continuing from previous block comment
-        if state == 1:
-            end_idx = scan_text.find("-->")
-            if end_idx == -1:
-                self.setFormat(0, len(text), self.xml_comment_format)
-                self.setCurrentBlockState(1)
-                return
-            else:
-                comment_end = end_idx + 3
-                self.setFormat(0, comment_end, self.xml_comment_format)
-                idx = comment_end
-                state = 0
-
-        while idx < len(scan_text):
-            comment_start = scan_text.find("<!--", idx)
-            if comment_start != -1:
-                # Highlight tokens before comment
-                segment = scan_text[idx:comment_start]
-                self._highlight_xml_tokens(segment, idx)
-
-                # Process comment
-                comment_end = scan_text.find("-->", comment_start + 4)
-                if comment_end != -1:
-                    end_pos = comment_end + 3
-                    self.setFormat(comment_start, end_pos - comment_start, self.xml_comment_format)
-                    idx = end_pos
-                else:
-                    self.setFormat(comment_start, len(text) - comment_start, self.xml_comment_format)
-                    self.setCurrentBlockState(1)
-                    return
-            else:
-                segment = scan_text[idx:]
-                self._highlight_xml_tokens(segment, idx)
-                break
-
-        self.setCurrentBlockState(0)
-
-    def _highlight_xml_tokens(self, segment: str, offset: int) -> None:
-        for m in self.XML_TAG_TOKEN.finditer(segment):
-            kind = m.lastgroup
-            start = offset + m.start()
-            length = m.end() - m.start()
-            if kind in ("TAG_OPEN", "TAG_CLOSE"):
-                self.setFormat(start, length, self.xml_tag_format)
-            elif kind == "ATTR_NAME":
-                self.setFormat(start, length, self.xml_attr_format)
-            elif kind == "ATTR_VAL":
-                val_str = m.group()
-                eq_pos = val_str.find("=")
-                if eq_pos != -1:
-                    self.setFormat(start, eq_pos + 1, self.xml_attr_format)
-                    quote_start = start + eq_pos + 1
-                    while quote_start < (start + length) and segment[quote_start - offset].isspace():
-                        quote_start += 1
-                    if quote_start < (start + length):
-                        self.setFormat(quote_start, (start + length) - quote_start, self.xml_attr_val_format)
-                else:
-                    self.setFormat(start, length, self.xml_attr_val_format)
-            elif kind in ("PI", "CDATA"):
-                self.setFormat(start, length, self.xml_comment_format)
+class JsonXmlHighlighter(PygmentsJsonXmlHighlighter):
+    """Pygments-backed JSON/XML syntax highlighter for CellValueViewerDialog."""
 
 
 class LineNumberArea(QWidget):
@@ -564,7 +390,7 @@ class CellValueViewerDialog(QDialog):
 
         self.search_input = QLineEdit(self.search_bar)
         self.search_input.setObjectName("cellViewerSearchInput")
-        self.search_input.setPlaceholderText("Find in text...")
+        self.search_input.setPlaceholderText("Find in text")
         self.search_input.addAction(
             get_icon(AppIcons.FIND, color="#94A3B8"),
             QLineEdit.ActionPosition.LeadingPosition,
@@ -656,7 +482,7 @@ class CellValueViewerDialog(QDialog):
         footer_layout.addWidget(self.copy_btn)
 
         # Export button (available in both editable and read-only modes)
-        self.export_btn = SecondaryButton("Export...", footer_bar)
+        self.export_btn = SecondaryButton("Export", footer_bar)
         self.export_btn.setObjectName("cellViewerExportBtn")
         self.export_btn.setIcon(get_icon("msc.export", color="#475569"))
         self.export_btn.setToolTip("Export to file (Ctrl+E)")
@@ -1027,7 +853,7 @@ class CellValueViewerDialog(QDialog):
         self._baseline_text = text
         if hasattr(self, "apply_btn") and self.apply_btn:
             self.apply_btn.setEnabled(False)
-            self.apply_btn.setText("Saving...")
+            self.apply_btn.setText("Saving")
             self.apply_btn.setIcon(
                 get_icon("ph.circle-notch", color="#FFFFFF")
             )

@@ -95,7 +95,7 @@ def create_results_ui(manager, tab_content):
         spinner_label.setMovie(spinner_movie)
         spinner_movie.setScaledSize(QSize(32, 32))
 
-    loading_text_label = QLabel("Waiting for query to complete...")
+    loading_text_label = QLabel("Waiting for query to complete")
     font = QFont()
     font.setPointSize(10)
     loading_text_label.setFont(font)
