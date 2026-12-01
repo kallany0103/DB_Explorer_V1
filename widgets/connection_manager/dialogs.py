@@ -27,6 +27,7 @@ from dialogs.connections import (
     SQLiteConnectionDialog,
     ServiceNowConnectionDialog,
     UDSConnectionDialog,
+    UDSSourceDialog,
     UnifiedConnectionDialog,
     PostgresDataSourceDialog,
 	SQLiteDataSourceDialog,
@@ -248,7 +249,7 @@ class ChangePasswordDialog(QDialog):
         
         self.password_input = QLineEdit()
         self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password_input.setPlaceholderText("Enter new password...")
+        self.password_input.setPlaceholderText("Enter new password")
         form.addRow("New Password:", self.password_input)
         
         layout.addLayout(form)
@@ -291,11 +292,11 @@ class ChangeServerPasswordDialog(QDialog):
         form = QFormLayout()
         
         self.old_password_input = PasswordBox()
-        self.old_password_input.setPlaceholderText("Current valid password...")
+        self.old_password_input.setPlaceholderText("Current valid password")
         form.addRow("Current Password:", self.old_password_input)
         
         self.new_password_input = PasswordBox()
-        self.new_password_input.setPlaceholderText("New password...")
+        self.new_password_input.setPlaceholderText("New password")
         form.addRow("New Password:", self.new_password_input)
         
         layout.addLayout(form)
@@ -342,19 +343,7 @@ class ConnectionDialogs:
         self.manager.refresh_all_comboboxes()
 
     def add_data_source(self, parent_item=None):
-        selector = ConnectionTypeSelectorDialog(self.manager)
-
-        if selector.exec() != QDialog.DialogCode.Accepted:
-            return
-
-        type_info = selector.selected_type
-        if not type_info:
-            return
-
-        code = type_info["code"].upper()
-
         if not parent_item:
-            # Fallback to active UDS connection if available
             if hasattr(self.manager, "active_postgres_conn") and self.manager.active_postgres_conn:
                 host_conn_data = self.manager.active_postgres_conn
                 connection_id = host_conn_data.get("id")
@@ -382,172 +371,78 @@ class ConnectionDialogs:
             )
             return
 
-        if code == "POSTGRES":
-            dialog = PostgresDataSourceDialog(self.manager)
-        elif code == "SQLITE":
-            dialog = SQLiteDataSourceDialog(self.manager)
-        elif code == "ORACLE":
-            dialog = OracleDataSourceDialog(self.manager)
-        elif code == "CSV":
-            dialog = CSVDataSourceDialog(self.manager)
-        elif code == "SERVICENOW":
-            dialog = ServiceNowDataSourceDialog(self.manager)
-        elif code in ("CSV", "FILE"):
-            dialog = CSVDataSourceDialog(self.manager)
-        else:
-            QMessageBox.warning(
-                self.manager,
-                "Unsupported Type",
-                f"{code} not supported"
-            )
-            return
-
+        existing_sources = db.get_data_sources_by_connection(connection_id)
+        dialog = UDSSourceDialog(self.manager, existing_sources=existing_sources)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
         data = dialog.getData()
+        code = (data.get("source_type") or "POSTGRES").upper()
 
         try:
-            server_name = None
-            local_schema = None
-
-            # Automatically ensure necessary FDW extensions exist on host database
-            if host_conn_data:
+            if data.get("save_standalone") and not data.get("linked_connection_id"):
                 try:
-                    db.ensure_host_fdw_extensions(host_conn_data)
-                except Exception as ext_err:
-                    print(f"Notice: Background FDW extension initialization notice: {ext_err}")
-
-            # Automatically provision Foreign Data Wrapper in the background on host PostgreSQL
-            fdw_name = "postgres_fdw"
-            if code == "POSTGRES" and host_conn_data:
-                server_name, local_schema = db.create_postgres_fdw_source(host_conn_data, data)
-                data["server_name"] = server_name
-                data["schema_name"] = local_schema
-                data["fdw_name"] = "postgres_fdw"
-                fdw_name = "postgres_fdw"
-            elif code == "SQLITE" and host_conn_data:
-                server_name, local_schema = db.create_sqlite_fdw_source(host_conn_data, data)
-                data["server_name"] = server_name
-                data["schema_name"] = local_schema
-                data["fdw_name"] = "sqlite_fdw"
-                fdw_name = "sqlite_fdw"
-            elif code in ("ORACLE", "ORACLE_DB", "ORACLE_FA") and host_conn_data:
-                server_name, local_schema = db.create_oracle_fdw_source(host_conn_data, data)
-                data["server_name"] = server_name
-                data["schema_name"] = local_schema
-                data["fdw_name"] = "oracle_fdw"
-                fdw_name = "oracle_fdw"
-            elif code in ("CSV", "FILE") and host_conn_data:
-                server_name, local_schema, table_count = db.create_file_fdw_source(host_conn_data, data)
-                data["server_name"] = server_name
-                data["schema_name"] = local_schema
-                data["fdw_name"] = "file_fdw"
-                fdw_name = "file_fdw"
+                    types = {t["code"].upper(): t["id"] for t in get_connection_types()}
+                    target_code = "ORACLE_DB" if code == "ORACLE" else code
+                    tid = types.get(target_code)
+                    if tid:
+                        groups = db.db_retrieval.get_groups_by_type(tid)
+                        if groups:
+                            db.add_connection(data, groups[0]["id"])
+                except Exception as save_err:
+                    print(f"Notice: could not save standalone connection: {save_err}")
 
             db.add_data_source(
                 connection_id=connection_id,
                 source_type=code,
                 data=data,
-                server_name=server_name,
-                fdw_name=fdw_name
             )
 
-            # Ensure parent item path is saved for auto-expansion
+            self.manager.invalidate_uds_cache(connection_id)
             self.manager._save_tree_expansion_state()
             self.manager.load_data()
             self.manager._restore_tree_expansion_state()
             self.manager.refresh_all_comboboxes()
 
-            # Refresh Schema Tree for the current UDS connection
             current_index = self.manager.tree.currentIndex()
             if current_index.isValid():
                 self.manager.item_clicked(current_index, skip_restore=False)
 
-            self.manager.status.showMessage(f"Data Source '{data.get('name')}' created successfully.", 4000)
+            self.manager.status.showMessage(f"Data Source '{data.get('name')}' added to workspace.", 4000)
 
         except Exception as e:
             QMessageBox.critical(
                 self.manager,
                 "Error",
-                f"Failed to create data source:\n{e}"
+                f"Failed to add data source:\n{e}"
             )
 
     def edit_data_source(self, item):
         ds_data = item.data(Qt.ItemDataRole.UserRole)
-        if not ds_data:
+        if not ds_data or UDSSourceDialog is None:
             return
 
-        source_type = (ds_data.get("source_type") or "POSTGRES").upper()
-        host_conn_data = ds_data.get("conn_data") or getattr(self.manager, "active_postgres_conn", None)
-
-        if source_type == "POSTGRES":
-            dialog = PostgresDataSourceDialog(self.manager, is_editing=True, conn_data=ds_data)
-        elif source_type == "SQLITE":
-            dialog = SQLiteDataSourceDialog(self.manager, is_editing=True, conn_data=ds_data)
-        elif source_type == "ORACLE":
-            dialog = OracleDataSourceDialog(self.manager, conn_data=ds_data)
-        elif source_type == "CSV":
-            dialog = CSVDataSourceDialog(self.manager, conn_data=ds_data)
-        elif source_type == "SERVICENOW":
-            dialog = ServiceNowDataSourceDialog(self.manager, conn_data=ds_data)
-        else:
-            QMessageBox.warning(self.manager, "Unsupported Type", f"{source_type} editing not supported")
-            return
-
-
+        conn_id = ds_data.get("connection_id")
+        existing_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+        dialog = UDSSourceDialog(self.manager, conn_data=ds_data, is_editing=True, existing_sources=existing_sources)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
         new_data = dialog.getData()
-
         try:
-            server_name = ds_data.get("server_name")
-            if source_type == "POSTGRES" and host_conn_data:
-                server_name, local_schema = db.edit_postgres_fdw_source(host_conn_data, new_data)
-                new_data["server_name"] = server_name
-                new_data["schema_name"] = local_schema
-            elif source_type == "SQLITE" and host_conn_data:
-                server_name, local_schema, _ = db.sync_sqlite_fdw_schema(host_conn_data, new_data)
-                new_data["server_name"] = server_name
-                new_data["schema_name"] = local_schema
-            elif source_type in ("ORACLE", "ORACLE_DB", "ORACLE_FA") and host_conn_data:
-                server_name, local_schema = db.edit_oracle_fdw_source(host_conn_data, new_data)
-                new_data["server_name"] = server_name
-                new_data["schema_name"] = local_schema
-
-            db.update_data_source(ds_data.get("id"), new_data, server_name=server_name)
-
+            db.update_data_source(
+                ds_data.get("id"),
+                new_data,
+            )
+            self.manager.invalidate_uds_cache(conn_id)
             self.manager._save_tree_expansion_state()
             self.manager.load_data()
             self.manager._restore_tree_expansion_state()
             self.manager.refresh_all_comboboxes()
-
-            # Refresh Schema Tree for active connection
-            if hasattr(self.manager, "active_postgres_conn") and self.manager.active_postgres_conn:
-                active_conn_id = self.manager.active_postgres_conn.get("id")
-                for row in range(self.manager.model.rowCount()):
-                    t_item = self.manager.model.item(row, 0)
-                    if t_item:
-                        for g_row in range(t_item.rowCount()):
-                            g_item = t_item.child(g_row, 0)
-                            if g_item:
-                                for c_row in range(g_item.rowCount()):
-                                    c_item = g_item.child(c_row, 0)
-                                    c_data = c_item.data(Qt.ItemDataRole.UserRole)
-                                    if c_data and c_data.get("id") == active_conn_id:
-                                        p_idx = self.manager.proxy_model.mapFromSource(c_item.index())
-                                        if p_idx.isValid():
-                                            self.manager.tree.setCurrentIndex(p_idx)
-                                            self.manager.item_clicked(p_idx, skip_restore=False)
-                                            break
-            else:
-                current_index = self.manager.tree.currentIndex()
-                if current_index.isValid():
-                    self.manager.item_clicked(current_index, skip_restore=False)
-
-            self.manager.status.showMessage(f"Data Source '{new_data.get('name')}' updated successfully.", 4000)
-
+            current_index = self.manager.tree.currentIndex()
+            if current_index.isValid():
+                self.manager.item_clicked(current_index, skip_restore=False)
+            self.manager.status.showMessage(f"Data Source '{new_data.get('name')}' updated.", 4000)
         except Exception as e:
             QMessageBox.critical(self.manager, "Error", f"Failed to update data source:\n{e}")
 
@@ -557,22 +452,17 @@ class ConnectionDialogs:
             return
 
         ds_id = ds_data.get("id")
-        ds_name = item.text()
+        ds_name = ds_data.get("name") or item.text()
 
-        msg = QMessageBox(self.manager)
-        msg.setWindowTitle("Delete Data Source")
-        msg.setText(f"Are you sure you want to delete Data Source '{ds_name}'?")
-        msg.setIcon(QMessageBox.Icon.Question)
-        msg.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        msg.setWindowFlags(
-            Qt.WindowType.Tool |
-            Qt.WindowType.WindowTitleHint |
-            Qt.WindowType.WindowCloseButtonHint |
-            Qt.WindowType.CustomizeWindowHint
+        confirmed = ConfirmDialog.confirm(
+            parent=self.manager,
+            title="Delete Data Source",
+            message=f"Are you sure you want to delete Data Source '{ds_name}'?\nThis action cannot be undone.",
+            confirm_text="Delete",
+            cancel_text="Cancel",
+            kind="danger",
         )
-        msg.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-
-        if msg.exec() != QMessageBox.StandardButton.Yes:
+        if not confirmed:
             return
 
         try:
@@ -584,6 +474,7 @@ class ConnectionDialogs:
                 db.drop_postgres_fdw_source(host_conn_data, server_name, schema_name)
 
             db.delete_data_source(ds_id)
+            self.manager.invalidate_uds_cache(ds_data.get("connection_id"))
 
             self.manager._save_tree_expansion_state()
             self.manager.load_data()
@@ -1014,7 +905,14 @@ class ConnectionDialogs:
             data = dialog.getData()
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, connection_group_id)
+                new_conn_id = db.add_connection(data, connection_group_id)
+                for src in data.get("pending_sources") or []:
+                    if new_conn_id:
+                        db.add_data_source(
+                            connection_id=new_conn_id,
+                            source_type=(src.get("source_type") or "POSTGRES").upper(),
+                            data=src,
+                        )
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -1031,7 +929,14 @@ class ConnectionDialogs:
             data = dialog.getData()
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, connection_group_id)
+                new_conn_id = db.add_connection(data, connection_group_id)
+                for src in data.get("pending_sources") or []:
+                    if new_conn_id:
+                        db.add_data_source(
+                            connection_id=new_conn_id,
+                            source_type=(src.get("source_type") or "POSTGRES").upper(),
+                            data=src,
+                        )
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -1048,7 +953,14 @@ class ConnectionDialogs:
             data = dialog.getData()
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, connection_group_id)
+                new_conn_id = db.add_connection(data, connection_group_id)
+                for src in data.get("pending_sources") or []:
+                    if new_conn_id:
+                        db.add_data_source(
+                            connection_id=new_conn_id,
+                            source_type=(src.get("source_type") or "POSTGRES").upper(),
+                            data=src,
+                        )
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -1072,7 +984,14 @@ class ConnectionDialogs:
 
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, connection_group_id)
+                new_conn_id = db.add_connection(data, connection_group_id)
+                for src in data.get("pending_sources") or []:
+                    if new_conn_id:
+                        db.add_data_source(
+                            connection_id=new_conn_id,
+                            source_type=(src.get("source_type") or "POSTGRES").upper(),
+                            data=src,
+                        )
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
 
@@ -1181,7 +1100,7 @@ class ConnectionDialogs:
             temp_conn_data = dict(conn_data)
             temp_conn_data["password"] = old_pwd
 
-            self.manager.status.showMessage("Changing server password...", 3000)
+            self.manager.status.showMessage("Changing server password", 3000)
 
             try:
                 import psycopg2
@@ -1367,7 +1286,14 @@ class ConnectionDialogs:
             data = dialog.getData()
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, connection_group_id)
+                new_conn_id = db.add_connection(data, connection_group_id)
+                for src in data.get("pending_sources") or []:
+                    if new_conn_id:
+                        db.add_data_source(
+                            connection_id=new_conn_id,
+                            source_type=(src.get("source_type") or "POSTGRES").upper(),
+                            data=src,
+                        )
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -1392,6 +1318,11 @@ class ConnectionDialogs:
             if type_item else None
         )
 
+        conn_id = conn_data.get("id")
+        if conn_id:
+            conn_data = dict(conn_data)
+            conn_data["usf_data_sources"] = db.get_data_sources_by_connection(conn_id)
+
         dialog = UDSConnectionDialog(
             self.manager,
             conn_data=conn_data,
@@ -1400,40 +1331,37 @@ class ConnectionDialogs:
             group_id=group_id
         )
 
-        dialog.name_input.setText(conn_data.get("name", ""))
-        dialog.short_name_input.setText(conn_data.get("short_name", ""))
-        dialog.host_input.setText(conn_data.get("host", ""))
-        dialog.port_input.setText(str(conn_data.get("port", "")))
-        dialog.db_input.setText(conn_data.get("database", ""))
-        dialog.user_input.setText(conn_data.get("user", ""))
-        orig_pwd = str(conn_data.get("password", "") or "")
-        dialog.password_input.setText(orig_pwd)
-        dialog.set_original_password(orig_pwd)
-
         if dialog.exec() == QDialog.DialogCode.Accepted:
-
             new_data = dialog.getData()
-            new_data["id"] = conn_data.get("id")
-            if str(new_data.get("password", "") or "") != orig_pwd:
-                QMessageBox.warning(
-                    self.manager,
-                    "Reset Password",
-                    "Password cannot be changed directly from Edit Connection.\n"
-                    "Please use 'Change Password' to reset or change your password."
-                )
-                return
-            new_data["password"] = orig_pwd
-
+            new_data["id"] = conn_id
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)
-                # Evict stale pool so next query uses updated credentials
-                db.invalidate_pool(new_data)
-                # Sync the in-memory active connection reference if it's the same one
+
+                existing_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+                existing_by_id = {s["id"]: s for s in existing_sources if s.get("id")}
+                pending_sources = new_data.get("pending_sources") or []
+                kept_ids = set()
+                for src in pending_sources:
+                    src_id = src.get("id")
+                    if src_id and src_id in existing_by_id:
+                        kept_ids.add(src_id)
+                        db.update_data_source(src_id, src)
+                    elif conn_id:
+                        db.add_data_source(
+                            connection_id=conn_id,
+                            source_type=(src.get("source_type") or "POSTGRES").upper(),
+                            data=src,
+                        )
+                for old_id in existing_by_id:
+                    if old_id not in kept_ids:
+                        db.delete_data_source(old_id)
+
+                self.manager.invalidate_uds_cache(conn_id)
                 if (
                     hasattr(self.manager, "active_postgres_conn")
                     and self.manager.active_postgres_conn
-                    and self.manager.active_postgres_conn.get("id") == new_data.get("id")
+                    and self.manager.active_postgres_conn.get("id") == conn_id
                 ):
                     self.manager.active_postgres_conn = new_data
                 self.manager._save_tree_expansion_state()
@@ -1495,7 +1423,14 @@ class ConnectionDialogs:
             data = dialog.getData()
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, connection_group_id)
+                new_conn_id = db.add_connection(data, connection_group_id)
+                for src in data.get("pending_sources") or []:
+                    if new_conn_id:
+                        db.add_data_source(
+                            connection_id=new_conn_id,
+                            source_type=(src.get("source_type") or "POSTGRES").upper(),
+                            data=src,
+                        )
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
