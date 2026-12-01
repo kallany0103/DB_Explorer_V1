@@ -14,14 +14,14 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QSize, QThreadPool, QTimer, QPoint, QEvent
 from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QIcon, QAction, QDesktopServices
+from PySide6.QtGui import QIcon, QAction, QDesktopServices, QColor, QPainter
 from PySide6.QtCore import QUrl
 from ui.icons import get_icon
 from ui.title_bar import TitleBarWidget
 from ui.resize_filter import ResizeFilter
 from widgets import ConnectionManager, WorksheetManager, ResultsManager
 from dialogs import PreferencesDialog
-from ui.theme import setup_theme
+from ui.theme import setup_theme, get_window_border_color
 from ui.menu_style import apply_menu_style
 from ui.feature_flags import (
     CONNECTOR_FEATURE_KEYS,
@@ -37,6 +37,7 @@ from widgets.app_shell import (
     build_main_window_menu,
     save_main_window_session,
     restore_main_window_session,
+    save_user_settings,
     open_sql_file,
     save_sql_file,
     save_sql_file_as,
@@ -58,6 +59,8 @@ from widgets.app_shell import (
 )
 import os
 import subprocess
+from utils.app_paths import get_session_file_path, get_settings_file_path
+from utils.file_watcher import WorkspaceFileWatcher
 
 ERDWidget = import_feature_symbol("erd_designer", "widgets.erd.widget", "ERDWidget")
 DashboardWidget = import_feature_symbol("workspace_dashboard", "widgets.dashboard", "DashboardWidget")
@@ -74,7 +77,13 @@ class MainWindow(QMainWindow):
     def __init__(self, splash=None):
         super().__init__()
         self._splash = splash
-        self.SESSION_FILE = "session_state.json"
+        self.SESSION_FILE = get_session_file_path()
+        self.SETTINGS_FILE = get_settings_file_path()
+        self.file_watcher = WorkspaceFileWatcher(self)
+        self.file_watcher.file_modified.connect(self._on_external_file_modified)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.file_watcher.stop)
 
         self.setWindowTitle("Universal SQL Client")
         self.setWindowIcon(QIcon("assets/sql_icon.png"))
@@ -271,7 +280,7 @@ class MainWindow(QMainWindow):
         self.thread_monitor_timer.start(1000)
 
         if self._splash:
-            self._splash.advance("Restoring workspace session...", 80)
+            self._splash.advance("Restoring workspace session", 80)
             QApplication.processEvents()
 
         self.restore_session_state()
@@ -303,12 +312,13 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "_title_bar"):
             self._title_bar.update_maximize_button()
+        self._update_window_border_margins()
 
         self._resize_filter = ResizeFilter(self)
         QApplication.instance().installEventFilter(self._resize_filter)
 
         if self._splash:
-            self._splash.advance("Finalizing interface layout...", 95)
+            self._splash.advance("Finalizing interface layout", 95)
             QApplication.processEvents()
 
         QApplication.processEvents()
@@ -964,13 +974,47 @@ class MainWindow(QMainWindow):
         toggle_maximize_action(self)
         if hasattr(self, "_title_bar"):
             self._title_bar.update_maximize_button()
+        self._update_window_border_margins()
+        self.update()
+
+    def _is_window_border_visible(self) -> bool:
+        """Show the 1px outer frame border only when the window is not maximized/fullscreen."""
+        return not (
+            getattr(self, "_is_maximized", False)
+            or self.isMaximized()
+            or self.isFullScreen()
+        )
+
+    def _update_window_border_margins(self) -> None:
+        """Reserve 1px around the window for the outer border when not maximized."""
+        margin = 1 if self._is_window_border_visible() else 0
+        self.setContentsMargins(margin, margin, margin, margin)
 
     def changeEvent(self, event: QEvent) -> None:
-        """Keep the maximize button in sync when the OS changes window state."""
+        """Keep the maximize button and active/inactive window border in sync."""
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             if hasattr(self, "_title_bar"):
                 self._title_bar.update_maximize_button()
+            self._update_window_border_margins()
+            self.update()
+        elif event.type() == QEvent.Type.ActivationChange:
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        """Draw a crisp 1px outer window border when in normal (restored) state."""
+        super().paintEvent(event)
+        if not self._is_window_border_visible():
+            return
+        w, h = self.width(), self.height()
+        if w < 2 or h < 2:
+            return
+        color = QColor(get_window_border_color(getattr(self, "theme", None), self.isActiveWindow()))
+        painter = QPainter(self)
+        painter.fillRect(0, 0, w, 1, color)
+        painter.fillRect(0, h - 1, w, 1, color)
+        painter.fillRect(0, 0, 1, h, color)
+        painter.fillRect(w - 1, 0, 1, h, color)
 
 
     def open_help_url(self, url_string):
@@ -1069,6 +1113,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "theme", "Light") != new_theme:
             self.theme = new_theme
             setup_theme(QApplication.instance(), new_theme)
+            self.update()
 
         old_flags = normalize_feature_flags(getattr(self, "feature_flags", None))
         new_flags = normalize_feature_flags(settings.get("feature_flags"))
@@ -1078,8 +1123,8 @@ class MainWindow(QMainWindow):
         self.feature_flags = new_flags
         self.apply_feature_flags(refresh_connections=connectors_changed)
 
-        # Save session immediately to persist settings
-        save_main_window_session(self, self.SESSION_FILE)
+        # Save user preferences immediately to settings/settings.json
+        save_user_settings(self, self.SETTINGS_FILE)
 
     def is_feature_enabled(self, key: str) -> bool:
         """Return True if the specified feature flag key is enabled."""
@@ -1322,6 +1367,35 @@ class MainWindow(QMainWindow):
         self._title_bar.set_user_state(self.auth_session)
    
 
+    def _on_external_file_modified(self, file_path: str) -> None:
+        """Reload an open SQL editor when its backing file changes on disk."""
+        norm_target = os.path.normcase(os.path.abspath(file_path))
+        for i in range(self.tab_widget.count()):
+            tab = self.tab_widget.widget(i)
+            editor = self._get_editor_for_tab(tab) if hasattr(self, "_get_editor_for_tab") else None
+            if not editor:
+                continue
+            cur_path = getattr(editor, "current_file_path", None)
+            if not cur_path or os.path.normcase(os.path.abspath(cur_path)) != norm_target:
+                continue
+            if editor.document().isModified():
+                reply = QMessageBox.question(
+                    self,
+                    "File Modified Externally",
+                    f"'{os.path.basename(file_path)}' was modified outside the editor.\n\nReload from disk and discard unsaved changes?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
+            try:
+                with open(file_path, "r", encoding="utf-8") as fh:
+                    editor.setPlainText(fh.read())
+                editor.document().setModified(False)
+                self.status.showMessage(f"Reloaded externally modified file: {os.path.basename(file_path)}", 4000)
+            except Exception as exc:
+                self.status.showMessage(f"Failed to reload {os.path.basename(file_path)}: {exc}", 4000)
+
     def closeEvent(self, event):
         """Confirm exit and save session state."""
         # Prompt for unsaved changes across all open worksheets before exiting
@@ -1388,6 +1462,12 @@ class MainWindow(QMainWindow):
                 close_cli_terminals(self)
             except Exception as e:
                 print(f"Error closing CLI terminals: {e}")
+
+            # Wait briefly for any global QThreadPool workers to finish before exit
+            try:
+                self.thread_pool.waitForDone(1500)
+            except Exception:
+                pass
 
             event.accept()
         else:

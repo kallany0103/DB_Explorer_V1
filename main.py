@@ -12,6 +12,7 @@ from widgets.splash_screen import SplashScreen
 from db.db_bootstrap import ensure_hierarchy_db
 from ui.theme import setup_theme
 from main_window import MainWindow
+from utils.logging_setup import setup_logging
 
 os.environ["QT_QPA_PLATFORM"] = "windows:darkmode=0"
 # Suppress harmless Qt font warnings (legacy bitmap fonts and OpenType script fallbacks for Segoe UI Variable)
@@ -47,7 +48,7 @@ class _StartupWorker(QThread):
 
     def run(self) -> None:
         try:
-            self.progress.emit("Bootstrapping database...", 25)
+            self.progress.emit("Bootstrapping database", 25)
             ensure_hierarchy_db()
         except Exception:
             self.failed.emit(traceback.format_exc())
@@ -58,6 +59,7 @@ class _StartupWorker(QThread):
 if __name__ == "__main__":
 
     multiprocessing.freeze_support()  # required for ProcessPoolExecutor in PyInstaller executable
+    setup_logging()
 
     _acquire_app_mutex()
 
@@ -94,16 +96,16 @@ if __name__ == "__main__":
         sys.exit(1)
 
     # theme and window construction must stay on the main (GUI) thread
-    splash.advance("Applying theme...", 45)
+    splash.advance("Applying theme", 45)
     setup_theme(app)
     app.processEvents()
 
-    splash.advance("Initializing main window...", 55)
+    splash.advance("Initializing main window", 55)
     app.processEvents()
 
     try:
         window = MainWindow(splash=splash)
-        splash.advance("Ready...", 100)
+        splash.advance("Ready", 100)
         app.processEvents()
         window.show()
         splash.fade_close(duration=250)
