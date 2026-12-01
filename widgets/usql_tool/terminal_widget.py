@@ -1,106 +1,195 @@
 # widgets/usql_tool/terminal_widget.py
-"""
-Proper embedded USQL tool widget, wrapping native psql.exe using pywinpty.
-"""
+"""Embedded USQL tool widget, providing an interactive Unified Data Source shell."""
 
 from __future__ import annotations
 
 import json
 import os
-import shlex
-from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
+from typing import Any
 
-from ui.icons import get_icon
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetrics
+import qtawesome as qta
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QWidget,
-    QVBoxLayout,
+    QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
-    QFrame,
-    QApplication,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
-# from widgets.usql_tool.constants import _BANNER
-from widgets.psql_tool.constants import _HISTORY_FILE
-from widgets.psql_tool.constants import _APP_DATA_DIR
-from widgets.psql_tool.constants import _PTY_DRAIN_TIMEOUT_S
-from widgets.psql_tool.constants import _PTY_DRAIN_SLEEP_S
-from widgets.psql_tool.constants import _STYLE
+from db import resource_path
+from db.duckdb_manager import DuckDBManager, _discover_excel_sheets, _sanitize_table_name
 from ui.components import CompactButton, ToastNotification
+from ui.icons import get_icon
+from widgets.psql_tool.constants import _APP_DATA_DIR, _HISTORY_FILE, _STYLE
 from widgets.psql_tool.editor import _TerminalEdit
-from widgets.psql_tool.discovery import find_psql
 from widgets.worksheet.autocomplete import CompletionEngine
 
-try:
-    from winpty import PTY
-except ImportError:
-    PTY = None
+_PROMPT_SENTINEL = "__USQL_PROMPT__"
+_PROMPT_TEXT = "SQL> "
+_PROMPT_DISPLAY = "\x1b[34mSQL>\x1b[0m "
+
+_UDS_BANNER = 'USQL Interactive Shell — enter ".help" for commands.\n'
+
+_UDS_HELP = (
+    "\nUSQL Shell Commands:\n"
+    "  .databases              List all mounted data sources\n"
+    "  .tables [PATTERN]       List tables matching optional pattern\n"
+    "  .schema [PATTERN]       Show CREATE statements for tables/views\n"
+    "  .mode MODE              Set output format (box, table, csv, json, line, markdown)\n"
+    "  .headers on|off         Toggle column headers\n"
+    "  .timer on|off           Toggle query execution timing\n"
+    "  .maxrows COUNT          Set max rows displayed (default 40, -1 for all)\n"
+    "  .nullvalue STRING       Display STRING for NULL values\n"
+    "  .read FILE              Execute SQL statements from a file\n"
+    "  .once FILE              Write next query result to a file\n"
+    "  .output [FILE]          Redirect all output to FILE (omit to reset)\n"
+    "  .version                Show USQL engine version\n"
+    "  .quit / .exit           Close the USQL shell\n\n"
+    "Keyboard Shortcuts:\n"
+    "  Up / Down               Navigate command history\n"
+    "  Ctrl+L                  Clear terminal\n"
+    "  Ctrl+C                  Cancel current input\n"
+    "  Ctrl+Shift+C / V        Copy / Paste\n\n"
+)
+
+_BRAND_DUCKDB_RE = re.compile(r"\bduckdb\b", re.IGNORECASE)
+_BRAND_DUCKBOX_RE = re.compile(r"\bduckbox\b", re.IGNORECASE)
 
 
-_RESIZE_DEBOUNCE_MS = 350
+def find_duckdb() -> str | None:
+    """Locate the underlying query engine CLI binary in tools/duckdb/ or on PATH."""
+    bundled = Path(resource_path("tools/duckdb/duckdb.exe"))
+    if bundled.is_file():
+        return str(bundled)
+
+    found = shutil.which("duckdb")
+    return found or None
+
+
+def _build_uds_init_sql(conn_data: dict[str, Any]) -> str:
+    """Build startup SQL to attach all configured UDS sources."""
+    conn_id = conn_data.get("id")
+    if conn_id:
+        from db.db_retrieval import get_data_sources_by_connection
+
+        data_sources = get_data_sources_by_connection(conn_id)
+    else:
+        data_sources = conn_data.get("usf_data_sources") or []
+
+    lines: list[str] = []
+    for ds in data_sources:
+        alias = DuckDBManager.sanitize_alias(
+            ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+        )
+        source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+        sync_mode = (ds.get("sync_mode") or "live").lower()
+
+        if source_type in ("CSV", "FILE", "FLAT_FILE"):
+            lines.append(f"ATTACH ':memory:' AS \"{alias}\";")
+            f_path = ds.get("file_path") or ds.get("db_path") or ""
+            opts = DuckDBManager._parse_source_options(ds)
+            all_varchar = bool(opts.get("all_varchar", False))
+            csv_files: list[tuple[str, str]] = []
+            if ds.get("csv_files"):
+                for cf in ds["csv_files"]:
+                    p = cf.get("file_path") or ""
+                    if p and os.path.exists(p):
+                        csv_files.append((_sanitize_table_name(cf.get("table_name") or os.path.basename(p)), p))
+            elif f_path and os.path.exists(f_path):
+                target = Path(f_path)
+                if target.is_file() and target.suffix.lower() == ".csv":
+                    csv_files.append((_sanitize_table_name(target.name), str(target.resolve())))
+                elif target.is_dir():
+                    for item in sorted(target.iterdir()):
+                        if item.is_file() and item.suffix.lower() == ".csv":
+                            csv_files.append((_sanitize_table_name(item.name), str(item.resolve())))
+            for tbl_name, path_str in csv_files:
+                escaped = path_str.replace("\\", "/").replace("'", "''")
+                if all_varchar:
+                    lines.append(
+                        f'CREATE OR REPLACE VIEW "{alias}"."main"."{tbl_name}" AS '
+                        f"SELECT * FROM read_csv_auto('{escaped}', all_varchar=true);"
+                    )
+                else:
+                    lines.append(
+                        f'CREATE OR REPLACE VIEW "{alias}"."main"."{tbl_name}" AS '
+                        f"SELECT * FROM read_csv_auto('{escaped}', all_varchar=false, sample_size=2048);"
+                    )
+        elif source_type in ("EXCEL", "XLSX"):
+            f_path = ds.get("file_path") or ds.get("db_path") or ""
+            if f_path and os.path.exists(f_path):
+                lines.append("INSTALL excel; LOAD excel;")
+                lines.append(f"ATTACH ':memory:' AS \"{alias}\";")
+                for view_name, resolved_path, sheet_name in _discover_excel_sheets(f_path):
+                    esc_path = resolved_path.replace("\\", "/").replace("'", "''")
+                    esc_sheet = DuckDBManager._escape_sql_literal(sheet_name)
+                    lines.append(
+                        f'CREATE OR REPLACE VIEW "{alias}"."main"."{view_name}" AS '
+                        f"SELECT * FROM read_xlsx('{esc_path}', sheet='{esc_sheet}', header=true);"
+                    )
+        elif source_type in ("ORACLE", "ORACLE_DB") and sync_mode == "cached":
+            lines.append(f'CREATE SCHEMA IF NOT EXISTS "{alias}";')
+        elif source_type == "SERVICENOW":
+            linked_id = ds.get("linked_connection_id") or ds.get("id") or "default"
+            sn_path = DuckDBManager.get_servicenow_duckdb_path(linked_id)
+            if os.path.exists(sn_path):
+                esc = DuckDBManager._escape_sql_literal(sn_path)
+                lines.append(f"ATTACH '{esc}' AS \"{alias}\" (READ_ONLY);")
+        elif source_type == "SQLITE":
+            db_path = ds.get("db_path") or ds.get("file_path") or ""
+            if db_path and os.path.exists(db_path):
+                lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False))
+        else:
+            lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False))
+
+    return "\n".join([".mode trash", *lines, ".mode box", ".timer on"])
 
 
 class USQLToolWidget(QWidget):
-    """
-    Embedded native USQL tool tab widget.
-
-    Backend: pywinpty wrapping psql.exe.
-
-    Features & Design:
-    - Runs `psql.exe` inside a native Windows pseudo-terminal (PTY) using `pywinpty`.
-    - I/O is handled via a background reader thread (`_pty_reader`) that drains output
-      chunks and emits them to the Qt main thread via the `_output_received` signal.
-    - Window resizing is debounced using a QTimer (`_RESIZE_DEBOUNCE_MS`) to prevent
-      thrashing the PTY with rapid layout changes during window drag.
-    - Captures `\c` / `\connect` commands to automatically track and update the active
-      database in the UI tab and connection label.
-    """
+    """Embedded white-labeled USQL terminal tab widget."""
 
     feature_key = "terminal_psql"
 
     _output_received = Signal(str)
     terminal_closed = Signal()
 
-    def __init__(self, conn: dict, pg_bin_path: str = "") -> None:
+    def __init__(self, conn: dict, engine_bin_path: str = "") -> None:
         super().__init__()
         self._conn: dict = conn or {}
+        self._engine_bin_path = engine_bin_path
+        self._init_sql_path: str | None = None
 
-        # Terminal state
         self._history: list[str] = []
         self._history_index: int = 0
-        self._pending_sql: str = ""  # accumulates multi-line SQL before history commit
-        self._current_db: str = (
-            self._conn.get("database") or self._conn.get("db") or "postgres"
-        )
-
+        self._pending_sql: str = ""
         self._session_history_key: str = ""
-        self._pending_db_switch_from: str = ""
-        self._pg_bin_path = pg_bin_path
-        self._psql_exe_path: str = ""  # resolved once _start_session runs
+        self._current_db: str = (
+            self._conn.get("name") or self._conn.get("short_name") or "Workspace"
+        )
         self._completion_engine: CompletionEngine | None = None
 
-        self._pty = None
-        self._reader_thread = None
+        self._proc: subprocess.Popen[str] | None = None
+        self._reader_thread: threading.Thread | None = None
         self._running = False
         self._spawn_time: float = 0.0
         self._first_prompt_pos: int = 0
         self._output_received.connect(self._on_output_received)
 
-        # Debounce timer for resize events
-        self._resize_timer = QTimer(self)
-        self._resize_timer.setSingleShot(True)
-        self._resize_timer.setInterval(_RESIZE_DEBOUNCE_MS)
-        self._resize_timer.timeout.connect(self._flush_resize)
-
         self._build_ui()
         self.setStyleSheet(_STYLE)
         self._load_history()
         self._start_session()
-
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -117,72 +206,54 @@ class USQLToolWidget(QWidget):
         self._term.interrupt.connect(self._on_interrupt)
         root.addWidget(self._term, 1)
 
-        self._spinner_overlay = self._make_spinner_overlay()
-        self._spinner_overlay.setParent(self._term.viewport())
+        self._spinner_overlay = self._make_spinner_badge()
         self._spinner_overlay.hide()
 
-
-
-    # Spinner overlay
-
-    _SPINNER_FRAMES: list[str] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-
-    def _make_spinner_overlay(self) -> QLabel:
-        """Build the connecting overlay label styled to match the app palette."""
-        lbl = QLabel("⠋  Connecting…")
-        lbl.setObjectName("spinner_overlay")
-        lbl.setStyleSheet(
-            "QLabel#spinner_overlay {"
-            "  color: palette(window-text);"
-            "  background: palette(button);"
-            "  border: 1px solid palette(window);"
-            "  border-radius: 6px;"
-            "  padding: 6px 16px;"
-            "  font-family: 'Cascadia Code', 'Consolas', monospace;"
-            "  font-size: 10pt;"
-            "}"
+    def _make_spinner_badge(self) -> QFrame:
+        badge = QFrame(self._term.viewport())
+        badge.setObjectName("spinner_badge")
+        badge.setStyleSheet(
+            "QFrame#spinner_badge { background: transparent; border: none; }"
         )
-        # Spin timer (frame advance)
-        self._spinner_frame_idx: int = 0
-        self._spinner_timer = QTimer(self)
-        self._spinner_timer.setInterval(80)
-        self._spinner_timer.timeout.connect(self._advance_spinner_frame)
-        return lbl
+        lay = QHBoxLayout(badge)
+        lay.setContentsMargins(12, 6, 14, 6)
+        lay.setSpacing(8)
+        icon_btn = QToolButton(badge)
+        icon_btn.setStyleSheet("border: none; background: transparent; padding: 0;")
+        icon_btn.setIcon(qta.icon("msc.loading", color="#0284c7", animation=qta.Spin(icon_btn)))
+        icon_btn.setIconSize(QSize(24, 24))
+        self._spinner_lbl = QLabel("Connecting…", badge)
+        self._spinner_lbl.setStyleSheet("border: none; background: transparent; color: #1e293b; font-size: 10.5pt;")
+        lay.addWidget(icon_btn)
+        lay.addWidget(self._spinner_lbl)
+        return badge
 
-    def _show_spinner(self) -> None:
-        """Show and animate the connecting spinner overlay."""
+    def _center_spinner(self) -> None:
         vp = self._term.viewport()
-        self._spinner_frame_idx = 0
-        lbl = self._spinner_overlay
-        lbl.setText(f"{self._SPINNER_FRAMES[0]}  Connecting…")
-        lbl.adjustSize()
-        # Centre in viewport
-        lbl.move(
-            (vp.width() - lbl.width()) // 2,
-            (vp.height() - lbl.height()) // 2,
+        self._spinner_overlay.adjustSize()
+        self._spinner_overlay.move(
+            max(0, (vp.width() - self._spinner_overlay.width()) // 2),
+            max(0, (vp.height() - self._spinner_overlay.height()) // 2),
         )
-        lbl.show()
-        lbl.raise_()
-        self._spinner_timer.start()
+
+    def _show_spinner(self, text: str = "Connecting…") -> None:
+        self._spinner_lbl.setText(text)
+        self._center_spinner()
+        self._spinner_overlay.show()
+        self._spinner_overlay.raise_()
 
     def _hide_spinner(self) -> None:
-        """Stop and hide the connecting spinner overlay."""
-        self._spinner_timer.stop()
         self._spinner_overlay.hide()
 
-    def _advance_spinner_frame(self) -> None:
-        """Rotate to the next Braille spinner frame."""
-        self._spinner_frame_idx = (self._spinner_frame_idx + 1) % len(self._SPINNER_FRAMES)
-        frame = self._SPINNER_FRAMES[self._spinner_frame_idx]
-        self._spinner_overlay.setText(f"{frame}  Connecting…")
-        self._spinner_overlay.adjustSize()
-        # Keep centred if the viewport was resized
-        vp = self._term.viewport()
-        lbl = self._spinner_overlay
-        lbl.move(
-            (vp.width() - lbl.width()) // 2,
-            (vp.height() - lbl.height()) // 2,
-        )
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._spinner_overlay.isVisible():
+            self._center_spinner()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._spinner_overlay.isVisible():
+            self._center_spinner()
 
     def _make_header(self) -> QWidget:
         header = QWidget()
@@ -198,6 +269,7 @@ class USQLToolWidget(QWidget):
         layout.addStretch()
 
         for icon_key, label, slot in (
+            ("mdi.database-outline", "Sources", lambda: self._run_quick_command(".databases")),
             ("msc.copy", "Copy Output", self._copy_output),
             ("msc.trash", "Clear", self._clear),
             ("msc.sync", "Reconnect", self._reconnect),
@@ -221,335 +293,246 @@ class USQLToolWidget(QWidget):
         layout.addWidget(self._err_lbl)
         return self._err_frame
 
-
-    def _resolve_uri(self) -> str:
-        c = self._conn
-        return (
-            c.get("uri")
-            or c.get("connection_string")
-            or c.get("service_uri")
-            or c.get("dsn")
-            or ""
-        )
-
     def _conn_label_text(self) -> str:
-        c = self._conn
-        uri = self._resolve_uri()
-        if uri:
-            label = f"URI: {uri[:60]}{'…' if len(uri) > 60 else ''}"
-        else:
-            host = c.get("host") or "localhost"
-            port = c.get("port") or 5432
-            db = self._current_db
-            user = c.get("user") or "postgres"
-            label = f"{user}@{host}:{port}/{db}"
-        sslmode = c.get("sslmode", "")
-        if sslmode and sslmode not in ("disable", "prefer", ""):
-            label += " [SSL]"
-        return label
+        return f"USQL Shell  ·  {self._current_db}"
 
-    def _update_conn_label(self) -> None:
-        self._conn_lbl.setText(self._conn_label_text())
+    def _cleanup_init_sql(self) -> None:
+        if self._init_sql_path and os.path.exists(self._init_sql_path):
+            try:
+                os.remove(self._init_sql_path)
+            except OSError:
+                pass
+        self._init_sql_path = None
 
-
-    def _start_session(self, reset_ui: bool = True) -> None:
-        """Fresh start: reset the terminal pane and spawn psql.exe."""
-        self._first_prompt_pos = 0  # reset so the new preamble is skipped on copy
+    def _start_session(self, reset_ui: bool = True, spinner_text: str = "Connecting…") -> None:
+        self._first_prompt_pos = 0
+        self._pending_sql = ""
         if reset_ui:
-            # self._term.setPlainText(_BANNER)
+            self._term.setPlainText(_UDS_BANNER)
             self._term.reset_input_start()
 
         self._hide_error()
-        self._show_spinner()
+        self._show_spinner(spinner_text)
 
-        psql_path = self._pg_bin_path or find_psql()
-        if not psql_path:
-            self._show_error("Could not locate psql executable.")
-            self._term.append_output("\nERROR: Could not locate psql executable.\n")
-            return
-        self._psql_exe_path = psql_path
-
-        if PTY is None:
-            self._show_error("winpty module is not installed.")
-            self._term.append_output(
-                "\nERROR: winpty module is not installed. PTY support unavailable.\n"
-            )
+        engine_path = self._engine_bin_path or find_duckdb()
+        if not engine_path:
+            self._hide_spinner()
+            self._show_error("Could not locate USQL shell engine executable.")
+            self._term.append_output("\nERROR: Could not locate USQL shell engine executable.\n")
             return
 
-        fm = QFontMetrics(self._term.font())
-        char_w = fm.horizontalAdvance('W')
-        vbar_w = self._term.verticalScrollBar().sizeHint().width()
-        usable_w = self._term.viewport().width() - vbar_w
-        term_cols = max(80, usable_w // char_w) if char_w > 0 and usable_w > 0 else 80
+        cmd = [engine_path, "-interactive"]
 
-        args = [
-            "-P", "pager=off",
-            "-P", "columns=0",
-            "-P", "expanded=auto",
-        ]
-        c = self._conn
+        self._cleanup_init_sql()
+        init_sql = _build_uds_init_sql(self._conn)
+        if init_sql.strip():
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".sql", encoding="utf-8", delete=False
+            ) as tmp:
+                tmp.write(init_sql)
+                self._init_sql_path = tmp.name
+            cmd.extend(["-init", self._init_sql_path])
 
-        uri = self._resolve_uri()
-        if uri:
-            args.append(uri)
-        else:
-            if c.get("host"):
-                args.extend(["-h", str(c["host"])])
-            if c.get("port"):
-                args.extend(["-p", str(c["port"])])
-            if c.get("user"):
-                args.extend(["-U", c["user"]])
-            args.append(f'"{self._current_db}"')
-
-        if c.get("password"):
-            os.environ["PGPASSWORD"] = c["password"]
-
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         try:
-            self._pty = PTY(term_cols, 40)
-            cmd_line = f'"{psql_path}" ' + " ".join(args)
-            self._pty.spawn(cmd_line)
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
             self._running = True
             self._spawn_time = time.time()
 
-            self._reader_thread = threading.Thread(target=self._pty_reader, daemon=True)
+            self._reader_thread = threading.Thread(
+                target=self._proc_reader, args=(self._proc,), daemon=True
+            )
             self._reader_thread.start()
 
+            if self._proc.stdin:
+                self._proc.stdin.write(f".print {_PROMPT_SENTINEL}\n")
+                self._proc.stdin.flush()
+
             self._completion_engine = CompletionEngine()
-            _conn_with_db = {
-                **self._conn,
-                "database": self._current_db,
-                "code": "POSTGRES",
-                "id": None,
-            }
-            self._completion_engine.refresh(_conn_with_db)
-            self._term.set_engine(self._completion_engine, _conn_with_db)
+            _conn_uds = {**self._conn, "code": "UDS"}
+            self._completion_engine.refresh(_conn_uds)
+            self._term.set_engine(self._completion_engine, _conn_uds)
         except Exception as e:
-            self._show_error(f"Failed to start psql process: {e}")
-            self._term.append_output(f"\nERROR: Failed to start psql process: {e}\n")
-        finally:
-            # Never leave the plaintext password in the process environment.
-            os.environ.pop("PGPASSWORD", None)
+            self._hide_spinner()
+            self._cleanup_init_sql()
+            self._show_error(f"Failed to start USQL shell: {e}")
+            self._term.append_output(f"\nERROR: Failed to start USQL shell: {e}\n")
 
-    def _pty_reader(self) -> None:
-        exit_reason: str = "clean"
-        while self._running and self._pty is not None:
-            try:
-                data = self._pty.read(blocking=True)
-                if not data:
+    @staticmethod
+    def _sanitize_output_line(line: str) -> str | None:
+        """Filter engine branding/hints and format errors cleanly."""
+        stripped = line.strip()
+        lower = stripped.lower()
+        if (
+            lower.startswith("duckdb v")
+            or lower.startswith('enter ".help" for usage hints')
+            or lower.startswith("hint: -agent ")
+            or lower.startswith("-- loading resources from ")
+        ):
+            return None
+
+        cleaned = _BRAND_DUCKDB_RE.sub(
+            lambda m: "USQL".ljust(len(m.group(0))) if "│" in line else "USQL",
+            line,
+        )
+        cleaned = _BRAND_DUCKBOX_RE.sub("box", cleaned)
+        if "Error:" in cleaned or cleaned.startswith("LINE "):
+            return f"\x1b[31m{cleaned.rstrip()}\x1b[0m\n"
+        if lower.startswith("run time (s):"):
+            return f"\x1b[90m{cleaned.rstrip()}\x1b[0m\n"
+        return cleaned
+
+    def _proc_reader(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for line in proc.stdout:
+                if not self._running or self._proc is not proc:
                     break
-
-                # Drain any immediately available bytes into one chunk
-                buffer = [data]
-                idle_start = time.time()
-                while time.time() - idle_start < _PTY_DRAIN_TIMEOUT_S:
-                    try:
-                        more = self._pty.read(blocking=False)
-                        if more:
-                            buffer.append(more)
-                            idle_start = time.time()
-                        else:
-                            time.sleep(_PTY_DRAIN_SLEEP_S)
-                    except Exception:
-                        break
-
-                text = "".join(buffer).replace('\r\n', '\n')
-                self._output_received.emit(text)
-            except Exception as exc:
-                if type(exc).__name__ == "WinptyError":
-                    exit_reason = "clean"
+                if line.strip() == _PROMPT_SENTINEL:
+                    self._output_received.emit(_PROMPT_DISPLAY)
                 else:
-                    exit_reason = str(exc) or type(exc).__name__
-                break
-        self._running = False
-        if exit_reason == "clean":
-            psql_dir = ""
-            if getattr(self, "_psql_exe_path", ""):
-                psql_dir = str(Path(self._psql_exe_path).parent)
-            shell_prompt = f"\n{psql_dir}>" if psql_dir else "\n[Process exited]\n"
-            if getattr(self, "_first_prompt_pos", 0) == 0 and not psql_dir:
-                shell_prompt += "[Hint: psql exited before showing a prompt. The connection may have failed, or the executable might be missing dependencies.]\n"
-            self._output_received.emit(shell_prompt)
-        else:
-            self._output_received.emit(f"\n[Process exited unexpectedly: {exit_reason}]\n")
-
+                    cleaned = self._sanitize_output_line(line)
+                    if cleaned is not None:
+                        self._output_received.emit(cleaned)
+        except Exception as exc:
+            if self._running and self._proc is proc:
+                self._output_received.emit(f"\n[Session read error: {exc}]\n")
+        finally:
+            if self._running and self._proc is proc:
+                self._running = False
+                self._output_received.emit("\n[USQL session closed]\n")
 
     def _on_output_received(self, text: str) -> None:
         if not text:
             return
 
         self._term.append_output(text)
-        self._resize_timer.start()
 
-        if self._first_prompt_pos == 0:
-            text_lower = text.lower()
-            if "=#" in text or "=>" in text:
-                self._first_prompt_pos = self._term._input_start
-                self._hide_spinner()
-            elif "password" in text_lower and ":" in text_lower:
-                self._hide_spinner()
-            elif "[process exited" in text_lower or (">" in text and self._first_prompt_pos == 0):
-                self._hide_spinner()
-
-        if self._pending_db_switch_from:
-            text_lower = text.lower()
-            if (
-                "fatal:" in text_lower
-                or "error:" in text_lower
-                or "connection to server" in text_lower
-            ):
-                self._current_db = self._pending_db_switch_from
-                self._pending_db_switch_from = ""
-                self._update_tab_title(f"PSQL Tool – {self._current_db}")
-                self._update_conn_label()
-            elif (
-                "you are now connected" in text_lower
-                or "=>" in text
-                or "=#" in text
-            ):
-                self._pending_db_switch_from = ""
+        if self._first_prompt_pos == 0 and text == _PROMPT_DISPLAY:
+            # Mark end of initial prompt/banner so Copy Output excludes the greeting
+            self._first_prompt_pos = max(0, self._term._input_start - len(_PROMPT_TEXT))
+            self._hide_spinner()
+            self._cleanup_init_sql()
+        elif "[usql session closed]" in text.lower():
+            self._hide_spinner()
 
     def close_process(self) -> None:
         """Terminate cleanly. Must be called before closing the tab."""
         self._save_history()
         self._running = False
-        pty = self._pty
-        self._pty = None
-        if pty is not None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
             try:
-                pty.write("\\q\r\n")
+                if proc.stdin:
+                    proc.stdin.write(".quit\n")
+                    proc.stdin.flush()
+                    proc.stdin.close()
             except Exception:
                 pass
             try:
-                pty.cancel_io()
+                proc.wait(timeout=0.5)
             except Exception:
-                pass
-            try:
-                del pty
-            except Exception:
-                pass
-        if hasattr(self, "_reader_thread") and self._reader_thread and self._reader_thread.is_alive():
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        if self._reader_thread and self._reader_thread.is_alive():
             if threading.current_thread() != self._reader_thread:
                 self._reader_thread.join(timeout=0.3)
             self._reader_thread = None
+        self._cleanup_init_sql()
 
+    def _run_quick_command(self, cmd: str) -> None:
+        if not self._running:
+            return
+        self._on_command_entered(cmd)
+        self._term.setFocus()
 
     def _on_command_entered(self, cmd: str) -> None:
-        """Send *cmd* to psql stdin; manage history and pagination."""
         cmd = cmd.replace("\r", "")
         stripped = cmd.strip()
 
-        if stripped and self._first_prompt_pos > 0:
-            if self._pending_sql:
-                self._pending_sql = self._pending_sql + "\n" + stripped
-            else:
-                self._pending_sql = stripped
-
-            is_complete = stripped.endswith(";") or stripped.startswith("\\")
-            if is_complete:
-                full_cmd = self._pending_sql
-                if not self._history or self._history[-1] != full_cmd:
-                    self._history.append(full_cmd)
-                self._pending_sql = ""
-
-            self._history_index = len(self._history)
-
-        if not self._running or self._pty is None:
-            try:
-                cmd_parts = shlex.split(stripped)
-            except ValueError:
-                cmd_parts = stripped.split()
-
-            base_cmd = cmd_parts[0].lower() if cmd_parts else ""
-            if base_cmd in ("usql", "psql"):
-                if len(cmd_parts) > 1:
-                    args = cmd_parts[1:]
-                    c = self._conn.copy()
-                    i = 0
-                    while i < len(args):
-                        arg = args[i]
-                        if arg in ("-h", "--host") and i + 1 < len(args):
-                            c["host"] = args[i+1]
-                            for k in ("uri", "connection_string", "service_uri", "dsn", "password"):
-                                c.pop(k, None)
-                            i += 2
-                        elif arg in ("-p", "--port") and i + 1 < len(args):
-                            c["port"] = args[i+1]
-                            i += 2
-                        elif arg in ("-U", "--username") and i + 1 < len(args):
-                            c["user"] = args[i+1]
-                            for k in ("uri", "connection_string", "service_uri", "dsn", "password"):
-                                c.pop(k, None)
-                            i += 2
-                        elif arg in ("-d", "--dbname") and i + 1 < len(args):
-                            self._current_db = args[i+1]
-                            i += 2
-                        elif arg.startswith("postgres://") or arg.startswith("postgresql://"):
-                            c["uri"] = arg
-                            c.pop("password", None)
-                            self._current_db = arg.split("/")[-1].split("?")[0]
-                            i += 1
-                        elif not arg.startswith("-"):
-                            self._current_db = arg
-                            i += 1
-                        else:
-                            i += 1
-                    self._conn = c
-                    self._update_tab_title(f"PSQL Tool – {self._current_db}")
-                    self._update_conn_label()
-
+        if not self._running or self._proc is None or self._proc.stdin is None:
+            base_cmd = stripped.split()[0].lower() if stripped else ""
+            self._term.append_output(f"{cmd.rstrip(chr(10))}\n")
+            if base_cmd in ("usql", "uds"):
                 self._reconnect()
             else:
-                psql_dir = ""
-                if self._psql_exe_path:
-                    psql_dir = str(Path(self._psql_exe_path).parent)
-                hint = f"\n'{stripped}' is not recognized. Type 'psql' to reconnect (e.g. 'psql -h <host> -U <user> <dbname>').\n{psql_dir}>"
-                self._term.append_output(hint)
+                self._term.append_output(
+                    f"'{stripped}' is not recognized. Type 'usql' to reconnect.\n{_PROMPT_DISPLAY}"
+                )
             return
 
+        if not stripped:
+            self._term.append_output(f"\n{_PROMPT_DISPLAY}")
+            return
 
-        try:
-            self._pty.write(cmd.rstrip("\n").replace("\n", "\r\n") + "\r\n")
-        except Exception as exc:
-            self._term.append_output(f"\n[Error writing to process: {exc}]\n")
-
+        self._term.append_output(cmd.rstrip("\n") + "\n")
 
         lower = stripped.lower()
-        if lower.startswith("\\c ") or lower.startswith("\\connect "):
-            lower_parts = lower.split()
-            if len(lower_parts) >= 2:
-                self._pending_db_switch_from = self._current_db
-                self._current_db = lower_parts[1]
-                self._update_tab_title(f"PSQL Tool – {self._current_db}")
-                self._update_conn_label()
-                if self._completion_engine is not None:
-                    updated_conn = {**self._conn, "database": self._current_db}
-                    self._completion_engine.refresh(updated_conn)
+        if lower == ".help" or lower.startswith(".help "):
+            self._term.append_output(_UDS_HELP + _PROMPT_DISPLAY)
+            return
+        if lower == ".version":
+            self._term.append_output("USQL Unified Query Engine v1.0\n" + _PROMPT_DISPLAY)
+            return
+
+        if self._pending_sql:
+            self._pending_sql = self._pending_sql + "\n" + stripped
+        else:
+            self._pending_sql = stripped
+
+        is_complete = stripped.endswith(";") or stripped.startswith(".")
+        if is_complete:
+            full_cmd = self._pending_sql
+            if not self._history or self._history[-1] != full_cmd:
+                self._history.append(full_cmd)
+            self._pending_sql = ""
+            self._history_index = len(self._history)
+
+        try:
+            sql_to_send = (
+                "SELECT database_name AS source, "
+                "CASE WHEN type = 'duckdb' THEN 'csv' ELSE type END AS type "
+                "FROM duckdb_databases() "
+                "WHERE NOT internal AND database_name != 'memory' ORDER BY database_name;"
+                if lower == ".databases"
+                else cmd.rstrip("\n")
+            )
+            self._proc.stdin.write(sql_to_send + "\n")
+            if is_complete and lower not in (".quit", ".exit"):
+                self._proc.stdin.write(f".print {_PROMPT_SENTINEL}\n")
+            self._proc.stdin.flush()
+            if not is_complete:
+                self._term.append_output("... ")
+        except Exception as exc:
+            self._term.append_output(f"\n[Error writing to session: {exc}]\n")
 
     def _on_interrupt(self) -> None:
-        """Cancel the current query via Ctrl+C (0x03)."""
-        if self._running and self._pty is not None:
-            try:
-                self._pty.write("\x03")
-            except Exception:
-                pass
-
+        if self._running and self._proc is not None:
+            self._pending_sql = ""
+            self._term.append_output(f"\n[Interrupted]\n{_PROMPT_DISPLAY}")
 
     def _history_key(self) -> str:
-        """Return the stable history key for this session (fixed at load time)."""
         if self._session_history_key:
             return self._session_history_key
-        c = self._conn
-        host = c.get("host") or "localhost"
-        port = c.get("port") or 5432
-        user = c.get("user") or "postgres"
-        return f"{user}@{host}:{port}/{self._current_db}"
+        conn_id = self._conn.get("id") or "default"
+        return f"uds:{conn_id}:{self._current_db}"
 
     def _load_history(self) -> None:
-        c = self._conn
-        host = c.get("host") or "localhost"
-        port = c.get("port") or 5432
-        user = c.get("user") or "postgres"
-        self._session_history_key = f"{user}@{host}:{port}/{self._current_db}"
+        self._session_history_key = self._history_key()
         try:
             if _HISTORY_FILE.exists():
                 data: dict = json.loads(_HISTORY_FILE.read_text(encoding="utf-8"))
@@ -584,16 +567,14 @@ class USQLToolWidget(QWidget):
         else:
             self._term.set_input_text("")
 
-
-
-
     def _copy_output(self) -> None:
-        """Copy terminal output or selection to the clipboard."""
         cursor = self._term.textCursor()
         if cursor.hasSelection():
             text = cursor.selectedText().replace("\u2029", "\n")
         else:
-            text = self._term.toPlainText().rstrip()
+            full = self._term.toPlainText()
+            start = self._first_prompt_pos if 0 < self._first_prompt_pos <= len(full) else 0
+            text = full[start:].rstrip()
         if text:
             QApplication.clipboard().setText(text)
             ToastNotification.show_toast(self, "Output copied to clipboard", kind="success")
@@ -602,17 +583,16 @@ class USQLToolWidget(QWidget):
         self._term.setFocus()
 
     def _clear(self) -> None:
-        """Wipe all terminal output, preserving any in-progress typed input."""
         pending = self._term.current_input()
         self._term.clear()
         self._term.reset_input_start()
         self._first_prompt_pos = 0
         if pending:
             self._term.set_input_text(pending)
-        # Ask the live psql process to re-print its prompt so the DB name is visible.
-        if self._running and self._pty is not None:
+        if self._running and self._proc is not None and self._proc.stdin is not None:
             try:
-                self._pty.write("\r\n")
+                self._proc.stdin.write(f".print {_PROMPT_SENTINEL}\n")
+                self._proc.stdin.flush()
             except Exception:
                 pass
         self._term.setFocus()
@@ -624,9 +604,8 @@ class USQLToolWidget(QWidget):
         self._term.clear()
         self._term.reset_input_start()
         self._first_prompt_pos = 0
-        self._start_session(reset_ui=True)
+        self._start_session(reset_ui=True, spinner_text="Reconnecting…")
         self._term.setFocus()
-
 
     def _show_error(self, message: str) -> None:
         self._err_lbl.setText(f"{message}")
@@ -635,70 +614,13 @@ class USQLToolWidget(QWidget):
     def _hide_error(self) -> None:
         self._err_frame.setVisible(False)
 
-
-    def _update_tab_title(self, title: str) -> None:
-        widget = self.parent()
-        while widget is not None:
-            if hasattr(widget, "indexOf") and hasattr(widget, "setTabText"):
-                idx = widget.indexOf(self)
-                if idx >= 0:
-                    widget.setTabText(idx, title)
-                    return
-            widget = widget.parent()
-
-
-    def _update_pty_size(self) -> None:
-        """
-        Schedule a debounced resize.  Does NOT send anything to psql directly —
-        the actual write happens in _flush_resize after the debounce timer fires.
-        This prevents a flood of \\pset commands during window-drag resizing.
-        """
-        self._resize_timer.start()
-
-
-
-    def _flush_resize(self) -> None:
-        """
-        Actually resize the PTY and tell psql about the new column count.
-        """
-        if self._pty is None or not self._running:
-            return
-        try:
-            fm = QFontMetrics(self._term.font())
-            char_w = fm.horizontalAdvance('W')
-            if char_w <= 0:
-                return
-
-            vp = self._term.viewport()
-            vbar = self._term.verticalScrollBar()
-            scrollbar_w = vbar.sizeHint().width() if vbar else 0
-            usable_w = vp.width() - scrollbar_w
-            cols = max(80, usable_w // char_w)
-            rows = max(10, vp.height() // fm.height())
-            self._pty.set_size(cols, rows)
-            os.environ["COLUMNS"] = str(cols)
-        except Exception:
-            pass
-
-
-    def showEvent(self, event) -> None:   
-        super().showEvent(event)
-        self._resize_timer.start()
-
-    def resizeEvent(self, event) -> None:    
-        super().resizeEvent(event)
-        self._resize_timer.start()
-
-    def closeEvent(self, event) -> None:   
-        self._resize_timer.stop()
+    def closeEvent(self, event) -> None:
         self.close_process()
         super().closeEvent(event)
 
 
-
 def open_usql_tool(conn: dict, manager=None) -> USQLToolWidget:
     """Create a USQLToolWidget and open it in the main tab widget."""
-    pg_bin_path = ""
     tab_widget = None
 
     if manager is not None:
@@ -706,16 +628,14 @@ def open_usql_tool(conn: dict, manager=None) -> USQLToolWidget:
             manager if hasattr(manager, "tab_widget") else None
         )
         if main_win:
-            pg_bin_path = getattr(main_win, "pg_bin_path", "") or ""
             tab_widget = getattr(main_win, "tab_widget", None)
 
-    widget = USQLToolWidget(conn, pg_bin_path=pg_bin_path)
+    widget = USQLToolWidget(conn)
 
     if tab_widget is not None:
         icon = get_icon("msc.terminal", color="#a6e3a1")
-
-        db_name = (conn or {}).get("database") or (conn or {}).get("db") or "psql"
-        index = tab_widget.addTab(widget, icon, f"PSQL Tool – {db_name}")
+        ws_name = (conn or {}).get("name") or (conn or {}).get("short_name") or "Workspace"
+        index = tab_widget.addTab(widget, icon, f"USQL Tool – {ws_name}")
         tab_widget.setCurrentIndex(index)
     else:
         widget.resize(960, 640)
