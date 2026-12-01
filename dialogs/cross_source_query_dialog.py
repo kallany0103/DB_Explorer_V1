@@ -248,7 +248,7 @@ class CrossSourceQueryDialog(QDialog):
         self.copy_btn.clicked.connect(self._copy_sql)
         btn_layout.addWidget(self.copy_btn)
 
-        self.save_view_btn = SecondaryButton("Save as View...", get_icon("msc.eye", color="#374151"))
+        self.save_view_btn = SecondaryButton("Save as View", get_icon("msc.eye", color="#374151"))
         self.save_view_btn.clicked.connect(self._save_as_unified_view)
         btn_layout.addWidget(self.save_view_btn)
 
