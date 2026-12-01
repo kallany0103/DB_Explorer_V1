@@ -1,5 +1,3 @@
-from PySide6.QtGui import QAction
-from ui.icons import get_icon
 from ui.menu_style import apply_menu_style
 
 def build_main_window_menu(main_window):
@@ -15,8 +13,8 @@ def build_main_window_menu(main_window):
     file_menu.addAction(main_window.export_connections_action)
     file_menu.addSeparator()
     file_menu.addAction(main_window.preferences_action)
-    file_menu.addAction(main_window.close_tab_action)
-    file_menu.addAction(main_window.close_all_tabs_action)
+    file_menu.addSeparator()
+    file_menu.addAction(main_window.exit_action)
 
 
 
@@ -89,10 +87,8 @@ def build_main_window_menu(main_window):
     window_menu.addAction(main_window.minimize_action)
     window_menu.addAction(main_window.maximize_action)
     window_menu.addSeparator()
-    close_action = QAction(get_icon("msc.close"), "Close", main_window)
-    close_action.setShortcut("Alt+F4")
-    close_action.triggered.connect(main_window.close)
-    window_menu.addAction(close_action)
+    window_menu.addAction(main_window.close_tab_action)
+    window_menu.addAction(main_window.close_all_tabs_action)
 
     help_menu = menubar.addMenu("Help")
     help_menu.addAction(main_window.sqlite_help_action)
