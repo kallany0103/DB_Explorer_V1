@@ -151,7 +151,7 @@ class LauncherWidget(QWidget):
 
         self.search_input = QLineEdit()
         self.search_input.setObjectName("launcherSearchEdit")
-        self.search_input.setPlaceholderText("Search database engines...")
+        self.search_input.setPlaceholderText("Search database engines")
         self.search_input.textChanged.connect(self._on_search_text_changed)
         self.search_input.installEventFilter(self)
         search_layout.addWidget(self.search_input)
