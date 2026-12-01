@@ -301,7 +301,7 @@ class OracleEngineForm(BaseEngineForm):
         tns_dir_layout.setContentsMargins(0, 0, 0, 0)
         tns_dir_layout.setSpacing(6)
         self.tns_dir_input = QLineEdit(find_default_tns_admin_dir())
-        self.tns_browse_btn = CompactButton("Browse...")
+        self.tns_browse_btn = CompactButton("Browse")
         self.tns_browse_btn.setFixedWidth(74)
         self.tns_browse_btn.clicked.connect(self._browse_tns_dir)
         tns_dir_layout.addWidget(self.tns_dir_input, stretch=1)
@@ -971,7 +971,7 @@ class SQLiteEngineForm(BaseEngineForm):
 
         self.path_input = QLineEdit()
         self.path_input.setPlaceholderText("Full path to .db, .sqlite, or .sqlite3 file")
-        self.browse_btn = CompactButton("Browse...")
+        self.browse_btn = CompactButton("Browse")
         self.browse_btn.clicked.connect(self._browse_file)
 
         path_layout.addWidget(self.path_input, stretch=1)
@@ -997,7 +997,7 @@ class SQLiteEngineForm(BaseEngineForm):
 
     def load_data(self, data: dict[str, Any]) -> None:
         super().load_data(data)
-        self.path_input.setText(data.get("db_path", ""))
+        self.path_input.setText(data.get("db_path") or data.get("file_path") or "")
 
     def validate_inputs(self) -> tuple[bool, str]:
         ok, msg = super().validate_inputs()
@@ -1038,7 +1038,6 @@ class ServiceNowEngineForm(BaseEngineForm):
 
         self.instance_url_input = QLineEdit()
         self.instance_url_input.setPlaceholderText("e.g. dev12345 or https://dev12345.service-now.com")
-        self.instance_url_input.editingFinished.connect(self._format_instance_url)
 
         self.auth_type_combo = QComboBox()
         self.auth_type_combo.addItem("Basic Authentication (User / Password)", "basic")
@@ -1167,17 +1166,55 @@ class CSVEngineForm(BaseEngineForm):
 
         self.path_input = QLineEdit()
         self.path_input.setPlaceholderText("Directory containing .csv files")
-        self.browse_btn = CompactButton("Browse...")
+        self.path_input.textChanged.connect(self._update_csv_preview)
+        self.browse_btn = CompactButton("Browse")
         self.browse_btn.clicked.connect(self._browse_folder)
 
         path_layout.addWidget(self.path_input, stretch=1)
         path_layout.addWidget(self.browse_btn)
 
+        self.csv_preview_lbl = QLabel("")
+        self.csv_preview_lbl.setWordWrap(True)
+        self.csv_preview_lbl.setStyleSheet("color: #64748B; font-size: 8.5pt;")
+
         self.server_form.addRow(make_field_label("CSV Folder"), path_widget)
+        self.server_form.addRow(QLabel(""), self.csv_preview_lbl)
         self.main_layout.addLayout(self.server_form)
 
+    def _update_csv_preview(self, text: str) -> None:
+        folder = text.strip()
+        if not folder:
+            self.csv_preview_lbl.setText("")
+            self.csv_preview_lbl.setToolTip("")
+            return
+        if not os.path.isdir(folder):
+            self.csv_preview_lbl.setText("Folder not found.")
+            self.csv_preview_lbl.setStyleSheet("color: #DC2626; font-size: 8.5pt;")
+            self.csv_preview_lbl.setToolTip("")
+            return
+        try:
+            csvs = sorted(
+                f for f in os.listdir(folder)
+                if f.lower().endswith(".csv") and os.path.isfile(os.path.join(folder, f))
+            )
+        except Exception:
+            csvs = []
+        if not csvs:
+            self.csv_preview_lbl.setText("No .csv files found in this folder.")
+            self.csv_preview_lbl.setStyleSheet("color: #D97706; font-size: 8.5pt;")
+            self.csv_preview_lbl.setToolTip("")
+            return
+        preview = ", ".join(csvs[:4])
+        if len(csvs) > 4:
+            preview += f", +{len(csvs) - 4} more"
+        self.csv_preview_lbl.setText(f"{len(csvs)} CSV file(s): {preview}")
+        self.csv_preview_lbl.setStyleSheet("color: #059669; font-size: 8.5pt;")
+        self.csv_preview_lbl.setToolTip("\n".join(csvs))
+
     def _browse_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select CSV Folder")
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select CSV Folder", self.path_input.text().strip() or ""
+        )
         if folder:
             self.path_input.setText(folder)
 
@@ -1188,7 +1225,7 @@ class CSVEngineForm(BaseEngineForm):
 
     def load_data(self, data: dict[str, Any]) -> None:
         super().load_data(data)
-        self.path_input.setText(data.get("db_path", ""))
+        self.path_input.setText(data.get("db_path") or data.get("file_path") or "")
 
     def validate_inputs(self) -> tuple[bool, str]:
         ok, msg = super().validate_inputs()
@@ -1207,3 +1244,109 @@ class CSVEngineForm(BaseEngineForm):
             return False, "Failed to verify CSV connection."
         except Exception as e:
             return False, str(e)
+
+
+class ExcelEngineForm(BaseEngineForm):
+    """Configuration form for Excel (.xlsx) workbooks or directories."""
+
+    code = "EXCEL"
+    title_text = "Excel"
+    subtitle_text = "Query .xlsx workbooks or a directory of Excel files"
+    icon_path = "assets/excel.svg"
+
+    def setup_fields(self) -> None:
+        self.main_layout.addWidget(create_static_header("EXCEL SOURCE"))
+
+        self.server_form = QFormLayout()
+        self.server_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.server_form.setContentsMargins(0, 0, 0, 0)
+        self.server_form.setHorizontalSpacing(14)
+        self.server_form.setVerticalSpacing(8)
+
+        path_widget = QWidget()
+        path_layout = QHBoxLayout(path_widget)
+        path_layout.setContentsMargins(0, 0, 0, 0)
+        path_layout.setSpacing(6)
+
+        self.path_input = QLineEdit()
+        self.path_input.setPlaceholderText("Path to .xlsx file or directory")
+        self.path_input.textChanged.connect(self._update_excel_preview)
+        self.browse_file_btn = CompactButton("File")
+        self.browse_file_btn.clicked.connect(self._browse_file)
+        self.browse_dir_btn = CompactButton("Folder")
+        self.browse_dir_btn.clicked.connect(self._browse_folder)
+
+        path_layout.addWidget(self.path_input, stretch=1)
+        path_layout.addWidget(self.browse_file_btn)
+        path_layout.addWidget(self.browse_dir_btn)
+
+        self.excel_preview_lbl = QLabel("")
+        self.excel_preview_lbl.setWordWrap(True)
+        self.excel_preview_lbl.setStyleSheet("color: #64748B; font-size: 8.5pt;")
+
+        self.server_form.addRow(make_field_label("Excel Path"), path_widget)
+        self.server_form.addRow(QLabel(""), self.excel_preview_lbl)
+        self.main_layout.addLayout(self.server_form)
+
+    def _update_excel_preview(self, text: str) -> None:
+        target = text.strip()
+        if not target:
+            self.excel_preview_lbl.setText("")
+            self.excel_preview_lbl.setToolTip("")
+            return
+        if not os.path.exists(target):
+            self.excel_preview_lbl.setText("File or folder not found.")
+            self.excel_preview_lbl.setStyleSheet("color: #DC2626; font-size: 8.5pt;")
+            self.excel_preview_lbl.setToolTip("")
+            return
+        try:
+            from db.duckdb_manager import _discover_excel_sheets
+            sheets = _discover_excel_sheets(target)
+        except Exception as exc:
+            self.excel_preview_lbl.setText(str(exc))
+            self.excel_preview_lbl.setStyleSheet("color: #D97706; font-size: 8.5pt;")
+            self.excel_preview_lbl.setToolTip("")
+            return
+        names = [v for v, _, _ in sheets]
+        preview = ", ".join(names[:4])
+        if len(names) > 4:
+            preview += f", +{len(names) - 4} more"
+        self.excel_preview_lbl.setText(f"{len(names)} sheet(s): {preview}")
+        self.excel_preview_lbl.setStyleSheet("color: #059669; font-size: 8.5pt;")
+        self.excel_preview_lbl.setToolTip("\n".join(names))
+
+    def _browse_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Excel Workbook", self.path_input.text().strip() or "", "Excel Files (*.xlsx *.xlsm);;All Files (*)"
+        )
+        if path:
+            self.path_input.setText(path)
+
+    def _browse_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Excel Folder", self.path_input.text().strip() or ""
+        )
+        if folder:
+            self.path_input.setText(folder)
+
+    def get_data(self) -> dict[str, Any]:
+        data = super().get_data()
+        path = self.path_input.text().strip()
+        data.update({"db_path": path, "file_path": path})
+        return data
+
+    def load_data(self, data: dict[str, Any]) -> None:
+        super().load_data(data)
+        self.path_input.setText(data.get("db_path") or data.get("file_path") or "")
+
+    def validate_inputs(self) -> tuple[bool, str]:
+        ok, msg = super().validate_inputs()
+        if not ok:
+            return ok, msg
+        if not self.path_input.text().strip():
+            return False, "Excel file or directory path is required."
+        return True, ""
+
+    def test_connection(self) -> tuple[bool, str]:
+        ok, msg, _ms = db.test_data_source_connection({"source_type": "EXCEL", **self.get_data()})
+        return ok, msg
