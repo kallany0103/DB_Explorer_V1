@@ -365,6 +365,18 @@ def _resolve_oracle_column_specs(conn, query, description):
     return specs
 
 
+def _resolve_duckdb_column_specs(description):
+    specs = []
+    for desc in description:
+        name = _description_value(desc, "name", 0, "")
+        raw_type = _description_value(desc, "type_code", 1, "")
+        dtype = normalize_type(str(raw_type)) if raw_type else ""
+        spec = _default_column_spec(name, dtype)
+        spec["read_only"] = True
+        specs.append(spec)
+    return specs
+
+
 def resolve_column_specs(code, conn, conn_data, query, description):
     columns = [_description_value(desc, "name", 0, "") for desc in description]
     code_upper = (code or "").upper()
@@ -375,6 +387,8 @@ def resolve_column_specs(code, conn, conn_data, query, description):
         specs = _resolve_sqlite_column_specs(conn, query, description)
     elif code_upper in ("ORACLE", "ORACLE_DB", "ORACLE_FA"):
         specs = _resolve_oracle_column_specs(conn, query, description)
+    elif code_upper in ("UDS", "CSV", "SERVICENOW"):
+        specs = _resolve_duckdb_column_specs(description)
     else:
         specs = [_default_column_spec(name) for name in columns]
         for spec in specs:
