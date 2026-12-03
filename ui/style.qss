@@ -1591,8 +1591,8 @@ OracleEngineForm QCheckBox#oracleUseDefaultChk::indicator:checked:hover {
 
 #formFieldLabel {
     font-size: 12px;
-    font-weight: 600;
-    color: #1E293B;
+    font-weight: 400;
+    color: #374151;
 }
 
 /* Unified & Standalone Connection Dialog & Preferences Dialog input & label polish */
