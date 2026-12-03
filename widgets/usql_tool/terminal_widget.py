@@ -77,15 +77,35 @@ def find_duckdb() -> str | None:
     return found or None
 
 
-def _build_uds_init_sql(conn_data: dict[str, Any]) -> str:
-    """Build startup SQL to attach all configured UDS sources."""
+def _get_uds_data_sources(conn_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return configured UDS data sources for *conn_data*."""
     conn_id = conn_data.get("id")
     if conn_id:
         from db.db_retrieval import get_data_sources_by_connection
 
-        data_sources = get_data_sources_by_connection(conn_id)
-    else:
-        data_sources = conn_data.get("usf_data_sources") or []
+        return get_data_sources_by_connection(conn_id)
+    return conn_data.get("usf_data_sources") or []
+
+
+def _get_uds_servicenow_sources(conn_data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return (alias, duckdb_path) pairs for ServiceNow sources in *conn_data*."""
+    sources: list[tuple[str, str]] = []
+    for ds in _get_uds_data_sources(conn_data):
+        source_type = (ds.get("source_type") or ds.get("db_type") or "").upper()
+        if source_type != "SERVICENOW":
+            continue
+        alias = DuckDBManager.sanitize_alias(
+            ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+        )
+        linked_id = ds.get("linked_connection_id") or ds.get("id") or "default"
+        sn_path = DuckDBManager.get_servicenow_duckdb_path(linked_id)
+        sources.append((alias, sn_path))
+    return sources
+
+
+def _build_uds_init_sql(conn_data: dict[str, Any]) -> str:
+    """Build startup SQL to attach all configured UDS sources."""
+    data_sources = _get_uds_data_sources(conn_data)
 
     lines: list[str] = []
     for ds in data_sources:
@@ -141,11 +161,8 @@ def _build_uds_init_sql(conn_data: dict[str, Any]) -> str:
         elif source_type in ("ORACLE", "ORACLE_DB") and sync_mode == "cached":
             lines.append(f'CREATE SCHEMA IF NOT EXISTS "{alias}";')
         elif source_type == "SERVICENOW":
-            linked_id = ds.get("linked_connection_id") or ds.get("id") or "default"
-            sn_path = DuckDBManager.get_servicenow_duckdb_path(linked_id)
-            if os.path.exists(sn_path):
-                esc = DuckDBManager._escape_sql_literal(sn_path)
-                lines.append(f"ATTACH '{esc}' AS \"{alias}\" (READ_ONLY);")
+            # Attached on-demand per query so dlt syncs never hit Windows file locks while idle.
+            continue
         elif source_type == "SQLITE":
             db_path = ds.get("db_path") or ds.get("file_path") or ""
             if db_path and os.path.exists(db_path):
@@ -184,6 +201,8 @@ class USQLToolWidget(QWidget):
         self._running = False
         self._spawn_time: float = 0.0
         self._first_prompt_pos: int = 0
+        self._sn_sources: list[tuple[str, str]] = []
+        self._sn_attached: bool = False
         self._output_received.connect(self._on_output_received)
 
         self._build_ui()
@@ -324,6 +343,8 @@ class USQLToolWidget(QWidget):
         cmd = [engine_path, "-interactive"]
 
         self._cleanup_init_sql()
+        self._sn_sources = _get_uds_servicenow_sources(self._conn)
+        self._sn_attached = False
         init_sql = _build_uds_init_sql(self._conn)
         if init_sql.strip():
             with tempfile.NamedTemporaryFile(
@@ -503,6 +524,16 @@ class USQLToolWidget(QWidget):
             self._history_index = len(self._history)
 
         try:
+            if not self._sn_attached and lower not in (".quit", ".exit") and self._sn_sources:
+                attach_stmts = [
+                    f"ATTACH IF NOT EXISTS '{DuckDBManager._escape_sql_literal(sn_path)}' AS \"{alias}\" (READ_ONLY);"
+                    for alias, sn_path in self._sn_sources
+                    if os.path.exists(sn_path)
+                ]
+                if attach_stmts:
+                    self._proc.stdin.write(".timer off\n" + "\n".join(attach_stmts) + "\n.timer on\n")
+                    self._sn_attached = True
+
             sql_to_send = (
                 "SELECT database_name AS source, "
                 "CASE WHEN type = 'duckdb' THEN 'csv' ELSE type END AS type "
@@ -513,6 +544,12 @@ class USQLToolWidget(QWidget):
             )
             self._proc.stdin.write(sql_to_send + "\n")
             if is_complete and lower not in (".quit", ".exit"):
+                if self._sn_attached:
+                    detach_stmts = "\n".join(
+                        f'DETACH IF EXISTS "{alias}";' for alias, _ in self._sn_sources
+                    )
+                    self._proc.stdin.write(f".timer off\nUSE memory;\n{detach_stmts}\n.timer on\n")
+                    self._sn_attached = False
                 self._proc.stdin.write(f".print {_PROMPT_SENTINEL}\n")
             self._proc.stdin.flush()
             if not is_complete:
@@ -523,6 +560,16 @@ class USQLToolWidget(QWidget):
     def _on_interrupt(self) -> None:
         if self._running and self._proc is not None:
             self._pending_sql = ""
+            if self._sn_attached and self._proc.stdin is not None:
+                try:
+                    detach_stmts = "\n".join(
+                        f'DETACH IF EXISTS "{alias}";' for alias, _ in self._sn_sources
+                    )
+                    self._proc.stdin.write(f".timer off\nUSE memory;\n{detach_stmts}\n.timer on\n")
+                    self._proc.stdin.flush()
+                except Exception:
+                    pass
+                self._sn_attached = False
             self._term.append_output(f"\n[Interrupted]\n{_PROMPT_DISPLAY}")
 
     def _history_key(self) -> str:
