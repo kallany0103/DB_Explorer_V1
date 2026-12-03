@@ -510,6 +510,10 @@ class ResultsManager(QObject):
                 else:
                     display_model.setData(index, new_text, Qt.ItemDataRole.EditRole)
                     display_model.setData(index, display_cell_text(db_val, null_text=null_text), Qt.ItemDataRole.DisplayRole)
+                    edit_data = dict(source_index.data(Qt.ItemDataRole.UserRole) or {})
+                    edit_data["raw_val"] = db_val
+                    edit_data["is_db_null"] = db_val is None
+                    source_model.setData(source_index, edit_data, Qt.ItemDataRole.UserRole)
                 self.sync_row_action_state()
 
     def _get_process_status_meta(self, status_text):
@@ -552,10 +556,6 @@ class ResultsManager(QObject):
 
     def delete_selected_row(self):
         row_crud.delete_selected_row(self)
-
-
-    def model_to_dataframe(self, model):
-        return row_crud.model_to_dataframe(self, model)
 
     def download_result(self, tab_content):
         row_crud.download_result(self, tab_content)

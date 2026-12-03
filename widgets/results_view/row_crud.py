@@ -117,8 +117,13 @@ def delete_selected_row(manager):
         source_rows.sort(reverse=True)
 
         for row_idx in source_rows:
-            item = source_model.item(row_idx, pk_col_idx)
-            pk_val = item.data(Qt.ItemDataRole.UserRole).get("pk_val") if item and item.data(Qt.ItemDataRole.UserRole) else (item.text() if item else None)
+            idx = source_model.index(row_idx, pk_col_idx)
+            user_data = idx.data(Qt.ItemDataRole.UserRole) if idx.isValid() else None
+            pk_val = (
+                user_data.get("pk_val")
+                if isinstance(user_data, dict)
+                else (idx.data(Qt.ItemDataRole.DisplayRole) if idx.isValid() else None)
+            )
             if pk_val is None:
                 continue
 
@@ -160,6 +165,9 @@ def delete_selected_row(manager):
 
 def _extract_model_rows(model):
     """Extract (headers, rows) from a QAbstractItemModel without DataFrame overhead."""
+    source = model.sourceModel() if isinstance(model, QSortFilterProxyModel) else model
+    if hasattr(source, "load_all") and hasattr(source, "canFetchMore") and source.canFetchMore():
+        source.load_all()
     rows = model.rowCount()
     cols = model.columnCount()
     headers = [model.headerData(c, Qt.Orientation.Horizontal) for c in range(cols)]
@@ -170,12 +178,39 @@ def _extract_model_rows(model):
     return headers, data
 
 
-def model_to_dataframe(manager, model):
-    """Return a pandas DataFrame for callers that explicitly request one."""
-    import pandas as pd
+def _commit_cell_value_to_model(model, row: int, col: int, raw_value, null_text: str) -> None:
+    """Persist a saved cell value into either ResultsTableModel or QStandardItemModel."""
+    idx = model.index(row, col)
+    if not idx.isValid():
+        return
+    edit_data = dict(idx.data(Qt.ItemDataRole.UserRole) or {})
+    edit_data["orig_val"] = raw_value
+    edit_data["raw_val"] = raw_value
+    edit_data["is_db_null"] = raw_value is None
+    prev_block = model.blockSignals(True)
+    try:
+        model.setData(idx, edit_data, Qt.ItemDataRole.UserRole)
+        model.setData(idx, editor_text_from_raw(raw_value), Qt.ItemDataRole.EditRole)
+        model.setData(idx, display_cell_text(raw_value, null_text=null_text), Qt.ItemDataRole.DisplayRole)
+        model.setData(idx, QColor(Qt.GlobalColor.white), Qt.ItemDataRole.BackgroundRole)
+    finally:
+        model.blockSignals(prev_block)
 
-    headers, data = _extract_model_rows(model)
-    return pd.DataFrame(data, columns=headers)
+
+def _reset_cell_to_original(model, row: int, col: int, null_text: str) -> None:
+    """Revert a modified cell back to its original value without emitting cell_edited."""
+    idx = model.index(row, col)
+    if not idx.isValid():
+        return
+    edit_data = idx.data(Qt.ItemDataRole.UserRole) or {}
+    orig_val = edit_data.get("orig_val")
+    prev_block = model.blockSignals(True)
+    try:
+        model.setData(idx, editor_text_from_raw(orig_val), Qt.ItemDataRole.EditRole)
+        model.setData(idx, display_cell_text(orig_val, null_text=null_text), Qt.ItemDataRole.DisplayRole)
+        model.setData(idx, QColor(Qt.GlobalColor.white), Qt.ItemDataRole.BackgroundRole)
+    finally:
+        model.blockSignals(prev_block)
 
 
 def download_result(manager, tab_content):
@@ -296,10 +331,10 @@ def save_new_row(manager, tab=None):
                 row_idx = output_state["new_row_index"]
                 values = []
                 for col_idx in range(model.columnCount()):
-                    item = model.item(row_idx, col_idx)
-                    raw_text = item.data(Qt.ItemDataRole.EditRole) if item else None
+                    idx = model.index(row_idx, col_idx)
+                    raw_text = idx.data(Qt.ItemDataRole.EditRole) if idx.isValid() else None
                     raw_text = "" if raw_text is None else str(raw_text)
-                    val = editor_text_to_db_value(raw_text) if item else None
+                    val = editor_text_to_db_value(raw_text) if idx.isValid() else None
                     values.append(val)
 
                 cols_str = ", ".join([f'"{c}"' for c in output_state["column_names"]])
@@ -332,19 +367,9 @@ def save_new_row(manager, tab=None):
                         conn.commit()
                         conn.close()
                         output_state["new_row_index"] = None
+                        null_text = get_grid_null_text(manager)
                         for col_idx in range(model.columnCount()):
-                            item = model.item(row_idx, col_idx)
-                            if not item:
-                                continue
-                            raw_value = values[col_idx]
-                            edit_data = item.data(Qt.ItemDataRole.UserRole) or {}
-                            edit_data["orig_val"] = raw_value
-                            edit_data["raw_val"] = raw_value
-                            edit_data["is_db_null"] = raw_value is None
-                            item.setData(edit_data, Qt.ItemDataRole.UserRole)
-                            item.setData(display_cell_text(raw_value, null_text=get_grid_null_text(manager)), Qt.ItemDataRole.DisplayRole)
-                            item.setData(editor_text_from_raw(raw_value), Qt.ItemDataRole.EditRole)
-                            item.setBackground(QColor(Qt.GlobalColor.white))
+                            _commit_cell_value_to_model(model, row_idx, col_idx, values[col_idx], null_text)
                         table.setProperty("output_state", output_state)
                         saved_any = True
 
@@ -376,15 +401,15 @@ def save_new_row(manager, tab=None):
                 table_name_for_update = output_state.get("qualified_table_name")
 
                 for row, col in coords_to_process:
-                    item = model.item(row, col)
-                    if not item:
+                    idx = model.index(row, col)
+                    if not idx.isValid():
                         continue
 
-                    edit_data = item.data(Qt.ItemDataRole.UserRole) or {}
+                    edit_data = idx.data(Qt.ItemDataRole.UserRole) or {}
                     pk_col = edit_data.get("pk_col")
                     pk_val = edit_data.get("pk_val")
                     col_name = edit_data.get("col_name")
-                    new_val = item.data(Qt.ItemDataRole.EditRole)
+                    new_val = idx.data(Qt.ItemDataRole.EditRole)
                     new_val = "" if new_val is None else str(new_val)
                     val_to_update = editor_text_to_db_value(new_val)
 
@@ -416,13 +441,9 @@ def save_new_row(manager, tab=None):
                             update_errors.append(f"No row updated for PK '{pk_col}'={pk_val}")
                             continue
 
-                        edit_data["orig_val"] = val_to_update
-                        edit_data["raw_val"] = val_to_update
-                        edit_data["is_db_null"] = val_to_update is None
-                        item.setData(edit_data, Qt.ItemDataRole.UserRole)
-                        item.setData(display_cell_text(val_to_update, null_text=get_grid_null_text(manager)), Qt.ItemDataRole.DisplayRole)
-                        item.setData(editor_text_from_raw(val_to_update), Qt.ItemDataRole.EditRole)
-                        item.setBackground(QColor(Qt.GlobalColor.white))
+                        _commit_cell_value_to_model(
+                            model, row, col, val_to_update, get_grid_null_text(manager)
+                        )
                         if (row, col) in modified_coords:
                             modified_coords.remove((row, col))
                         updates_count += 1
@@ -503,15 +524,9 @@ def discard_changes(manager, tab=None):
             source_model = model
 
         modified_coords = output_state.get("modified_coords") or set()
+        null_text = get_grid_null_text(manager)
         for row, col in list(modified_coords):
-            if hasattr(source_model, "item"):
-                item = source_model.item(row, col)
-                if item:
-                    edit_data = item.data(Qt.ItemDataRole.UserRole) or {}
-                    orig_val = edit_data.get("orig_val")
-                    item.setData(editor_text_from_raw(orig_val), Qt.ItemDataRole.EditRole)
-                    item.setData(display_cell_text(orig_val, null_text=get_grid_null_text(manager)), Qt.ItemDataRole.DisplayRole)
-                    item.setBackground(QColor(Qt.GlobalColor.white))
+            _reset_cell_to_original(source_model, row, col, null_text)
 
         modified_coords.clear()
         output_state["modified_coords"] = modified_coords

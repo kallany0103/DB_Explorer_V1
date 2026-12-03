@@ -3,18 +3,17 @@ import html
 import re
 
 import sqlparse
-from PySide6.QtCore import Qt, QSortFilterProxyModel, QTimer
-from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QAbstractItemView, QFrame, QLabel, QLineEdit, QPushButton, QStackedWidget, QTextEdit, QWidget, QTabWidget, QTableView
+from PySide6.QtCore import Qt, QSortFilterProxyModel
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QAbstractItemView, QFrame, QLabel, QLineEdit, QPushButton, QStackedWidget, QTextEdit, QWidget
 
 from db.query_context import resolve_writable_table_context
 from ui.messages_style import format_elapsed_time_hms
 from widgets.results_view.dbms_output import append_dbms_output
 from widgets.results_view.explain import ExplainVisualizer
 from widgets.results_view.perf_metrics import perf_elapsed_ms, perf_record, perf_take, perf_now
+from widgets.results_view.table_model import ResultsTableModel
 from widgets.results_view.value_state import (
-    display_cell_text,
-    editor_text_from_raw,
     get_grid_null_text,
     get_grid_datetime_format,
     values_equal_for_editor,
@@ -104,104 +103,6 @@ def _stop_chunk_loader(output_state):
         except Exception:
             pass
     output_state["chunk_loader"] = None
-
-
-def _make_row_items(
-    row, columns, pk_indices, column_specs=None, is_table_editable=True, null_text="NULL", dt_format=None
-):
-    pk_val = None
-    pk_col_name = None
-    if pk_indices:
-        pk_idx = pk_indices[0]
-        pk_val = row[pk_idx]
-        pk_col_name = columns[pk_idx]
-
-    items = []
-    for col_idx, cell in enumerate(row):
-        item = QStandardItem()
-        item.setData(display_cell_text(cell, null_text=null_text, dt_format=dt_format), Qt.ItemDataRole.DisplayRole)
-        item.setData(editor_text_from_raw(cell), Qt.ItemDataRole.EditRole)
-        edit_data = {
-            "pk_col": pk_col_name,
-            "pk_val": pk_val,
-            "orig_val": cell,
-            "raw_val": cell,
-            "is_db_null": cell is None,
-            "col_name": columns[col_idx],
-        }
-        item.setData(edit_data, Qt.ItemDataRole.UserRole)
-
-        col_spec = column_specs[col_idx] if column_specs and col_idx < len(column_specs) else {}
-        is_col_readonly = bool(col_spec.get("read_only", False))
-        if is_table_editable and not is_col_readonly:
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
-        else:
-            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-
-        items.append(item)
-    return items
-
-
-def _append_rows_batch(
-    model,
-    results,
-    columns,
-    pk_indices,
-    start_index,
-    end_index,
-    column_specs=None,
-    is_table_editable=True,
-    null_text="NULL",
-    dt_format=None,
-):
-    for row_index in range(start_index, end_index):
-        model.appendRow(
-            _make_row_items(
-                results[row_index],
-                columns,
-                pk_indices,
-                column_specs,
-                is_table_editable,
-                null_text=null_text,
-                dt_format=dt_format,
-            )
-        )
-
-
-def _is_user_interacting_during_load(table_view, search_box):
-    if table_view is None:
-        return False
-
-    if table_view.state() == table_view.State.EditingState:
-        return True
-
-    selection_model = table_view.selectionModel()
-    if selection_model and selection_model.hasSelection():
-        return True
-
-    if search_box is not None:
-        if search_box.hasFocus():
-            return True
-        if search_box.text().strip():
-            return True
-
-    return False
-
-
-def _is_table_visible_in_active_output_tab(table_view, target_tab):
-    if table_view is None or target_tab is None:
-        return True
-
-    output_tabs = target_tab.findChild(QTabWidget, "output_tabs")
-    if output_tabs is None:
-        return True
-
-    active_container = output_tabs.currentWidget()
-    if active_container is None:
-        return True
-
-    active_table = active_container.findChild(QTableView, "results_table")
-    return active_table is table_view
 
 
 def _header_suffix_for_spec(spec, is_table_editable=True):
@@ -388,16 +289,14 @@ def handle_query_result(
                         out_state["is_editable"] = False
                         out_state["readonly_reason"] = "Execution plans cannot be edited directly"
                         out_state["readonly_reason_code"] = "readonly"
-                        table_model = QStandardItemModel(table_view)
-                        table_model.setColumnCount(len(columns))
-                        for col_idx, col_name in enumerate(columns):
-                            table_model.setHeaderData(col_idx, Qt.Orientation.Horizontal, str(col_name))
                         null_text = get_grid_null_text(manager)
-                        for row in results:
-                            items = [QStandardItem(display_cell_text(cell, null_text=null_text)) for cell in row]
-                            for it in items:
-                                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                            table_model.appendRow(items)
+                        table_model = ResultsTableModel(
+                            results,
+                            list(columns),
+                            is_table_editable=False,
+                            null_text=null_text,
+                            parent=table_view,
+                        )
                         table_view.setModel(table_model)
                         table_view.setProperty("output_state", out_state)
                         _adjust_results_column_widths(table_view)
@@ -492,32 +391,37 @@ def handle_query_result(
         if page_label:
             manager.update_page_label(target_tab, row_count)
 
-        model = QStandardItemModel(table_view)
-        model.setColumnCount(len(columns))
-
         pk_indices = [idx for idx, spec in enumerate(column_specs) if spec.get("pk")]
         if not pk_indices and columns and any(x in columns[0].lower() for x in ["id", "uuid", "pk"]):
             pk_indices.append(0)
 
         is_table_editable = bool(output_state.get("is_editable"))
-        for col_idx, col_name in enumerate(columns):
-            spec = column_specs[col_idx] if col_idx < len(column_specs) else {}
-            header_text = _build_header_text(
-                manager, str(col_name), spec, is_table_editable=is_table_editable
+        headers = [
+            _build_header_text(
+                manager,
+                str(col_name),
+                column_specs[col_idx] if col_idx < len(column_specs) else {},
+                is_table_editable=is_table_editable,
             )
-            model.setHeaderData(col_idx, Qt.Orientation.Horizontal, header_text)
+            for col_idx, col_name in enumerate(columns)
+        ]
 
         total_rows = len(results)
         null_text = get_grid_null_text(manager)
         dt_format = get_grid_datetime_format(manager)
         profile_initial_rows, profile_batch_rows = _resolve_chunk_profile(total_rows, manager)
-        initial_rows = min(total_rows, profile_initial_rows)
-        _append_rows_batch(
-            model, results, columns, pk_indices, 0, initial_rows,
+        model = ResultsTableModel(
+            results,
+            list(columns),
+            headers=headers,
+            pk_indices=pk_indices,
             column_specs=column_specs,
-            is_table_editable=output_state["is_editable"],
+            is_table_editable=is_table_editable,
             null_text=null_text,
             dt_format=dt_format,
+            initial_visible_rows=profile_initial_rows,
+            fetch_batch_size=profile_batch_rows,
+            parent=table_view,
         )
 
         proxy_model = output_state.get("cached_proxy_model")
@@ -534,8 +438,13 @@ def handle_query_result(
         # Double-click opens Cell Value Inspector; in-cell editing is triggered via F2/Enter.
         table_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         search_box = target_tab.findChild(QLineEdit, "table_search_box")
-        if search_box and search_box.text():
-            proxy_model.setFilterFixedString(search_box.text())
+        if search_box:
+            if search_box.text():
+                model.load_all()
+                proxy_model.setFilterFixedString(search_box.text())
+            search_box.textChanged.connect(
+                lambda text, m=model: m.load_all() if text and m.canFetchMore() else None
+            )
 
         table_view.setProperty("output_state", output_state)
         manager.sync_row_action_state(target_tab)
@@ -559,76 +468,8 @@ def handle_query_result(
         msg = f"[{timestamp}]  Query executed successfully.\n\nTotal rows: {row_count}\nTime: {elapsed_time:.2f} sec"
         tab_status = f"Query executed successfully | Total rows: {row_count} | Time: {elapsed_time:.2f} sec"
 
-        def finalize_result_model():
-            model.itemChanged.connect(lambda item: manager.handle_cell_edit(item, target_tab, table_view))
-
-        if total_rows > initial_rows:
-            if tab_status_label:
-                tab_status_label.setText(f"Loading rows... {initial_rows}/{total_rows}")
-
-            full_render_start = perf_now()
-            chunk_timer = QTimer(table_view)
-            idle_interval = int(getattr(manager, "result_chunk_idle_interval_ms", 0) or 0)
-            chunk_timer.setInterval(max(0, idle_interval))
-            search_box = target_tab.findChild(QLineEdit, "table_search_box")
-            backpressure_interval = int(getattr(manager, "result_chunk_backpressure_ms", 30) or 30)
-            inactive_tab_interval = int(getattr(manager, "result_chunk_inactive_tab_ms", 60) or 60)
-
-            chunk_state = {
-                "next_index": initial_rows,
-                "total_rows": total_rows,
-                "throttle_hits": 0,
-                "inactive_tab_hits": 0,
-                "batch_count": 0,
-            }
-
-            def append_next_chunk():
-                if _is_user_interacting_during_load(table_view, search_box):
-                    chunk_state["throttle_hits"] += 1
-                    chunk_timer.setInterval(max(1, backpressure_interval))
-                    return
-
-                if not _is_table_visible_in_active_output_tab(table_view, target_tab):
-                    chunk_state["inactive_tab_hits"] += 1
-                    chunk_timer.setInterval(max(1, inactive_tab_interval))
-                    return
-
-                if chunk_state["throttle_hits"] > 0:
-                    chunk_timer.setInterval(max(0, idle_interval))
-
-                start_index = chunk_state["next_index"]
-                end_index = min(start_index + profile_batch_rows, chunk_state["total_rows"])
-                _append_rows_batch(
-                    model, results, columns, pk_indices, start_index, end_index,
-                    column_specs=column_specs,
-                    is_table_editable=output_state["is_editable"],
-                    null_text=null_text,
-                    dt_format=dt_format,
-                )
-                chunk_state["next_index"] = end_index
-                chunk_state["batch_count"] += 1
-
-                if end_index >= chunk_state["total_rows"]:
-                    chunk_timer.stop()
-                    output_state["chunk_loader"] = None
-                    finalize_result_model()
-                    if tab_status_label:
-                        tab_status_label.setText(tab_status)
-                    perf_record(manager, "result_full_render_ms", perf_elapsed_ms(full_render_start))
-                    perf_record(manager, "result_chunk_interaction_throttle_hits", chunk_state["throttle_hits"])
-                    perf_record(manager, "result_chunk_inactive_tab_hits", chunk_state["inactive_tab_hits"])
-                    perf_record(manager, "result_chunk_batch_count", chunk_state["batch_count"])
-                    return
-
-                if tab_status_label:
-                    tab_status_label.setText(f"Loading rows... {end_index}/{chunk_state['total_rows']}")
-
-            output_state["chunk_loader"] = chunk_timer
-            chunk_timer.timeout.connect(append_next_chunk)
-            chunk_timer.start()
-        else:
-            finalize_result_model()
-            perf_record(manager, "result_full_render_ms", perf_elapsed_ms(render_start))
+        model.cell_edited.connect(lambda r, c: manager.handle_cell_edit((r, c), target_tab, table_view))
+        perf_record(manager, "result_full_render_ms", perf_elapsed_ms(render_start))
 
         if results_info_bar:
             results_info_bar.show()
@@ -768,19 +609,39 @@ def handle_query_result(
         manager.cancel_action.setEnabled(False)
 
 
-def handle_cell_edit(manager, item, tab, table_view=None):
-    edit_data = item.data(Qt.ItemDataRole.UserRole)
-    if not edit_data:
-        return
-
-    orig_val = edit_data.get("orig_val")
-    new_val = item.data(Qt.ItemDataRole.EditRole)
-    new_val = "" if new_val is None else str(new_val)
-
+def handle_cell_edit(manager, item_or_coord, tab, table_view=None):
     if table_view is None:
         table_view = manager._get_result_table_for_tab(tab)
     if not table_view:
         return
+
+    if isinstance(item_or_coord, tuple) and len(item_or_coord) == 2:
+        row, col = item_or_coord
+        proxy_or_model = table_view.model()
+        source_model = (
+            proxy_or_model.sourceModel()
+            if isinstance(proxy_or_model, QSortFilterProxyModel)
+            else proxy_or_model
+        )
+        if not source_model:
+            return
+        idx = source_model.index(row, col)
+        edit_data = idx.data(Qt.ItemDataRole.UserRole)
+        new_val = idx.data(Qt.ItemDataRole.EditRole)
+    else:
+        item = item_or_coord
+        edit_data = item.data(Qt.ItemDataRole.UserRole)
+        new_val = item.data(Qt.ItemDataRole.EditRole)
+        row, col = item.row(), item.column()
+        source_model = None
+        idx = None
+
+    if not edit_data:
+        return
+
+    orig_val = edit_data.get("orig_val")
+    new_val = "" if new_val is None else str(new_val)
+
     output_state = table_view.property("output_state") or {}
     modified_coords = output_state.get("modified_coords")
     if modified_coords is None:
@@ -789,14 +650,18 @@ def handle_cell_edit(manager, item, tab, table_view=None):
 
     val_changed = not values_equal_for_editor(orig_val, new_val)
 
-    row, col = item.row(), item.column()
-
     if val_changed:
-        item.setBackground(QColor("#FFFDD0"))
+        if idx is not None and source_model is not None:
+            source_model.setData(idx, QColor("#FFFDD0"), Qt.ItemDataRole.BackgroundRole)
+        else:
+            item_or_coord.setBackground(QColor("#FFFDD0"))
         modified_coords.add((row, col))
         manager.status.showMessage("Cell modified")
     else:
-        item.setBackground(QColor(Qt.GlobalColor.white))
+        if idx is not None and source_model is not None:
+            source_model.setData(idx, QColor(Qt.GlobalColor.white), Qt.ItemDataRole.BackgroundRole)
+        else:
+            item_or_coord.setBackground(QColor(Qt.GlobalColor.white))
         if (row, col) in modified_coords:
             modified_coords.remove((row, col))
 
