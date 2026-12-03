@@ -9,7 +9,7 @@ from sqlglot import expressions as sqlglot_exp
 import sqlparse
 from PySide6.QtCore import QRunnable, QThread, Qt, Signal
 import db
-from db.duckdb_manager import DuckDBManager
+from ui.feature_flags import import_feature_symbol
 from utils.export_utils import write_csv_chunks, write_xlsx_chunks
 from db.result_metadata import resolve_column_specs
 from db.query_context import (
@@ -18,7 +18,6 @@ from db.query_context import (
     strip_identifier_quotes,
     strip_sql_comments,
 )
-from db.servicenow_dlt import get_synced_tables, sync_servicenow_table
 from workers.signals import (
     emit_process_error,
     emit_process_finished,
@@ -26,7 +25,27 @@ from workers.signals import (
     emit_query_finished,
 )
 
+DuckDBManager = (
+    import_feature_symbol("unified_data_source", "db.duckdb_manager", "DuckDBManager")
+    or import_feature_symbol("connector_servicenow", "db.duckdb_manager", "DuckDBManager")
+)
+get_synced_tables = import_feature_symbol("connector_servicenow", "db.servicenow_dlt", "get_synced_tables")
+sync_servicenow_table = import_feature_symbol("connector_servicenow", "db.servicenow_dlt", "sync_servicenow_table")
+
 logger = logging.getLogger(__name__)
+
+
+def _fetch_cursor_rows(cursor, cancel_check=None, chunk_size: int = 1000) -> list:
+    """Fetch cursor rows in chunks so large result sets remain responsive to cancellation."""
+    rows: list = []
+    while True:
+        if cancel_check and cancel_check():
+            break
+        batch = cursor.fetchmany(chunk_size)
+        if not batch:
+            break
+        rows.extend(batch)
+    return rows
 
 
 def _extract_servicenow_table_names(query: str) -> list[str]:
@@ -109,6 +128,84 @@ def _ensure_servicenow_tables_synced(
                 ) from sync_err
 
 
+def _sync_uds_servicenow_sources(conn_data: dict, query: str) -> None:
+    """Sync referenced ServiceNow tables for UDS queries (live fetches fresh API data; cached uses local copy)."""
+    if not sync_servicenow_table or not get_synced_tables or not DuckDBManager:
+        return
+    conn_id = conn_data.get("id") or conn_data.get("connection_id")
+    raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+    if not raw_sources:
+        raw_sources = conn_data.get("usf_data_sources") or []
+    sn_sources = [
+        ds for ds in raw_sources
+        if (ds.get("source_type") or ds.get("db_type") or "").upper() == "SERVICENOW"
+    ]
+    if not sn_sources:
+        return
+
+    cleaned = strip_sql_comments(query or "").strip()
+    if not cleaned:
+        return
+
+    by_alias = {
+        DuckDBManager.sanitize_alias(
+            ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+        ).lower(): ds
+        for ds in sn_sources
+    }
+
+    refs: list[tuple[str, str, str]] = []
+    try:
+        parsed = sqlglot.parse(cleaned, read="duckdb")
+        cte_names = {
+            cte.alias_or_name.lower()
+            for tree in parsed
+            if tree is not None
+            for cte in tree.find_all(sqlglot_exp.CTE)
+            if cte.alias_or_name
+        }
+        for tree in parsed:
+            if tree is None:
+                continue
+            for tbl in tree.find_all(sqlglot_exp.Table):
+                cat = (tbl.catalog or "").strip().lower()
+                sch = (tbl.db or "").strip().lower()
+                name = (tbl.name or "").strip().lower()
+                if not name or sch == "information_schema" or name in cte_names or name.startswith("information_schema"):
+                    continue
+                refs.append((cat, sch, name))
+    except Exception:
+        pass
+
+    if not refs:
+        return
+
+    tables_by_ds: dict[int, tuple[dict, list[str]]] = {}
+    for cat, sch, name in refs:
+        target_ds = None
+        if cat and cat in by_alias:
+            target_ds = by_alias[cat]
+        elif not cat and sch and sch in by_alias:
+            target_ds = by_alias[sch]
+        elif not cat and not sch and len(sn_sources) == 1:
+            target_ds = sn_sources[0]
+        if target_ds is None:
+            continue
+        key = id(target_ds)
+        if key not in tables_by_ds:
+            tables_by_ds[key] = (target_ds, [])
+        if name not in tables_by_ds[key][1]:
+            tables_by_ds[key][1].append(name)
+
+    for ds, tbl_names in tables_by_ds.values():
+        opts = DuckDBManager._parse_source_options(ds)
+        sn_cfg = dict(ds)
+        sn_cfg["id"] = ds.get("linked_connection_id") or ds.get("id") or "default"
+        sn_cfg["resolve_display_values"] = not bool(opts.get("use_raw_values", False))
+        is_live = (ds.get("sync_mode") or "live").lower() != "cached"
+        _ensure_servicenow_tables_synced(sn_cfg, tbl_names, force_resync=is_live)
+
+
 # 1. RunnableExport (For Large Data / Direct Export)
 class RunnableExport(QRunnable):
     def __init__(self, process_id, item_data, table_name, export_options, signals):
@@ -146,9 +243,10 @@ class RunnableExport(QRunnable):
                  conn = db.create_servicenow_connection(conn_data)
                  query = f'SELECT * FROM "{self.table_name}"'
             elif code == 'UDS':
-                 conn = db.create_uds_connection(conn_data)
                  qual = self.item_data.get("qualified_name") or self.table_name
                  query = f'SELECT * FROM {qual}'
+                 _sync_uds_servicenow_sources(conn_data, query)
+                 conn = db.create_uds_connection(conn_data)
             elif code in ('ORACLE', 'ORACLE_DB'):
                  conn = db.get_pooled_oracle_connection(conn_data=conn_data)
                  query = f'SELECT * FROM {self.table_name}'
@@ -379,6 +477,7 @@ class RunnableQuery(QRunnable):
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
             elif code == "UDS":
+                _sync_uds_servicenow_sources(self.conn_data, self.query)
                 self._conn = db.create_uds_connection(self.conn_data)
                 if not self._conn:
                     raise ConnectionError("Failed to connect to Unified Data Source workspace")
@@ -475,10 +574,12 @@ class RunnableQuery(QRunnable):
             if not is_oracle_explain:
                 active_desc = cursor.description or oracle_implicit_desc
                 results = (
-                    cursor.fetchall()
+                    _fetch_cursor_rows(cursor, cancel_check=lambda: self._is_cancelled)
                     if cursor.description
                     else (oracle_implicit_rows or [])
                 )
+                if self._is_cancelled:
+                    return
                 columns = []
                 column_specs = []
                 if active_desc:
@@ -698,10 +799,12 @@ class RunnableTransactionQuery(QRunnable):
             if not is_oracle_explain:
                 active_desc = cursor.description or oracle_implicit_desc
                 results = (
-                    cursor.fetchall()
+                    _fetch_cursor_rows(cursor, cancel_check=lambda: self._is_cancelled)
                     if cursor.description
                     else (oracle_implicit_rows or [])
                 )
+                if self._is_cancelled:
+                    return
             columns: list = []
             column_specs: list = []
             active_desc = cursor.description or oracle_implicit_desc
