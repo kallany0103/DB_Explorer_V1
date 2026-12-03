@@ -137,48 +137,36 @@ def _fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[
         if sheets:
             result["main"] = sorted(v for v, _, _ in sheets)
     elif stype == "SERVICENOW":
-        sn_id = source_payload.get("linked_connection_id") or source_payload.get("id")
         sn_tables: list[str] = []
-        if sn_id:
-            sn_path = DuckDBManager.get_servicenow_duckdb_path(sn_id)
-            if os.path.exists(sn_path):
-                sn_conn = DuckDBManager.create_servicenow_session(sn_id, use_display_values=True)
-                try:
-                    rows = sn_conn.execute(
-                        "SELECT table_name FROM information_schema.tables "
-                        "WHERE table_schema = 'main' AND table_name NOT LIKE '_dlt_%' "
-                        "ORDER BY table_name"
-                    ).fetchall()
-                    sn_tables = [r[0] for r in rows]
-                finally:
-                    try:
-                        sn_conn.close()
-                    except Exception:
-                        pass
+        if source_payload.get("instance_url"):
+            try:
+                from db.servicenow_metadata import fetch_servicenow_tables
+                raw_tables = fetch_servicenow_tables(source_payload)
+                sn_tables = [t[0] for t in raw_tables if t and t[0]]
+            except Exception:
+                sn_tables = []
+
         if not sn_tables:
-            tbls = db.get_servicenow_schema(source_payload) or {}
-            if isinstance(tbls, dict) and tbls:
-                sn_tables = sorted(tbls.keys())
+            sn_id = source_payload.get("linked_connection_id") or source_payload.get("id")
+            if sn_id:
+                sn_path = DuckDBManager.get_servicenow_duckdb_path(sn_id)
+                if os.path.exists(sn_path):
+                    sn_conn = DuckDBManager.create_servicenow_session(sn_id, use_display_values=True)
+                    try:
+                        rows = sn_conn.execute(
+                            "SELECT table_name FROM information_schema.tables "
+                            "WHERE table_schema = 'main' AND table_name NOT LIKE '_dlt_%' "
+                            "ORDER BY table_name"
+                        ).fetchall()
+                        sn_tables = [r[0] for r in rows]
+                    finally:
+                        try:
+                            sn_conn.close()
+                        except Exception:
+                            pass
+
         if sn_tables:
-            core_names = {
-                "incident", "incident_task", "problem", "problem_task",
-                "change_request", "change_task", "task", "sys_user",
-                "sys_user_group", "cmdb_ci", "cmdb_ci_server", "sc_request",
-                "sc_req_item", "sc_task", "kb_knowledge",
-            }
-            core = [t for t in sn_tables if t.lower() in core_names]
-            cmdb = [t for t in sn_tables if any(t.lower().startswith(p) for p in ("cmdb_", "alm_", "ast_", "asset_"))]
-            users = [t for t in sn_tables if any(t.lower().startswith(p) for p in ("sys_user", "sys_group"))]
-            custom = [t for t in sn_tables if t.lower().startswith(("u_", "x_"))]
-            if core:
-                result["Core ITSM"] = core
-            if cmdb:
-                result["CMDB & Assets"] = cmdb
-            if users:
-                result["Users & Groups"] = users
-            if custom:
-                result["Custom Tables"] = custom
-            result["All Synced Tables"] = sorted(sn_tables, key=str.lower)
+            result["main"] = sorted(set(sn_tables), key=str.lower)
 
     return result
 
@@ -258,7 +246,7 @@ class _SchemaTablePickerDialog(QDialog):
 
         self.tree = QTreeWidget()
         stype = (self.source_payload.get("source_type") or self.source_payload.get("db_type") or "").upper()
-        self._flat_tables_mode = stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE")
+        self._flat_tables_mode = stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE", "SERVICENOW")
         self.tree.setHeaderHidden(True)
         self.tree.itemChanged.connect(self._on_item_changed)
         root.addWidget(self.tree, 1)
@@ -348,7 +336,9 @@ class _SchemaTablePickerDialog(QDialog):
                 total_tables += 1
                 t_item = QTreeWidgetItem([tbl])
                 t_item.setFlags(t_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                is_checked = (not pre_set) or ((sch_name.lower(), tbl.lower()) in pre_set)
+                is_checked = (not pre_set) or (
+                    (sch_name.lower(), tbl.lower()) in pre_set or ("", tbl.lower()) in pre_set
+                )
                 t_item.setCheckState(0, Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked)
                 if is_checked:
                     checked_in_sch += 1
@@ -449,9 +439,7 @@ class _SchemaTablePickerDialog(QDialog):
                                 selected.append({"schema": "main", "name": tname})
                         else:
                             selected.append({"schema": top.text(0), "name": tname})
-        if is_sn and all_names and len(seen_names) == len(all_names):
-            return []
-        if not is_sn and total > 0 and len(selected) == total:
+        if total > 0 and (len(selected) == 0 or len(selected) == total):
             return []
         return selected
 
@@ -531,7 +519,7 @@ class UDSSourceDialog(QDialog):
         self.setStyleSheet(
             f"QDialog {{ background-color: {dlg_bg}; }}\n"
             """
-            QLabel#dialogTitle { font-size: 16px; font-weight: 600; color: #1f2937; }
+            QLabel#dialogTitle { font-size: 16px; font-weight: 400; color: #111827; }
             QLabel#dialogSubtitle { font-size: 9pt; color: #6b7280; }
             QFrame#panelCard {
                 background-color: #ffffff;
@@ -693,11 +681,25 @@ class UDSSourceDialog(QDialog):
         self.save_standalone_chk = QCheckBox("Also save as a standalone connection in Explorer")
 
         if not self._embedded:
-            type_row = QHBoxLayout()
-            type_row.addWidget(QLabel("Source Engine:"))
-            type_row.addWidget(self.new_type_combo, 1)
-            new_layout.addLayout(type_row)
+            self._edit_engine_hdr = QLabel("")
+            self._edit_engine_hdr.setStyleSheet("QLabel { font-weight: 400; font-size: 10pt; color: #111827; }")
+            self._edit_engine_hdr.setVisible(False)
+            new_layout.addWidget(self._edit_engine_hdr)
 
+            self._engine_select_widget = QWidget()
+            type_row = QHBoxLayout(self._engine_select_widget)
+            type_row.setContentsMargins(0, 0, 0, 0)
+            type_row.setSpacing(12)
+            engine_lbl = QLabel("Source Engine:")
+            engine_lbl.setFixedWidth(90)
+            type_row.addWidget(engine_lbl)
+            self.new_type_combo.setMinimumWidth(0)
+            self.new_type_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            type_row.addWidget(self.new_type_combo, 1)
+            new_layout.addWidget(self._engine_select_widget)
+
+            self.engine_stack.setMinimumWidth(0)
+            self.engine_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             engine_scroll = QScrollArea()
             engine_scroll.setObjectName("configFormScroll")
             engine_scroll.setWidgetResizable(True)
@@ -720,62 +722,77 @@ class UDSSourceDialog(QDialog):
         right_layout.setSpacing(10)
 
         mount_hdr = QLabel("Source Settings")
-        mount_hdr.setStyleSheet("font-weight: 600; font-size: 10pt; color: #1f2937;")
+        mount_hdr.setStyleSheet("QLabel { font-weight: 400; font-size: 10pt; color: #111827; }")
         right_layout.addWidget(mount_hdr)
 
         mount_form = QFormLayout()
         mount_form.setHorizontalSpacing(12)
         mount_form.setVerticalSpacing(10)
-        mount_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        mount_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        mount_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._mount_form = mount_form
 
         self.display_name_input = QLineEdit()
+        self.display_name_input.setMinimumWidth(0)
         self.display_name_input.setPlaceholderText("e.g. Prod Postgres")
         self.display_name_input.textChanged.connect(self._on_display_name_changed)
 
         self.alias_input = QLineEdit()
+        self.alias_input.setMinimumWidth(0)
         self.alias_input.setObjectName("aliasInput")
         self.alias_input.setPlaceholderText("e.g. pg_prod")
         self.alias_input.textEdited.connect(self._on_alias_edited)
 
         self.sync_mode_combo = QComboBox()
-        self.sync_mode_combo.addItem("Direct Query (No local copy)", "live")
-        self.sync_mode_combo.addItem("Local Snapshot (Save copy locally)", "cached")
+        self.sync_mode_combo.setMinimumWidth(0)
+        self.sync_mode_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.sync_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.sync_mode_combo.setMinimumContentsLength(18)
+        self.sync_mode_combo.addItem("Live (No local cache)", "live")
+        self.sync_mode_combo.addItem("Cached (Local copy)", "cached")
         self.sync_mode_combo.currentIndexChanged.connect(self._update_sync_hint)
 
         self.sync_hint_lbl = QLabel("")
         self.sync_hint_lbl.setWordWrap(True)
         self.sync_hint_lbl.setMinimumWidth(0)
-        self.sync_hint_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.sync_hint_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.sync_hint_lbl.setStyleSheet("color: #6b7280; font-size: 8.5pt;")
 
         scope_widget = QWidget()
         scope_widget.setMinimumWidth(0)
-        scope_row = QHBoxLayout(scope_widget)
-        scope_row.setContentsMargins(0, 0, 0, 0)
-        scope_row.setSpacing(8)
+        scope_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        scope_col = QVBoxLayout(scope_widget)
+        scope_col.setContentsMargins(0, 2, 0, 2)
+        scope_col.setSpacing(6)
         self.scope_lbl = QLabel("All schemas & tables")
+        self.scope_lbl.setWordWrap(False)
         self.scope_lbl.setMinimumWidth(0)
-        self.scope_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.scope_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.scope_lbl.setStyleSheet("color: #374151; font-size: 8.5pt;")
         self.btn_select_scope = SecondaryButton("Select Schemas / Tables")
+        self.btn_select_scope.setFixedHeight(28)
         self.btn_select_scope.setStyleSheet(
             "QPushButton { background-color: #ffffff; color: #374151; border: 1px solid #d1d5db; "
-            "border-radius: 5px; padding: 4px 10px; font-size: 8.5pt; min-height: 20px; }"
+            "border-radius: 5px; padding: 3px 12px; font-size: 8.5pt; }"
             "QPushButton:hover { background-color: #f3f4f6; border-color: #9ca3af; }"
         )
         self.btn_select_scope.clicked.connect(self._on_select_scope)
-        scope_row.addWidget(self.scope_lbl, 1)
-        scope_row.addWidget(self.btn_select_scope, 0)
+        scope_col.addWidget(self.scope_lbl)
+        scope_col.addWidget(self.btn_select_scope, 0, Qt.AlignmentFlag.AlignLeft)
 
         self.hide_system_chk = QCheckBox("Hide system schemas")
         self.hide_system_chk.setChecked(True)
         self.csv_all_varchar_chk = QCheckBox("Read all CSV columns as text (fallback)")
         self.sn_raw_values_chk = QCheckBox("Use ServiceNow raw values instead of display values")
 
+        self.local_mode_lbl = QLabel("Local File (reads directly from disk)")
+        self.local_mode_lbl.setStyleSheet("color: #374151; font-size: 9pt;")
+        self.local_mode_lbl.setVisible(False)
+
         mount_form.addRow("Display Name:", self.display_name_input)
         mount_form.addRow("SQL Alias:", self.alias_input)
         mount_form.addRow("Data Mode:", self.sync_mode_combo)
+        mount_form.addRow("Data Mode:", self.local_mode_lbl)
         mount_form.addRow("", self.sync_hint_lbl)
         mount_form.addRow("Scope:", scope_widget)
         mount_form.addRow("", self.hide_system_chk)
@@ -811,13 +828,14 @@ class UDSSourceDialog(QDialog):
 
             def _labeled_col(label_text: str, widget: QWidget) -> QWidget:
                 box = QWidget()
+                box.setObjectName("udsLabeledCol")
                 box.setMinimumWidth(0)
-                box.setStyleSheet("background: transparent;")
+                box.setStyleSheet("QWidget#udsLabeledCol { background: transparent; }")
                 col = QVBoxLayout(box)
                 col.setContentsMargins(0, 0, 0, 0)
                 col.setSpacing(4)
                 lbl = QLabel(label_text)
-                lbl.setStyleSheet("color: #4b5563; font-size: 8.5pt; font-weight: 500; background: transparent;")
+                lbl.setStyleSheet("QLabel { color: #4b5563; font-size: 8.5pt; font-weight: 500; background: transparent; }")
                 widget.setMinimumWidth(0)
                 col.addWidget(lbl)
                 col.addWidget(widget)
@@ -829,8 +847,9 @@ class UDSSourceDialog(QDialog):
                 combo.setMinimumContentsLength(6)
 
             top_row_widget = QWidget()
+            top_row_widget.setObjectName("udsTopRow")
             top_row_widget.setMinimumWidth(0)
-            top_row_widget.setStyleSheet("background: transparent;")
+            top_row_widget.setStyleSheet("QWidget#udsTopRow { background: transparent; }")
             top_row_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             top_grid = QHBoxLayout(top_row_widget)
             top_grid.setContentsMargins(0, 0, 0, 0)
@@ -958,10 +977,17 @@ class UDSSourceDialog(QDialog):
         self._refresh_scope_label()
 
     def _update_sync_hint(self) -> None:
-        if (self.sync_mode_combo.currentData() or "live") == "cached":
-            self.sync_hint_lbl.setText("Downloads and saves a local copy of selected tables for fast queries (won't auto-update unless refreshed).")
+        stype = self._current_source_type()
+        mode = self.sync_mode_combo.currentData() or "live"
+        if stype == "SERVICENOW":
+            if mode == "cached":
+                self.sync_hint_lbl.setText("Caches selected tables locally for fast queries (use Refresh to pull updates).")
+            else:
+                self.sync_hint_lbl.setText("Fetches fresh records from the ServiceNow API on each query.")
+        elif mode == "cached":
+            self.sync_hint_lbl.setText("Downloads and caches a local copy for fast queries (use Refresh to pull updates).")
         else:
-            self.sync_hint_lbl.setText("Queries run directly against the source in real time. No data is saved locally.")
+            self.sync_hint_lbl.setText("Queries run live against the source in real time. No data is cached locally.")
 
     def _refresh_scope_label(self) -> None:
         stype = self._current_source_type()
@@ -1098,17 +1124,29 @@ class UDSSourceDialog(QDialog):
 
     def _update_engine_option_visibility(self, source_type: str) -> None:
         t = (source_type or "").upper()
-        is_pg_or_ora = t == "POSTGRES" or t.startswith("ORACLE")
+        is_pg = t == "POSTGRES"
+        is_pg_or_ora = is_pg or t.startswith("ORACLE")
         is_csv = t in ("CSV", "FILE", "FLAT_FILE")
         is_excel = t in ("EXCEL", "XLSX")
         is_sn = t == "SERVICENOW"
         is_local_file = is_csv or is_excel or t == "SQLITE"
+        has_mode_choice = not is_local_file and not is_pg
 
-        self._set_form_row_visible(self._mount_form, self.sync_mode_combo, not is_local_file)
+        if is_local_file:
+            self.local_mode_lbl.setText("Local File (reads directly from disk)")
+        elif is_pg:
+            self.local_mode_lbl.setText("Live (No local cache)")
+            idx_live = self.sync_mode_combo.findData("live")
+            if idx_live >= 0:
+                self.sync_mode_combo.setCurrentIndex(idx_live)
+
+        self._set_form_row_visible(self._mount_form, self.sync_mode_combo, has_mode_choice)
+        self._set_form_row_visible(self._mount_form, self.local_mode_lbl, not has_mode_choice)
         self._set_form_row_visible(self._mount_form, self.sync_hint_lbl, not is_local_file)
         self.hide_system_chk.setVisible(is_pg_or_ora)
         self.csv_all_varchar_chk.setVisible(is_csv)
         self.sn_raw_values_chk.setVisible(is_sn)
+        self._update_sync_hint()
         self._refresh_scope_label()
 
     def _browse_path(self) -> None:
@@ -1172,6 +1210,12 @@ class UDSSourceDialog(QDialog):
             self.new_type_combo.blockSignals(False)
         if stype in self.engine_forms:
             self.engine_stack.setCurrentWidget(self.engine_forms[stype])
+        if not self._embedded and hasattr(self, "_engine_select_widget"):
+            self._engine_select_widget.setVisible(not self.is_editing)
+            if hasattr(self, "_edit_engine_hdr"):
+                engine_label = dict(self.ENGINE_CHOICES).get(stype, stype.title())
+                self._edit_engine_hdr.setText(f"{engine_label} Connection")
+                self._edit_engine_hdr.setVisible(self.is_editing)
         self._sync_embedded_stack_height()
         self._update_engine_option_visibility(stype)
 
@@ -1223,10 +1267,13 @@ class UDSSourceDialog(QDialog):
         if form.layout():
             form.layout().setContentsMargins(0, 0, 0, 0)
             form.layout().setSpacing(4)
+        form.setMinimumWidth(0)
+        form.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         for sub_layout in form.findChildren(QFormLayout):
             sub_layout.setContentsMargins(0, 0, 0, 0)
             sub_layout.setVerticalSpacing(6)
             sub_layout.setHorizontalSpacing(12)
+            sub_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
             sub_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             sub_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             for r in range(sub_layout.rowCount()):
@@ -1234,7 +1281,15 @@ class UDSSourceDialog(QDialog):
                 if lbl_item and isinstance(lbl_item.widget(), QLabel):
                     lbl_w = lbl_item.widget()
                     lbl_w.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                    lbl_w.setMinimumWidth(85)
+                    lbl_w.setFixedWidth(90)
+                fld_item = sub_layout.itemAt(r, QFormLayout.ItemRole.FieldRole)
+                if fld_item and fld_item.widget():
+                    fld_w = fld_item.widget()
+                    fld_w.setMinimumWidth(0)
+                    fld_w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                    if isinstance(fld_w, QComboBox):
+                        fld_w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                        fld_w.setMinimumContentsLength(8)
 
     def _sync_embedded_general_fields(self, form: BaseEngineForm) -> None:
         """Copies Display Name and SQL Alias into the hidden EngineForm Name/Short Name inputs."""
@@ -1402,7 +1457,11 @@ class UDSSourceDialog(QDialog):
         """Returns the normalized UDS data source payload."""
         display_name = self.display_name_input.text().strip()
         alias = db.sanitize_sql_alias(self.alias_input.text().strip() or display_name)
-        sync_mode = self.sync_mode_combo.currentData() or "live"
+        stype_cur = self._current_source_type()
+        if stype_cur == "POSTGRES":
+            sync_mode = "live"
+        else:
+            sync_mode = self.sync_mode_combo.currentData() or "live"
         options: dict[str, Any] = {
             "pg_connection_limit": 16,
             "pg_array_as_varchar": False,
