@@ -366,14 +366,7 @@ def add_tab(manager):
         if not skip_slow or code in ("SQLITE", "CSV"):
             tab_content._sql_engine.refresh(data)
         limit_btn = getattr(toolbar_widget, "rows_limit_combo", None)
-        if limit_btn and not getattr(tab_content, "_limit_manually_set", False):
-            if code == "SERVICENOW":
-                limit_btn.setCurrentText("1000")
-                on_limit_change("1000", manual=False)
-            elif limit_btn.currentText() == "1000" and default_limit != "1000":
-                limit_btn.setCurrentText(default_limit)
-                on_limit_change(default_limit, manual=False)
-        elif limit_btn and getattr(tab_content, "current_limit", 0) > 0:
+        if limit_btn and getattr(tab_content, "current_limit", 0) > 0:
             is_oracle = code in ("ORACLE", "ORACLE_DB", "ORACLE_FA")
             sync_editor_limit(
                 text_edit,

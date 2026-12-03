@@ -20,6 +20,8 @@ class SessionState(BaseModel):
 
     saved_tree_paths: list[list[Any]] = Field(default_factory=list)
     saved_selection_name: str | None = None
+    saved_selection_info: list[Any] | None = None
+    current_conn_id: Any = None
     schema_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
     tabs: list[dict[str, Any]] = Field(default_factory=list)
     active_tab_index: int = 0
