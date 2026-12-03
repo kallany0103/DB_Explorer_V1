@@ -14,12 +14,12 @@ class TypeColumnDelegate(QStyledItemDelegate):
 
     def paint(self, painter, option, index):
         item_text = index.data(Qt.ItemDataRole.DisplayRole) or ""
-        if item_text.startswith("Data Source"):
+        is_healthy = index.data(Qt.ItemDataRole.UserRole + 3)
+        if is_healthy is not None or item_text.startswith("Data Source"):
             self.initStyleOption(option, index)
             style = option.widget.style() if option.widget else QApplication.style()
             style.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
 
-            is_healthy = index.data(Qt.ItemDataRole.UserRole + 3)
             if is_healthy is None:
                 is_healthy = True
             dot_color = QColor("#10b981") if is_healthy else QColor("#ef4444")
@@ -209,6 +209,150 @@ class SchemaLoader:
         if not skip_restore:
             self.manager._restore_schema_tree_expansion_state(conn_data.get("id"))
 
+    def _populate_uds_ds_item(self, ds_item, ds_type_item, conn_data, entry, collapse_main):
+        """Populate a single UDS data source row and its schema/table children."""
+        ds_data = entry.get("ds_data", {})
+        schemas_map = entry.get("schemas") or {}
+        foreign_tables = entry.get("foreign_tables", [])
+
+        is_healthy = bool(ds_data.get("is_healthy", True))
+        alias = ds_data.get("alias") or ds_data.get("short_name") or ds_data.get("source_name") or "source"
+        ds_name = ds_data.get("display_name") or ds_data.get("name") or alias
+        source_type = (ds_data.get("source_type") or "POSTGRES").upper()
+        mode_label = ds_data.get("mode_label") or ("Cached" if (ds_data.get("sync_mode") or "live") == "cached" else "Live")
+
+        ds_item.setText(f"{ds_name}  ({alias})")
+        if ds_data.get("health_error"):
+            ds_item.setToolTip(f"Connection error: {ds_data['health_error']}")
+        elif source_type in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE"):
+            fpath = ds_data.get("db_path") or ds_data.get("file_path") or ""
+            ds_item.setToolTip(f"{ds_name} ({alias}) • Local File" + (f"\n{fpath}" if fpath else ""))
+        elif source_type == "SERVICENOW":
+            inst = ds_data.get("instance_url") or ""
+            ds_item.setToolTip(f"{ds_name} ({alias}) • Cached locally" + (f"\n{inst}" if inst else ""))
+        elif mode_label == "Cached":
+            ds_item.setToolTip(f"{ds_name} ({alias}) • Cached local copy")
+        else:
+            host = ds_data.get("host") or ds_data.get("dsn") or ""
+            ds_item.setToolTip(f"{ds_name} ({alias}) • Live (no local cache)" + (f"\nHost: {host}" if host else ""))
+        self.manager._set_tree_item_icon(ds_item, level="DATA_SOURCE", code=source_type)
+
+        ds_item_data = dict(ds_data)
+        ds_item_data["type"] = "data_source"
+        ds_item_data["conn_data"] = conn_data
+        ds_item_data["is_healthy"] = is_healthy
+        ds_item_data["alias"] = alias
+        ds_item.setData(ds_item_data, Qt.ItemDataRole.UserRole)
+        ds_item.setData(ds_data.get("id"), Qt.ItemDataRole.UserRole + 1)
+        ds_item.setData("DATA_SOURCE", Qt.ItemDataRole.UserRole + 2)
+
+        is_single_schema = (
+            collapse_main
+            and len(schemas_map) == 1
+            and "main" in schemas_map
+            and source_type in ("SQLITE", "CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "ORACLE", "ORACLE_DB", "SERVICENOW")
+        )
+
+        if schemas_map and not is_single_schema:
+            for sch_name, tbls in schemas_map.items():
+                sch_item = QStandardItem(sch_name)
+                sch_item.setEditable(False)
+                self.manager._set_tree_item_icon(sch_item, level="SCHEMA")
+                sch_item.setData({
+                    "db_type": "uds",
+                    "type": "schema",
+                    "schema_name": sch_name,
+                    "alias": alias,
+                    "conn_data": conn_data,
+                    "ds_data": ds_data,
+                }, Qt.ItemDataRole.UserRole)
+
+                for t in tbls:
+                    t_name = t.get("name")
+                    t_type = (t.get("type") or "TABLE").upper()
+                    table_item = QStandardItem(t_name)
+                    table_item.setEditable(False)
+                    self.manager._set_tree_item_icon(table_item, level="VIEW" if t_type == "VIEW" else "TABLE")
+                    table_item.setData({
+                        "db_type": "uds",
+                        "type": "table",
+                        "table_name": t_name,
+                        "schema_name": sch_name,
+                        "alias": alias,
+                        "qualified_name": f"{alias}.{sch_name}.{t_name}",
+                        "conn_data": conn_data,
+                        "ds_data": ds_data,
+                    }, Qt.ItemDataRole.UserRole)
+                    table_item.appendRow(_create_loading_item(self.manager))
+                    type_item = QStandardItem(t_type.capitalize())
+                    type_item.setEditable(False)
+                    sch_item.appendRow([table_item, type_item])
+
+                sch_type_item = QStandardItem("Schema")
+                sch_type_item.setEditable(False)
+                ds_item.appendRow([sch_item, sch_type_item])
+        else:
+            for ft in foreign_tables:
+                ft_name = ft.get("table_name")
+                ft_schema = ft.get("schema_name", "main")
+                t_type = (ft.get("table_type") or "TABLE").upper()
+                is_csv_src = source_type in ("CSV", "FILE", "FLAT_FILE")
+                is_flat_file_src = is_csv_src or source_type in ("EXCEL", "XLSX")
+                table_item = QStandardItem(ft_name)
+                table_item.setEditable(False)
+                self.manager._set_tree_item_icon(
+                    table_item,
+                    level="TABLE" if is_flat_file_src else ("VIEW" if t_type == "VIEW" else "TABLE"),
+                )
+                qual = (
+                    f"{alias}.{ft_name}"
+                    if is_flat_file_src
+                    or (ft_schema == "main" and source_type in ("SQLITE", "SERVICENOW", "ORACLE", "ORACLE_DB"))
+                    else f"{alias}.{ft_schema}.{ft_name}"
+                )
+                table_item.setData({
+                    "db_type": "uds",
+                    "type": "table",
+                    "table_name": ft_name,
+                    "schema_name": ft_schema,
+                    "alias": alias,
+                    "qualified_name": qual,
+                    "conn_data": conn_data,
+                    "ds_data": ds_data,
+                }, Qt.ItemDataRole.UserRole)
+                table_item.appendRow(_create_loading_item(self.manager))
+                type_item = QStandardItem("CSV" if is_csv_src else t_type.capitalize())
+                type_item.setEditable(False)
+                ds_item.appendRow([table_item, type_item])
+
+        ds_type_item.setText(mode_label)
+        ds_type_item.setData(is_healthy, Qt.ItemDataRole.UserRole + 3)
+
+    def populate_single_uds_data_source(self, conn_data, entry, collapse=False):
+        """Update only the targeted UDS data source node in the active schema tree."""
+        ds_data = entry.get("ds_data", {})
+        target_ds_id = ds_data.get("id")
+        if target_ds_id is None or not hasattr(self.manager, "schema_model"):
+            return
+
+        collapse_main = bool(conn_data.get("collapse_main_schema", True))
+        model = self.manager.schema_model
+        for r in range(model.rowCount()):
+            ds_item = model.item(r, 0)
+            if not ds_item:
+                continue
+            if ds_item.data(Qt.ItemDataRole.UserRole + 1) == target_ds_id:
+                ds_type_item = model.item(r, 1)
+                idx = model.indexFromItem(ds_item)
+                was_expanded = self.manager.schema_tree.isExpanded(idx)
+                ds_item.removeRows(0, ds_item.rowCount())
+                self._populate_uds_ds_item(ds_item, ds_type_item, conn_data, entry, collapse_main)
+                if collapse:
+                    self.manager.schema_tree.collapse(idx)
+                elif was_expanded:
+                    self.manager.schema_tree.expand(idx)
+                break
+
     def populate_uds_schema(self, data, skip_restore=False):
         self.manager.last_uds_schema_data = data
         conn_data = data.get("conn_data", {})
@@ -225,159 +369,11 @@ class SchemaLoader:
         self.manager._default_schema_status = status_text
 
         for entry in data_sources:
-            ds_data = entry.get("ds_data", {})
-            schemas_map = entry.get("schemas") or {}
-            foreign_tables = entry.get("foreign_tables", [])
-
-            is_healthy = bool(ds_data.get("is_healthy", True))
-            alias = ds_data.get("alias") or ds_data.get("short_name") or ds_data.get("source_name") or "source"
-            ds_name = ds_data.get("display_name") or ds_data.get("name") or alias
-            source_type = (ds_data.get("source_type") or "POSTGRES").upper()
-            mode_label = ds_data.get("mode_label") or ("Cached" if (ds_data.get("sync_mode") or "live") == "cached" else "Live")
-
-            ds_item = QStandardItem(f"{ds_name}  ({alias})")
+            ds_item = QStandardItem()
             ds_item.setEditable(False)
-            if ds_data.get("health_error"):
-                ds_item.setToolTip(f"Connection error: {ds_data['health_error']}")
-            self.manager._set_tree_item_icon(ds_item, level="DATA_SOURCE", code=source_type)
-
-            ds_item_data = dict(ds_data)
-            ds_item_data["type"] = "data_source"
-            ds_item_data["conn_data"] = conn_data
-            ds_item_data["is_healthy"] = is_healthy
-            ds_item_data["alias"] = alias
-            ds_item.setData(ds_item_data, Qt.ItemDataRole.UserRole)
-            ds_item.setData(ds_data.get("id"), Qt.ItemDataRole.UserRole + 1)
-            ds_item.setData("DATA_SOURCE", Qt.ItemDataRole.UserRole + 2)
-
-            # Adaptive schema display: collapse single 'main' schema for SQLite/CSV when enabled;
-            # group ServiceNow tables into categories matching the standard ServiceNow Explorer.
-            is_single_schema = (
-                collapse_main
-                and len(schemas_map) == 1
-                and "main" in schemas_map
-                and source_type in ("SQLITE", "CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "ORACLE", "ORACLE_DB")
-            )
-
-            if source_type == "SERVICENOW" and foreign_tables:
-                core_names = {
-                    "incident", "incident_task", "problem", "problem_task",
-                    "change_request", "change_task", "task", "sys_user",
-                    "sys_user_group", "cmdb_ci", "cmdb_ci_server", "sc_request",
-                    "sc_req_item", "sc_task", "kb_knowledge",
-                }
-                tbl_by_name = {ft["table_name"]: ft for ft in foreign_tables}
-                all_names = sorted(tbl_by_name.keys(), key=str.lower)
-                cats = [
-                    ("Core ITSM", [n for n in all_names if n.lower() in core_names]),
-                    ("CMDB & Assets", [n for n in all_names if any(n.lower().startswith(p) for p in ("cmdb_", "alm_", "ast_", "asset_"))]),
-                    ("Users & Groups", [n for n in all_names if any(n.lower().startswith(p) for p in ("sys_user", "sys_group"))]),
-                    ("Custom Tables", [n for n in all_names if n.lower().startswith(("u_", "x_"))]),
-                    ("All Tables", all_names),
-                ]
-                for cat_name, names in cats:
-                    if not names:
-                        continue
-                    cat_item = QStandardItem(cat_name)
-                    cat_item.setEditable(False)
-                    self.manager._set_tree_item_icon(cat_item, level="GROUP_TABLES")
-                    for n in names:
-                        ft = tbl_by_name[n]
-                        t_type = (ft.get("table_type") or "TABLE").upper()
-                        table_item = QStandardItem(n)
-                        table_item.setEditable(False)
-                        self.manager._set_tree_item_icon(table_item, level="VIEW" if t_type == "VIEW" else "TABLE")
-                        table_item.setData({
-                            "db_type": "uds",
-                            "type": "table",
-                            "table_name": n,
-                            "schema_name": ft.get("schema_name", "main"),
-                            "alias": alias,
-                            "qualified_name": f"{alias}.{ft.get('schema_name', 'main')}.{n}",
-                            "conn_data": conn_data,
-                            "ds_data": ds_data,
-                        }, Qt.ItemDataRole.UserRole)
-                        table_item.appendRow(_create_loading_item(self.manager))
-                        type_item = QStandardItem(t_type.capitalize())
-                        type_item.setEditable(False)
-                        cat_item.appendRow([table_item, type_item])
-                    cat_type_item = QStandardItem("Group")
-                    cat_type_item.setEditable(False)
-                    ds_item.appendRow([cat_item, cat_type_item])
-            elif schemas_map and not is_single_schema:
-                for sch_name, tbls in schemas_map.items():
-                    sch_item = QStandardItem(sch_name)
-                    sch_item.setEditable(False)
-                    self.manager._set_tree_item_icon(sch_item, level="SCHEMA")
-                    sch_item.setData({
-                        "db_type": "uds",
-                        "type": "schema",
-                        "schema_name": sch_name,
-                        "alias": alias,
-                        "conn_data": conn_data,
-                        "ds_data": ds_data,
-                    }, Qt.ItemDataRole.UserRole)
-
-                    for t in tbls:
-                        t_name = t.get("name")
-                        t_type = (t.get("type") or "TABLE").upper()
-                        table_item = QStandardItem(t_name)
-                        table_item.setEditable(False)
-                        self.manager._set_tree_item_icon(table_item, level="VIEW" if t_type == "VIEW" else "TABLE")
-                        table_item.setData({
-                            "db_type": "uds",
-                            "type": "table",
-                            "table_name": t_name,
-                            "schema_name": sch_name,
-                            "alias": alias,
-                            "qualified_name": f"{alias}.{sch_name}.{t_name}",
-                            "conn_data": conn_data,
-                            "ds_data": ds_data,
-                        }, Qt.ItemDataRole.UserRole)
-                        table_item.appendRow(_create_loading_item(self.manager))
-                        type_item = QStandardItem(t_type.capitalize())
-                        type_item.setEditable(False)
-                        sch_item.appendRow([table_item, type_item])
-
-                    sch_type_item = QStandardItem("Schema")
-                    sch_type_item.setEditable(False)
-                    ds_item.appendRow([sch_item, sch_type_item])
-            else:
-                for ft in foreign_tables:
-                    ft_name = ft.get("table_name")
-                    ft_schema = ft.get("schema_name", "main")
-                    t_type = (ft.get("table_type") or "TABLE").upper()
-                    is_csv_src = source_type in ("CSV", "FILE", "FLAT_FILE")
-                    table_item = QStandardItem(ft_name)
-                    table_item.setEditable(False)
-                    self.manager._set_tree_item_icon(
-                        table_item,
-                        level="TABLE" if is_csv_src else ("VIEW" if t_type == "VIEW" else "TABLE"),
-                    )
-                    qual = (
-                        f"{alias}.{ft_name}"
-                        if is_csv_src
-                        or (source_type in ("ORACLE", "ORACLE_DB") and ft_schema == "main")
-                        else f"{alias}.{ft_schema}.{ft_name}"
-                    )
-                    table_item.setData({
-                        "db_type": "uds",
-                        "type": "table",
-                        "table_name": ft_name,
-                        "schema_name": ft_schema,
-                        "alias": alias,
-                        "qualified_name": qual,
-                        "conn_data": conn_data,
-                        "ds_data": ds_data,
-                    }, Qt.ItemDataRole.UserRole)
-                    table_item.appendRow(_create_loading_item(self.manager))
-                    type_item = QStandardItem("CSV" if is_csv_src else t_type.capitalize())
-                    type_item.setEditable(False)
-                    ds_item.appendRow([table_item, type_item])
-
-            ds_type_item = QStandardItem(f"Data Source · {mode_label}")
+            ds_type_item = QStandardItem()
             ds_type_item.setEditable(False)
-            ds_type_item.setData(is_healthy, Qt.ItemDataRole.UserRole + 3)
+            self._populate_uds_ds_item(ds_item, ds_type_item, conn_data, entry, collapse_main)
             self.manager.schema_model.appendRow([ds_item, ds_type_item])
 
 

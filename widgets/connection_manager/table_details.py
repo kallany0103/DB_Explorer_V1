@@ -446,7 +446,7 @@ class TableDetailsLoader:
             columns = data.get("columns", [])
             col_details = data.get("column_details", [])
             if not col_details and columns:
-                col_details = [{"name": c, "label": c, "type": "STRING"} for c in columns]
+                col_details = [{"name": c, "label": c, "type": ""} for c in columns]
 
             columns_folder = QStandardItem(f"Columns ({len(col_details)})")
             columns_folder.setEditable(False)
@@ -457,23 +457,26 @@ class TableDetailsLoader:
                 for col in col_details:
                     col_name = col.get("name", "")
                     col_label = col.get("label", col_name)
-                    col_type = col.get("type", "STRING")
+                    col_type = col.get("type", "")
                     is_pk = col.get("pk", False)
                     ref = col.get("reference", "")
 
+                    type_suffix = f" ({col_type})" if col_type else ""
                     if is_pk:
-                        desc = f"{col_name} [PK] ({col_type})"
+                        desc = f"{col_name} [PK]{type_suffix}"
                         icon = get_icon("msc.key", color="#FFC107")
                     elif ref:
-                        desc = f"{col_name} ({col_type}) -> {ref}"
+                        desc = f"{col_name}{type_suffix} -> {ref}"
                         icon = get_icon("msc.link", color="#2196F3")
                     else:
-                        desc = f"{col_name} ({col_type})"
+                        desc = f"{col_name}{type_suffix}"
                         icon = get_icon("msc.symbol-variable", color="#78909C")
 
                     col_item = QStandardItem(icon, desc)
                     col_item.setEditable(False)
-                    tooltip_lines = [f"Column: {col_name}", f"Type: {col_type}"]
+                    tooltip_lines = [f"Column: {col_name}"]
+                    if col_type:
+                        tooltip_lines.append(f"Type: {col_type}")
                     if col_label and col_label.lower() != col_name.lower():
                         tooltip_lines.append(f"Label: {col_label}")
                     if ref:
@@ -1044,6 +1047,18 @@ class TableDetailsLoader:
                             except Exception:
                                 pass
 
+                elif stype == "SERVICENOW":
+                    try:
+                        from db.servicenow_metadata import fetch_servicenow_columns
+                        sn_cols = fetch_servicenow_columns(ds_data, table_name)
+                        if sn_cols:
+                            return [
+                                (c["name"], c.get("type", ""), bool(c.get("pk", False)), False)
+                                for c in sn_cols
+                            ]
+                    except Exception:
+                        pass
+
             from db.duckdb_manager import DuckDBManager
             uds_conn = None
             try:
@@ -1084,7 +1099,7 @@ class TableDetailsLoader:
                 col_type = str(col_info[1])
                 is_pk = bool(col_info[2]) if len(col_info) > 2 else False
                 not_null = bool(col_info[3]) if len(col_info) > 3 else False
-                desc = f"{col_name} ({col_type})"
+                desc = f"{col_name} ({col_type})" if col_type else col_name
                 if is_pk:
                     desc += " [PK]"
                 if not_null:
