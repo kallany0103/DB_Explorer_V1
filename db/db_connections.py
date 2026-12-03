@@ -62,12 +62,14 @@ DB_FILE = user_data_path("databases/hierarchy.db")
 _failed_hosts = {}
 FAILED_HOST_COOLDOWN = 15 # seconds
 
+from db.connection_lock import ThreadSafeConnectionProxy
+
 # --- Database Connection Functions ---
 def create_sqlite_connection(path):
-    """Establishes a connection to a SQLite database."""
+    """Establishes a thread-safe serialized connection to a SQLite database."""
     try:
-        conn = sqlite.connect(path, isolation_level=None)
-        return conn
+        conn = sqlite.connect(path, isolation_level=None, check_same_thread=False)
+        return ThreadSafeConnectionProxy(conn)
     except sqlite.Error as e:
         print(f"SQLite connection error: {e}")
         return None

@@ -318,16 +318,13 @@ class ServiceNowTableDetailsWorker(QRunnable):
                     finally:
                         conn.close()
 
-            if not columns:
-                columns = ["sys_id", "number", "short_description", "sys_created_on"]
-
             try:
                 self.signals.finished.emit(
                     {
                         "conn_data": self.conn_data,
                         "table_name": self.table_name,
                         "columns": columns,
-                        "column_details": cols if cols else [{"name": c, "label": c, "type": "STRING"} for c in columns],
+                        "column_details": cols if cols else [{"name": c, "label": c, "type": ""} for c in columns],
                     }
                 )
             except RuntimeError:
@@ -432,6 +429,160 @@ class OracleSchemaWorker(QRunnable):
                     pass
 
 
+def _build_uds_ds_entry(ds: dict, catalog: dict, status_info: dict) -> dict:
+    """Build a normalized schema-tree entry dict for a single UDS data source."""
+    from db.duckdb_manager import DuckDBManager
+
+    sys_schemas = {"information_schema", "pg_catalog", "system", "temp"}
+    alias = DuckDBManager.sanitize_alias(
+        ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+    )
+    source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+    ds_opts = DuckDBManager._parse_source_options(ds)
+    hide_sys = bool(ds_opts.get("hide_system_schemas", True))
+    ds["is_healthy"] = bool(status_info.get("ok"))
+    ds["health_error"] = status_info.get("error")
+    ds["mode_label"] = status_info.get("mode") or "Live"
+    ds["alias"] = alias
+
+    schemas_map: dict[str, list[dict[str, str]]] = {}
+    is_flattened_main = False
+    if source_type in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX") or (
+        source_type in ("ORACLE", "ORACLE_DB") and alias not in catalog
+    ):
+        is_flattened_main = True
+        for _cat_name, sch_dict in catalog.items():
+            if alias in sch_dict:
+                items = sch_dict[alias]
+                if source_type in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX"):
+                    items = [{"name": t["name"], "type": "TABLE"} for t in items]
+                schemas_map["main"] = items
+                break
+    elif source_type == "SERVICENOW":
+        if alias in catalog:
+            use_raw = bool(ds_opts.get("use_raw_values", False))
+            target_sch = "_sn_raw_vals" if (use_raw and "_sn_raw_vals" in catalog[alias]) else "main"
+            sn_tbls = [
+                {"name": t["name"], "type": "TABLE"}
+                for t in catalog[alias].get(target_sch, [])
+                if not t["name"].startswith("_dlt_")
+            ]
+            schemas_map = {"main": sn_tbls}
+    else:
+        if alias in catalog:
+            schemas_map = {
+                sch: tbls
+                for sch, tbls in catalog[alias].items()
+                if not (hide_sys and sch in sys_schemas)
+            }
+            if source_type.startswith("ORACLE") and "main" in schemas_map and len(schemas_map) > 1:
+                schemas_map.pop("main", None)
+
+    selected = ds.get("selected_tables") or []
+    if selected:
+        allowed = {
+            (
+                (item.get("schema") or item.get("schema_name") or "").lower(),
+                (item.get("table") or item.get("name") or item.get("table_name") or "").lower(),
+            )
+            for item in selected
+            if isinstance(item, dict)
+        }
+        if allowed:
+            allowed_tables = {tbl for _sch, tbl in allowed}
+            filtered_map: dict[str, list[dict[str, str]]] = {}
+            for sch_name, tbls in schemas_map.items():
+                kept = [
+                    t for t in tbls
+                    if (sch_name.lower(), t["name"].lower()) in allowed
+                    or ("", t["name"].lower()) in allowed
+                    or (is_flattened_main and t["name"].lower() in allowed_tables)
+                ]
+                if kept:
+                    filtered_map[sch_name] = kept
+            schemas_map = filtered_map
+
+    foreign_tables = [
+        {"table_name": t["name"], "schema_name": sch_name, "table_type": t["type"]}
+        for sch_name, tbls in schemas_map.items()
+        for t in tbls
+    ]
+    return {"ds_data": ds, "schemas": schemas_map, "foreign_tables": foreign_tables}
+
+
+def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
+    """Connect and introspect a single UDS data source (live or cached)."""
+    from db.duckdb_manager import DuckDBManager
+
+    sync_mode = (ds.get("sync_mode") or "live").lower()
+    selected = ds.get("selected_tables") or []
+    source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+    alias = DuckDBManager.sanitize_alias(
+        ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+    )
+
+    if sync_mode != "cached" and selected and source_type in ("POSTGRES", "ORACLE", "ORACLE_DB", "SQLITE"):
+        schemas_map: dict[str, list[dict[str, str]]] = {}
+        foreign_tables: list[dict[str, str]] = []
+        for item in selected:
+            if not isinstance(item, dict):
+                continue
+            sch_name = item.get("schema") or item.get("schema_name") or "main"
+            tbl_name = item.get("table") or item.get("name") or item.get("table_name") or ""
+            if not tbl_name:
+                continue
+            schemas_map.setdefault(sch_name, []).append({"name": tbl_name, "type": "TABLE"})
+            foreign_tables.append({"table_name": tbl_name, "schema_name": sch_name, "table_type": "TABLE"})
+        ok, msg, _ms = db.test_data_source_connection(ds)
+        ds["is_healthy"] = bool(ok)
+        ds["health_error"] = None if ok else msg
+        ds["mode_label"] = "Local File" if source_type == "SQLITE" else "Live"
+        ds["alias"] = alias
+        return {"ds_data": ds, "schemas": schemas_map, "foreign_tables": foreign_tables}
+
+    session_conn = None
+    try:
+        cfg = dict(conn_data)
+        if sync_mode != "cached":
+            cfg["storage_mode"] = "memory"
+        session_conn, statuses = DuckDBManager.create_uds_session(cfg, data_sources=[ds])
+        catalog = DuckDBManager.list_uds_catalog(session_conn, hide_system=False)
+        st = statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
+        return _build_uds_ds_entry(ds, catalog, st)
+    finally:
+        if session_conn is not None:
+            try:
+                session_conn.close()
+            except Exception:
+                pass
+
+
+class UDSSingleDataSourceWorker(QRunnable):
+    """Refreshes and reconnects a single UDS data source off the GUI thread."""
+
+    def __init__(self, conn_data: dict, ds_data: dict):
+        super().__init__()
+        self.conn_data = conn_data
+        self.ds_data = ds_data
+        self.signals = SchemaWorkerSignals()
+
+    def run(self):
+        try:
+            entry = _load_single_uds_source_entry(self.conn_data, dict(self.ds_data))
+            try:
+                self.signals.finished.emit({
+                    "conn_data": self.conn_data,
+                    "entry": entry,
+                })
+            except RuntimeError:
+                pass
+        except Exception as exc:
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
+
+
 class UDSSchemaWorker(QRunnable):
     """Fetches all data sources, schemas, tables, and unified views for a UDS workspace off the GUI thread."""
 
@@ -450,141 +601,13 @@ class UDSSchemaWorker(QRunnable):
             if not raw_data_sources:
                 raw_data_sources = self.conn_data.get("usf_data_sources", [])
 
-            sys_schemas = {"information_schema", "pg_catalog", "system", "temp"}
-
-            def _build_ds_entry(ds, catalog, status_info):
-                alias = DuckDBManager.sanitize_alias(
-                    ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
-                )
-                source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
-                ds_opts = DuckDBManager._parse_source_options(ds)
-                hide_sys = bool(ds_opts.get("hide_system_schemas", True))
-                ds["is_healthy"] = bool(status_info.get("ok"))
-                ds["health_error"] = status_info.get("error")
-                ds["mode_label"] = status_info.get("mode") or "Live"
-                ds["alias"] = alias
-
-                schemas_map: dict[str, list[dict[str, str]]] = {}
-                is_flattened_main = False
-                if source_type in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX") or (
-                    source_type in ("ORACLE", "ORACLE_DB") and alias not in catalog
-                ):
-                    is_flattened_main = True
-                    for _cat_name, sch_dict in catalog.items():
-                        if alias in sch_dict:
-                            schemas_map["main"] = sch_dict[alias]
-                            break
-                elif source_type == "SERVICENOW":
-                    if alias in catalog:
-                        use_raw = bool(ds_opts.get("use_raw_values", False))
-                        target_sch = "_sn_raw_vals" if (use_raw and "_sn_raw_vals" in catalog[alias]) else "main"
-                        sn_tbls = [
-                            t for t in catalog[alias].get(target_sch, [])
-                            if not t["name"].startswith("_dlt_")
-                        ]
-                        schemas_map = {"main": sn_tbls}
-                else:
-                    if alias in catalog:
-                        schemas_map = {
-                            sch: tbls
-                            for sch, tbls in catalog[alias].items()
-                            if not (hide_sys and sch in sys_schemas)
-                        }
-
-                selected = ds.get("selected_tables") or []
-                if selected:
-                    allowed = {
-                        (
-                            (item.get("schema") or item.get("schema_name") or "").lower(),
-                            (item.get("table") or item.get("name") or item.get("table_name") or "").lower(),
-                        )
-                        for item in selected
-                        if isinstance(item, dict)
-                    }
-                    if allowed:
-                        allowed_tables = {tbl for _sch, tbl in allowed}
-                        filtered_map: dict[str, list[dict[str, str]]] = {}
-                        for sch_name, tbls in schemas_map.items():
-                            kept = [
-                                t for t in tbls
-                                if (sch_name.lower(), t["name"].lower()) in allowed
-                                or ("", t["name"].lower()) in allowed
-                                or (is_flattened_main and t["name"].lower() in allowed_tables)
-                            ]
-                            if kept:
-                                filtered_map[sch_name] = kept
-                        schemas_map = filtered_map
-
-                foreign_tables = []
-                for sch_name, tbls in schemas_map.items():
-                    for t in tbls:
-                        foreign_tables.append({
-                            "table_name": t["name"],
-                            "schema_name": sch_name,
-                            "table_type": t["type"],
-                        })
-
-                return {
-                    "ds_data": ds,
-                    "schemas": schemas_map,
-                    "foreign_tables": foreign_tables,
-                }
-
             live_sources = [ds for ds in raw_data_sources if (ds.get("sync_mode") or "live").lower() != "cached"]
             cached_sources = [ds for ds in raw_data_sources if (ds.get("sync_mode") or "live").lower() == "cached"]
             entries_by_id: dict[int, dict] = {}
 
-            def _load_single_live(ds):
-                selected = ds.get("selected_tables") or []
-                source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
-                alias = DuckDBManager.sanitize_alias(
-                    ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
-                )
-                if selected and source_type in ("POSTGRES", "ORACLE", "ORACLE_DB", "SQLITE"):
-                    schemas_map: dict[str, list[dict[str, str]]] = {}
-                    foreign_tables: list[dict[str, str]] = []
-                    for item in selected:
-                        if not isinstance(item, dict):
-                            continue
-                        sch_name = item.get("schema") or item.get("schema_name") or "main"
-                        tbl_name = item.get("table") or item.get("name") or item.get("table_name") or ""
-                        if not tbl_name:
-                            continue
-                        schemas_map.setdefault(sch_name, []).append({"name": tbl_name, "type": "TABLE"})
-                        foreign_tables.append({
-                            "table_name": tbl_name,
-                            "schema_name": sch_name,
-                            "table_type": "TABLE",
-                        })
-                    ok, msg, _ms = db.test_data_source_connection(ds)
-                    ds["is_healthy"] = bool(ok)
-                    ds["health_error"] = None if ok else msg
-                    ds["mode_label"] = "Direct"
-                    ds["alias"] = alias
-                    return {
-                        "ds_data": ds,
-                        "schemas": schemas_map,
-                        "foreign_tables": foreign_tables,
-                    }
-
-                mem_conn = None
-                try:
-                    mem_cfg = dict(self.conn_data)
-                    mem_cfg["storage_mode"] = "memory"
-                    mem_conn, single_statuses = DuckDBManager.create_uds_session(mem_cfg, data_sources=[ds])
-                    single_cat = DuckDBManager.list_uds_catalog(mem_conn, hide_system=False)
-                    st = single_statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
-                    return _build_ds_entry(ds, single_cat, st)
-                finally:
-                    if mem_conn is not None:
-                        try:
-                            mem_conn.close()
-                        except Exception:
-                            pass
-
             if live_sources:
                 with ThreadPoolExecutor(max_workers=min(4, len(live_sources))) as pool:
-                    futures = {pool.submit(_load_single_live, ds): id(ds) for ds in live_sources}
+                    futures = {pool.submit(_load_single_uds_source_entry, self.conn_data, ds): id(ds) for ds in live_sources}
                     for fut, ds_key in futures.items():
                         entries_by_id[ds_key] = fut.result()
 
@@ -598,7 +621,7 @@ class UDSSchemaWorker(QRunnable):
                         ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
                     )
                     st = statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
-                    entries_by_id[id(ds)] = _build_ds_entry(ds, catalog, st)
+                    entries_by_id[id(ds)] = _build_uds_ds_entry(ds, catalog, st)
                 attached_aliases = {
                     DuckDBManager.sanitize_alias(
                         d.get("alias") or d.get("short_name") or d.get("source_name") or d.get("name") or "source"

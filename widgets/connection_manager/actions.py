@@ -25,12 +25,6 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 from ui.feature_flags import import_feature_symbol
-
-UDSVirtualViewMaskingDialog = import_feature_symbol(
-    "unified_data_source",
-    "dialogs.uds_virtual_view_dialog",
-    "UDSVirtualViewMaskingDialog",
-)
 from dialogs.schema_objects import (
     CreateTableDialog, 
     CreateViewDialog, 
@@ -46,24 +40,6 @@ from dialogs.tools import (
     ExportDialog, 
     SearchObjectsDialog,
 )
-from dialogs.statistics import (
-    DatabaseStatisticsDialog,
-    ObjectStatisticsDialog,
-)
-from dialogs.properties import (
-    TablePropertiesDialog,
-    SchemaPropertiesDialog,
-    FunctionPropertiesDialog,
-    SequencePropertiesDialog,
-    ExtensionPropertiesDialog,
-    LanguagePropertiesDialog,
-    FDWPropertiesDialog,
-    ForeignServerPropertiesDialog,
-    UserMappingPropertiesDialog,
-    TriggerPropertiesDialog,
-)
-from widgets.backup_and_restore.backup.dialog import BackupDialog
-from widgets.backup_and_restore.restore.dialog import RestoreDialog
 from workers.signals import ProcessSignals, QuerySignals, emit_process_started
 from workers.workers import (
     RunnableExportFromModel, 
@@ -72,21 +48,36 @@ from workers.workers import (
     RunnableSqliteRestore
 )
 from workers.process_worker import ProcessWorker
-from widgets.backup_and_restore.backup.engine import BackupEngine
-from widgets.backup_and_restore.restore.engine import RestoreEngine
-from widgets.usql_tool.terminal_widget import open_usql_tool
-from widgets.psql_tool.terminal_widget import open_psql_tool
-from widgets.sqlplus_tool.terminal_widget import open_sqlplus_tool
 from workers.connection_workers import DataSourcePingWorker
 from ui.components import LoadingOverlay, PrimaryButton, SecondaryButton
 from workers.workers import WorkerThread
+
+DatabaseStatisticsDialog = import_feature_symbol("object_inspector", "dialogs.statistics", "DatabaseStatisticsDialog")
+ObjectStatisticsDialog = import_feature_symbol("object_inspector", "dialogs.statistics", "ObjectStatisticsDialog")
+TablePropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "TablePropertiesDialog")
+SchemaPropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "SchemaPropertiesDialog")
+FunctionPropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "FunctionPropertiesDialog")
+SequencePropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "SequencePropertiesDialog")
+ExtensionPropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "ExtensionPropertiesDialog")
+LanguagePropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "LanguagePropertiesDialog")
+FDWPropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "FDWPropertiesDialog")
+ForeignServerPropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "ForeignServerPropertiesDialog")
+UserMappingPropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "UserMappingPropertiesDialog")
+TriggerPropertiesDialog = import_feature_symbol("object_inspector", "dialogs.properties", "TriggerPropertiesDialog")
+BackupDialog = import_feature_symbol("backup_restore", "widgets.backup_and_restore.backup.dialog", "BackupDialog")
+RestoreDialog = import_feature_symbol("backup_restore", "widgets.backup_and_restore.restore.dialog", "RestoreDialog")
+BackupEngine = import_feature_symbol("backup_restore", "widgets.backup_and_restore.backup.engine", "BackupEngine")
+RestoreEngine = import_feature_symbol("backup_restore", "widgets.backup_and_restore.restore.engine", "RestoreEngine")
+open_usql_tool = import_feature_symbol("terminal_psql", "widgets.usql_tool.terminal_widget", "open_usql_tool")
+open_psql_tool = import_feature_symbol("terminal_psql", "widgets.psql_tool.terminal_widget", "open_psql_tool")
+open_sqlplus_tool = import_feature_symbol("terminal_sqlplus", "widgets.sqlplus_tool.terminal_widget", "open_sqlplus_tool")
         
 
 class ConnectionActions:
     def __init__(self, manager):
         self.manager = manager
-        self.backup_engine = BackupEngine(self.manager.main_window)
-        self.restore_engine = RestoreEngine(self.manager.main_window)
+        self.backup_engine = BackupEngine(self.manager.main_window) if BackupEngine else None
+        self.restore_engine = RestoreEngine(self.manager.main_window) if RestoreEngine else None
 
     def open_schema_diff_dialog(self):
         """Opens the visual Cross-Source Schema Compare & Diff Tool dialog."""
@@ -105,6 +96,14 @@ class ConnectionActions:
             return db.create_sqlite_connection(conn_data.get('db_path'))
         return None
 
+    @staticmethod
+    def _format_uds_qualified_name(item_data: dict) -> str | None:
+        """Return a dot-separated double-quoted UDS table reference, or None."""
+        qualified_name = item_data.get("qualified_name") if item_data else None
+        if not qualified_name:
+            return None
+        return ".".join(f'"{part}"' for part in str(qualified_name).split("."))
+
     def count_table_rows(self, item_data, table_name):
         if not item_data:
             return
@@ -113,7 +112,10 @@ class ConnectionActions:
         db_type = item_data.get('db_type')
         conn_data['code'] = (conn_data.get('code') or db_type or '').upper()
 
-        if db_type in ('postgres', 'uds') or conn_data.get('code') in ('POSTGRES', 'UDS'):
+        uds_qual = self._format_uds_qualified_name(item_data) if conn_data.get('code') == 'UDS' else None
+        if uds_qual:
+            query = f'SELECT COUNT(*) FROM {uds_qual};'
+        elif db_type in ('postgres', 'uds') or conn_data.get('code') in ('POSTGRES', 'UDS'):
             schema = item_data.get("schema_name", "public")
             schema_quoted = f'"{schema}"'
             # Handle Materialized Views separately if needed, but COUNT(*) is the same
@@ -230,10 +232,6 @@ class ConnectionActions:
 
         self.manager.tab_widget.setCurrentWidget(new_tab)
         return new_tab
-
-    def open_cross_source_query_dialog(self, item_data, table_name=None):
-        """Opens the combined Cross-Source View & Data Masking Creator dialog."""
-        return self.open_uds_virtual_view_dialog(item_data)
 
     def test_data_source_connection(self, item_data, item=None):
         """Runs a background ping test for a data source and displays a status popup."""
@@ -484,7 +482,8 @@ class ConnectionActions:
             col_str = ",\n    ".join(cols) if cols != ["*"] else "*"
             query = f"SELECT\n    {col_str}\nFROM {table_name}\nLIMIT 1000;\n"
         else:
-            query = f"SELECT *\nFROM {table_name}\nLIMIT 100;\n"
+            target = self._format_uds_qualified_name(item_data) if db_type == "uds" else None
+            query = f"SELECT *\nFROM {target or table_name}\nLIMIT 100;\n"
 
         new_tab = self.manager.add_tab()
         conn_data = item_data.get("conn_data")
@@ -506,7 +505,8 @@ class ConnectionActions:
             return
         code = ((item_data.get("conn_data") or {}).get("code") or item_data.get("db_type") or "").upper()
         limit_val = 1000 if code == "SERVICENOW" else 100
-        query = f"SELECT *\nFROM {table_name}\nLIMIT {limit_val};\n"
+        target = (self._format_uds_qualified_name(item_data) if code == "UDS" else None) or table_name
+        query = f"SELECT *\nFROM {target}\nLIMIT {limit_val};\n"
         new_tab = self.manager.add_tab()
         conn_data = item_data.get("conn_data")
         if conn_data:
@@ -2852,66 +2852,3 @@ SERVER "{data["server"]}"
             self._notify_creation_success(name, "Policy", sql, conn_data)
         except Exception as e:
             QMessageBox.critical(self.manager, "Error", f"Failed to create policy:\n{e}")
-
-    def open_uds_virtual_view_dialog(self, item_data=None):
-        """Opens the UDS Virtual View & Data Masking Creator dialog.
-
-        Shows a loading spinner while fetching foreign-table metadata in the
-        background so the UI never freezes.
-        """
-        host_conn_data = None
-        if isinstance(item_data, dict):
-            if 'conn_data' in item_data and isinstance(item_data['conn_data'], dict):
-                host_conn_data = item_data['conn_data']
-            elif 'host' in item_data or 'database' in item_data or 'id' in item_data:
-                host_conn_data = item_data
-        if not host_conn_data:
-            host_conn_data = getattr(self.manager, "active_postgres_conn", None) or {}
-
-        initial_table = None
-        if item_data:
-            initial_table = (
-                item_data.get('table_name')
-                or item_data.get('name')
-                or item_data.get('source_name')
-            )
-
-        # ── Show spinner overlay on the main window ─────────────────────
-        parent_widget = self.manager.main_window
-        overlay = LoadingOverlay(parent_widget, label="Loading UDS schema…")
-        overlay.show_overlay()
-
-        # ── Background fetch ────────────────────────────────────────────
-        _host_conn_data = dict(host_conn_data)  # capture for thread
-        _cached_schema = getattr(self.manager, "last_uds_schema_data", None)
-
-        def _fetch_foreign_tables():
-            try:
-                return db.get_uds_tables(_host_conn_data, cached_schema_data=_cached_schema)
-            except Exception as e:
-                print(f"Notice: Could not load foreign tables for UDS dialog: {e}")
-                return []
-
-        worker = WorkerThread(_fetch_foreign_tables)
-
-        def _on_loaded(foreign_tables, error):
-            overlay.hide_overlay()
-            overlay.deleteLater()
-
-            dlg = UDSVirtualViewMaskingDialog(
-                parent=parent_widget,
-                host_conn_data=_host_conn_data,
-                initial_table=initial_table,
-                preloaded_foreign_tables=foreign_tables or [],
-            )
-            if dlg.exec():
-                if hasattr(self.manager, "refresh_object_explorer"):
-                    if self.manager.proxy_model and self.manager.tree:
-                        curr_idx = self.manager.tree.currentIndex()
-                        if curr_idx and curr_idx.isValid():
-                            self.manager.refresh_object_explorer(curr_idx, collapse=False)
-
-        worker.finished_signal.connect(_on_loaded)
-        # Keep a reference so the thread isn't garbage-collected
-        self._uds_load_worker = worker
-        worker.start()

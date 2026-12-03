@@ -1,5 +1,5 @@
 from PySide6.QtGui import QPalette, QColor, QFont
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolTip
 import os
 import json
 
@@ -76,6 +76,7 @@ def setup_theme(app: QApplication, theme_name=None):
     palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#9CA3AF"))
         
     app.setPalette(palette)
+    QToolTip.setPalette(palette)
     
     # Load global application stylesheet
     style_path = os.path.join(os.path.dirname(__file__), "style.qss")

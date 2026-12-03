@@ -4,7 +4,11 @@ import re
 import sqlite3 as sqlite
 import datetime
 from db.db_connections import DB_FILE, create_postgres_connection, get_pooled_oracle_connection
-from db.servicenow_metadata import _normalize_instance_url
+from ui.feature_flags import import_feature_symbol
+
+_normalize_instance_url = import_feature_symbol(
+    "connector_servicenow", "db.servicenow_metadata", "_normalize_instance_url"
+)
 
 def terminate_postgres_backend(conn_data, pid):
     """Terminates a PostgreSQL backend session by PID."""

@@ -31,6 +31,15 @@ from dialogs.connections.uds_source_dialog import UDSSourceDialog
 from ui.components import ConfirmDialog, PrimaryButton, SecondaryButton
 
 
+def _format_source_mode(src: dict[str, Any]) -> str:
+    stype = (src.get("source_type") or "POSTGRES").upper()
+    if stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE"):
+        return "Local File"
+    if stype in ("ORACLE", "ORACLE_DB", "SERVICENOW") and (src.get("sync_mode") or "live").lower() == "cached":
+        return "Cached"
+    return "Live"
+
+
 class UDSConnectionDialog(QDialog):
     """Single split-pane dialog for creating or editing a Unified Data Source workspace."""
 
@@ -86,9 +95,9 @@ class UDSConnectionDialog(QDialog):
     def _apply_styles(self) -> None:
         self.setStyleSheet("""
             QDialog { background-color: #f6f8fb; }
-            QLabel#dialogTitle { font-size: 16px; font-weight: 600; color: #111827; }
+            QLabel#dialogTitle { font-size: 16px; font-weight: 400; color: #111827; }
             QLabel#dialogSubtitle { font-size: 9pt; color: #6b7280; }
-            QLabel#sectionTitle { font-size: 9.5pt; font-weight: 600; color: #1f2937; }
+            QLabel#sectionTitle { font-size: 10pt; font-weight: 400; color: #111827; }
             QLabel#editorBanner { font-size: 9.5pt; font-weight: 400; color: #4b5563; }
             QLabel#fieldLabel { font-size: 9pt; color: #374151; }
             QFrame#sectionCard {
@@ -170,6 +179,9 @@ class UDSConnectionDialog(QDialog):
             QPushButton#compactPrimaryBtn:hover {
                 background-color: #106ebe;
             }
+            QSplitter::handle {
+                background-color: transparent;
+            }
         """)
 
     def _build_ui(self) -> None:
@@ -238,7 +250,8 @@ class UDSConnectionDialog(QDialog):
         self.left_stack = QStackedWidget()
 
         sources_page = QWidget()
-        sources_page.setStyleSheet("background: transparent;")
+        sources_page.setObjectName("udsSourcesPage")
+        sources_page.setStyleSheet("QWidget#udsSourcesPage { background: transparent; }")
         sources_page_layout = QVBoxLayout(sources_page)
         sources_page_layout.setContentsMargins(0, 0, 0, 0)
         sources_page_layout.setSpacing(6)
@@ -412,13 +425,14 @@ class UDSConnectionDialog(QDialog):
             alias_raw = src.get("alias") or src.get("short_name") or ""
             alias = db.sanitize_sql_alias(alias_raw) if alias_raw else "—"
             stype = (src.get("source_type") or "POSTGRES").upper()
-            sync = "Snapshot" if (src.get("sync_mode") or "live").lower() == "cached" else "Direct"
+            sync = _format_source_mode(src)
 
             item = QListWidgetItem()
             item.setToolTip(f"{dname} ({alias}) — {stype.title()} · {sync}")
 
             row_widget = QWidget()
-            row_widget.setStyleSheet("background: transparent;")
+            row_widget.setObjectName("udsSourceRow")
+            row_widget.setStyleSheet("QWidget#udsSourceRow { background: transparent; }")
             row_layout = QHBoxLayout(row_widget)
             row_layout.setContentsMargins(6, 5, 4, 5)
             row_layout.setSpacing(8)
@@ -435,10 +449,10 @@ class UDSConnectionDialog(QDialog):
             text_col = QVBoxLayout()
             text_col.setContentsMargins(0, 0, 0, 0)
             text_col.setSpacing(1)
-            title_lbl = QLabel(f"<b>{dname}</b> <span style='color:#6b7280;'>({alias})</span>")
-            title_lbl.setStyleSheet("font-size: 8.5pt; color: #111827;")
+            title_lbl = QLabel(f"{dname} <span style='color:#6b7280;'>({alias})</span>")
+            title_lbl.setStyleSheet("QLabel { font-size: 9pt; color: #111827; }")
             sub_lbl = QLabel(f"{stype.title()} · {sync}")
-            sub_lbl.setStyleSheet("font-size: 8pt; color: #6b7280;")
+            sub_lbl.setStyleSheet("QLabel { font-size: 8pt; color: #6b7280; }")
             text_col.addWidget(title_lbl)
             text_col.addWidget(sub_lbl)
             row_layout.addLayout(text_col, 1)
@@ -537,9 +551,9 @@ class UDSConnectionDialog(QDialog):
             row_widget = self.sources_list.itemWidget(item)
             if row_widget:
                 labels = row_widget.findChildren(QLabel)
-                sync = "Snapshot" if (src.get("sync_mode") or "live").lower() == "cached" else "Direct"
+                sync = _format_source_mode(src)
                 if len(labels) >= 2:
-                    labels[-2].setText(f"<b>{dname}</b> <span style='color:#6b7280;'>({alias})</span>")
+                    labels[-2].setText(f"{dname} <span style='color:#6b7280;'>({alias})</span>")
                     labels[-1].setText(f"{stype.title()} · {sync}")
 
     def _on_source_submitted(self, payload: dict[str, Any]) -> None:

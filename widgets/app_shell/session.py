@@ -69,6 +69,7 @@ def save_main_window_session(main_window, session_file, settings_file=None):
     else:
         main_window.connection_manager._saved_tree_paths = []
         main_window.connection_manager._saved_selection_name = None
+        main_window.connection_manager._saved_selection_info = None
         main_window.connection_manager._schema_states = {}
     
     is_maximized = bool(
@@ -90,6 +91,12 @@ def save_main_window_session(main_window, session_file, settings_file=None):
         "window_rect": window_rect,
         "saved_tree_paths": list(getattr(main_window.connection_manager, "_saved_tree_paths", [])) if should_restore else [],
         "saved_selection_name": getattr(main_window.connection_manager, "_saved_selection_name", None) if should_restore else None,
+        "saved_selection_info": (
+            list(getattr(main_window.connection_manager, "_saved_selection_info", None))
+            if (should_restore and getattr(main_window.connection_manager, "_saved_selection_info", None))
+            else None
+        ),
+        "current_conn_id": getattr(main_window.connection_manager, "_current_conn_id", None) if should_restore else None,
         "schema_states": getattr(main_window.connection_manager, "_schema_states", {}) if should_restore else {},
         "tabs": [],
     }
@@ -280,6 +287,8 @@ def restore_main_window_session(main_window, session_file, settings_file=None):
         if should_restore:
             main_window.connection_manager._saved_tree_paths = [tuple(p) for p in session_data.get("saved_tree_paths", [])]
             main_window.connection_manager._saved_selection_name = session_data.get("saved_selection_name", None)
+            raw_sel_info = session_data.get("saved_selection_info", None)
+            main_window.connection_manager._saved_selection_info = tuple(raw_sel_info) if raw_sel_info else None
             
             # Convert schema_states paths back to tuples and keys to int
             raw_schema_states = session_data.get("schema_states", {})
@@ -305,6 +314,22 @@ def restore_main_window_session(main_window, session_file, settings_file=None):
             selected_indexes = main_window.connection_manager.tree.selectionModel().selectedIndexes()
             if selected_indexes:
                 main_window.connection_manager.item_clicked(selected_indexes[0])
+            elif session_data.get("current_conn_id") is not None:
+                target_cid = session_data.get("current_conn_id")
+                cm = main_window.connection_manager
+                proxy = cm.proxy_model
+                for r in range(proxy.rowCount()):
+                    p_idx = proxy.index(r, 0)
+                    for gr in range(proxy.rowCount(p_idx)):
+                        g_idx = proxy.index(gr, 0, p_idx)
+                        for cr in range(proxy.rowCount(g_idx)):
+                            c_idx = proxy.index(cr, 0, g_idx)
+                            src_item = cm.model.itemFromIndex(proxy.mapToSource(c_idx))
+                            cdata = src_item.data(Qt.ItemDataRole.UserRole) if src_item else None
+                            if isinstance(cdata, dict) and cdata.get("id") == target_cid:
+                                cm.tree.setCurrentIndex(c_idx)
+                                cm.item_clicked(c_idx)
+                                break
         else:
             main_window.connection_manager._saved_tree_paths = []
             main_window.connection_manager._saved_selection_name = None

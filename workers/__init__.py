@@ -10,6 +10,7 @@ from workers.connection_workers import (
     UDSDataSourceSchemaWorker,
 )
 from workers.signals import ProcessSignals, QuerySignals
+from workers.task_runner import FunctionRunnable, TaskSignals, run_task
 
 __all__ = [
     "RunnableExport",
@@ -26,4 +27,7 @@ __all__ = [
     "UDSDataSourceSchemaWorker",
     "ProcessSignals",
     "QuerySignals",
+    "FunctionRunnable",
+    "TaskSignals",
+    "run_task",
 ]

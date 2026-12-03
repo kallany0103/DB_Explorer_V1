@@ -32,6 +32,7 @@ from workers.connection_workers import (
     SQLiteSchemaWorker,
     ERDSchemaFetchWorker,
     UDSSchemaWorker,
+    UDSSingleDataSourceWorker,
 )
 
 ERDWidget = import_feature_symbol("erd_designer", "widgets.erd.widget", "ERDWidget")
@@ -286,12 +287,11 @@ class ConnectionManager(QWidget):
             item_data = item.data(Qt.ItemDataRole.UserRole)
             
             if depth == 4 and item_data and (item_data.get("type") == "data_source" or item.data(Qt.ItemDataRole.UserRole + 2) == "DATA_SOURCE"):
-                self._skip_expansion_restore = collapse
-                self.item_clicked(
-                    self.proxy_model.mapFromSource(self.model.indexFromItem(item)),
-                    skip_restore=collapse,
-                )
-                self.status.showMessage(f"Data Source '{item.text()}' refreshed.", 3000)
+                conn_id = item_data.get("connection_id")
+                ds_id = item_data.get("id")
+                if conn_id is not None and ds_id is not None:
+                    self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
+                return
             elif depth == 3 and item_data:
                 # Connection-level refresh: reload schema for this connection only
                 self._refresh_connection_subtree(item, item_data, collapse=collapse)
@@ -312,6 +312,90 @@ class ConnectionManager(QWidget):
             self._uds_schema_cache.clear()
         else:
             self._uds_schema_cache.pop(conn_id, None)
+
+    def refresh_single_uds_data_source(self, conn_id, ds_id, collapse=False):
+        """Refresh/reconnect only the targeted UDS data source without reloading the whole UDS connection."""
+        if conn_id is None or ds_id is None:
+            return
+        all_sources = db.get_data_sources_by_connection(conn_id) or []
+        ds_data = next((s for s in all_sources if s.get("id") == ds_id), None)
+        if not ds_data:
+            return
+        conn_data = db.get_connection_by_id(conn_id) if hasattr(db, "get_connection_by_id") else None
+        if not conn_data and hasattr(self, "_uds_schema_cache") and conn_id in self._uds_schema_cache:
+            conn_data = self._uds_schema_cache[conn_id].get("conn_data")
+        if not conn_data:
+            conn_data = {"id": conn_id, "code": "UDS", "db_type": "uds"}
+
+        # Update only the matching node in Object Explorer (without rebuilding the whole tree)
+        def _update_explorer_item(parent_item=None):
+            root = self.model.invisibleRootItem() if parent_item is None else parent_item
+            for r in range(root.rowCount()):
+                ch = root.child(r, 0)
+                if not ch:
+                    continue
+                if ch.data(Qt.ItemDataRole.UserRole + 2) == "DATA_SOURCE" and ch.data(Qt.ItemDataRole.UserRole + 1) == ds_id:
+                    alias = ds_data.get("alias") or ds_data.get("short_name") or ds_data.get("source_name") or "source"
+                    dname = ds_data.get("display_name") or ds_data.get("name") or alias
+                    ch.setText(f"{dname} ({alias})" if alias and alias != dname else dname)
+                    updated = dict(ds_data)
+                    updated["type"] = "data_source"
+                    updated["conn_data"] = conn_data
+                    ch.setData(updated, Qt.ItemDataRole.UserRole)
+                    return True
+                if _update_explorer_item(ch):
+                    return True
+            return False
+
+        _update_explorer_item()
+
+        ds_label = ds_data.get("display_name") or ds_data.get("name") or "Data Source"
+        self.status.showMessage(f"Refreshing '{ds_label}'...", 3000)
+
+        # Spin the matching node in Database Schema if visible
+        schema_ds_item = None
+        if self._current_conn_id == conn_id and hasattr(self, "schema_model"):
+            for r in range(self.schema_model.rowCount()):
+                it = self.schema_model.item(r, 0)
+                if it and it.data(Qt.ItemDataRole.UserRole + 1) == ds_id:
+                    schema_ds_item = it
+                    break
+        if schema_ds_item is not None and hasattr(self, "_schema_spinner"):
+            self._schema_spinner.start(schema_ds_item)
+
+        worker = UDSSingleDataSourceWorker(conn_data, ds_data)
+        self._active_schema_workers.append(worker)
+
+        def _on_done(payload):
+            if worker in self._active_schema_workers:
+                self._active_schema_workers.remove(worker)
+            if hasattr(self, "_schema_spinner"):
+                self._schema_spinner.stop()
+            entry = payload.get("entry")
+            if not entry:
+                return
+            # Update only this source in _uds_schema_cache
+            if hasattr(self, "_uds_schema_cache") and conn_id in self._uds_schema_cache:
+                cached = self._uds_schema_cache[conn_id]
+                sources = cached.get("data_sources", [])
+                for idx, ex in enumerate(sources):
+                    if (ex.get("ds_data") or {}).get("id") == ds_id:
+                        sources[idx] = entry
+                        break
+            if self._current_conn_id == conn_id:
+                self.schema_loader.populate_single_uds_data_source(conn_data, entry, collapse=collapse)
+            self.status.showMessage(f"Data Source '{ds_label}' refreshed.", 3000)
+
+        def _on_err(msg):
+            if worker in self._active_schema_workers:
+                self._active_schema_workers.remove(worker)
+            if hasattr(self, "_schema_spinner"):
+                self._schema_spinner.stop()
+            self.status.showMessage(f"Error refreshing '{ds_label}': {msg}", 5000)
+
+        worker.signals.finished.connect(_on_done)
+        worker.signals.error.connect(_on_err)
+        self.thread_pool.start(worker)
 
     def _refresh_connection_subtree(self, item, conn_data, collapse=False):
         """Refresh schema for a specific connection.
@@ -425,6 +509,20 @@ class ConnectionManager(QWidget):
 
         display_name = item.text()
         node_type = item_data.get('type', '')
+
+        if node_type == 'data_source':
+            conn_id = item_data.get('connection_id') or self._current_conn_id
+            ds_id = item_data.get('id')
+            self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
+            return
+
+        if node_type == 'schema' and item_data.get('db_type') == 'uds':
+            ds_data = item_data.get('ds_data') or {}
+            conn_id = ds_data.get('connection_id') or self._current_conn_id
+            ds_id = ds_data.get('id')
+            if conn_id is not None and ds_id is not None:
+                self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
+                return
 
         # Spinner helper (sync ops: shows one frame; better than nothing)
         def _spin_and_reload(target_index, target_item):

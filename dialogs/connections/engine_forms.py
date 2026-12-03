@@ -29,12 +29,12 @@ from PySide6.QtWidgets import (
 
 import db
 from db.db_retrieval import get_groups_by_type
-from db.oracle_utils import (
-    build_oracle_dsn,
-    find_default_tns_admin_dir,
-    get_tns_names,
-)
 from ui.components import CompactButton, PasswordBox
+from ui.feature_flags import import_feature_symbol
+
+build_oracle_dsn = import_feature_symbol("connector_oracle", "db.oracle_utils", "build_oracle_dsn")
+find_default_tns_admin_dir = import_feature_symbol("connector_oracle", "db.oracle_utils", "find_default_tns_admin_dir")
+get_tns_names = import_feature_symbol("connector_oracle", "db.oracle_utils", "get_tns_names")
 
 
 def create_static_header(title: str) -> QWidget:

@@ -113,11 +113,11 @@ def _create_servicenow_views(
             conn.execute(raw_sql)
             return
 
-        # 0 rows returned by ServiceNow: create empty tables so SELECT returns headers
-        if dict_cols:
-            col_defs = [f"{_quote_ident(c['name'])} {_map_to_duckdb_type(c.get('type', 'STRING'))}" for c in dict_cols]
-        else:
-            col_defs = ['"sys_id" VARCHAR PRIMARY KEY', '"sys_created_on" TIMESTAMP', '"sys_updated_on" TIMESTAMP']
+        # 0 rows returned by ServiceNow: create empty tables from dictionary metadata so SELECT returns headers
+        if not dict_cols:
+            logger.warning("ServiceNow table '%s' returned 0 rows and no dictionary metadata; skipping view creation.", table_name)
+            return
+        col_defs = [f"{_quote_ident(c['name'])} {_map_to_duckdb_type(c.get('type', 'STRING'))}" for c in dict_cols]
         cols_clause = ", ".join(col_defs)
         for schema_name in ("main", "_sn_raw_vals"):
             q_sch, q_tbl = _quote_ident(schema_name), _quote_ident(table_name)

@@ -1,5 +1,5 @@
 #define MyAppName "Universal SQL Client"
-#define MyAppVersion "1.44.8"
+#define MyAppVersion "1.44.9"
 #define MyAppPublisher "Datafluent BD"
 #define MyAppURL "https://www.datafluent.team"
 #define MyAppExeName "Universal SQL Client.exe"
@@ -63,8 +63,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; PyInstaller output — includes all Python runtime, app code, assets, ui, pg_client, etc.
 Source: "dist\Universal SQL Client\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Databases folder (may contain writable user data; kept separate from PyInstaller output)
-Source: "databases\*"; DestDir: "{app}\databases"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Databases folder (bundle only hierarchy.db; runtime DuckDB caches/workspaces are excluded)
+Source: "databases\hierarchy.db"; DestDir: "{app}\databases"; Flags: ignoreversion
 ; Assets folder (icons, images; kept separate so icon paths resolve correctly at install time)
 Source: "assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 

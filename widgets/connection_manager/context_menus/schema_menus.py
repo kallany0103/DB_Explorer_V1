@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMenu
 
-from ui.feature_flags import is_feature_enabled
+from ui.feature_flags import import_feature_symbol, is_feature_enabled
 from widgets.connection_manager.menu_style import apply_menu_style
 from widgets.connection_manager.context_menus._helpers import (
     action,
@@ -26,7 +26,7 @@ from widgets.connection_manager.context_menus.scrollable_menu import (
 )
 from widgets.connection_manager.context_menus.mview_menus import MaterializedViewMenuBuilder
 from widgets.connection_manager.context_menus.trigger_menus import TriggerMenuBuilder
-from widgets.usql_tool.terminal_widget import open_usql_tool
+open_usql_tool = import_feature_symbol("terminal_psql", "widgets.usql_tool.terminal_widget", "open_usql_tool")
 
 class SchemaMenuBuilder:
     """Builds context menus for the Schema Tree."""
@@ -53,7 +53,7 @@ class SchemaMenuBuilder:
 
     # Entry point
 
-    def show(self, position, full_menu: bool = False, anchor_global=None):
+    def show(self, position, full_menu: bool = False, anchor_global=None, anchor_size=None):
         index = self.manager.schema_tree.indexAt(position)
         if not index.isValid():
             return
@@ -107,6 +107,7 @@ class SchemaMenuBuilder:
                 full_menu=full_menu,
                 position=position,
                 anchor_global=anchor_global,
+                anchor_size=anchor_size,
             )
         elif is_language:
             self._language_menu(menu, item, item_data, index)
@@ -291,8 +292,8 @@ class SchemaMenuBuilder:
         security_sub.addAction(act)
         return security_sub
 
-    def _create_view_data_submenu(self, parent_menu, item_data, display_name: str, is_servicenow: bool):
-        view_label = "View Data" if is_servicenow else "View/Edit Data"
+    def _create_view_data_submenu(self, parent_menu, item_data, display_name: str, read_only: bool):
+        view_label = "View Data" if read_only else "View/Edit Data"
         view_sub = standalone_menu(parent_menu, view_label, "mdi.table-eye")
         act_all = action(self.manager, "All Rows", "mdi.table-row")
         act_all.triggered.connect(
@@ -365,6 +366,7 @@ class SchemaMenuBuilder:
         full_menu: bool = False,
         position=None,
         anchor_global=None,
+        anchor_size=None,
     ):
         display_name = item.text()
         table_type   = item_data.get("table_type", "TABLE").upper()
@@ -372,9 +374,10 @@ class SchemaMenuBuilder:
         label        = "View" if is_view else "Table"
         db_type_lower = str(db_type or "").lower()
         is_servicenow = db_type_lower == "servicenow"
-        hide_pg_style_actions = db_type_lower in ("csv", "servicenow")
+        is_uds = db_type_lower == "uds"
+        hide_pg_style_actions = db_type_lower in ("csv", "servicenow", "uds")
 
-        view_sub = self._create_view_data_submenu(menu, item_data, display_name, is_servicenow)
+        view_sub = self._create_view_data_submenu(menu, item_data, display_name, is_servicenow or is_uds)
         query_act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
         query_act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item_data))
 
@@ -417,14 +420,6 @@ class SchemaMenuBuilder:
             else:
                 erd_act = None
 
-            if is_feature_enabled(self.manager, "unified_data_source"):
-                cross_source_act = action(self.manager, "Cross-Source Join Helper", "mdi.transit-connection-variant")
-                cross_source_act.triggered.connect(
-                    lambda: self.manager.connection_actions.open_cross_source_query_dialog(item_data, display_name)
-                )
-            else:
-                cross_source_act = None
-
             if is_feature_enabled(self.manager, "backup_restore"):
                 backup_act = action(self.manager, "Backup", "mdi.backup-restore")
                 backup_act.triggered.connect(
@@ -463,7 +458,7 @@ class SchemaMenuBuilder:
             )
         else:
             desc_act = quick_desc_act = prop_act = stat_act = scripts_sub = erd_act = None
-            cross_source_act = backup_act = restore_act = security_sub = None
+            backup_act = restore_act = security_sub = None
             truncate_act = truncate_cascade_act = drop_act = drop_cascade_act = None
 
         refresh_act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
@@ -505,6 +500,17 @@ class SchemaMenuBuilder:
             self._add_refresh_actions(menu, index)
             return
 
+        # UDS sources (read-only federated tables/views)
+        if is_uds:
+            menu.addAction(view_sub.menuAction())
+            menu.addSeparator()
+            menu.addAction(query_act)
+            menu.addSeparator()
+            menu.addAction(export_act)
+            menu.addAction(sql_sub.menuAction())
+            self._add_refresh_actions(menu, index)
+            return
+
         # Simple sources (e.g. CSV)
         if hide_pg_style_actions:
             menu.addAction(view_sub.menuAction())
@@ -537,8 +543,6 @@ class SchemaMenuBuilder:
             if erd_act:
                 full_actions.append(erd_act)
             full_actions.append(None)
-            if cross_source_act:
-                full_actions.append(cross_source_act)
             if backup_act:
                 full_actions.append(backup_act)
             if restore_act:
@@ -558,19 +562,9 @@ class SchemaMenuBuilder:
             full_actions.append(refresh_act)
             full_actions.append(reset_act)
 
-            # Adaptive max height based on screen (compact, never overflows)
-            screen = QApplication.primaryScreen()
-            avail_h = screen.availableGeometry().height() if screen else 800
-            max_scroll_h = max(200, min(250, int(avail_h * 0.35)))
-
-            scroll_widget = create_scrollable_action_widget(
-                menu, full_actions, max_height=max_scroll_h, min_width=260
-            )
-            menu.addAction(scroll_widget)
-            menu.inner_actions = full_actions  # type: ignore[attr-defined]
-
+            footer_sep = None
             if position is not None:
-                menu.addSeparator()
+                footer_sep = menu.addSeparator()
                 show_less_act = action(
                     self.manager,
                     "Show fewer options",
@@ -581,6 +575,34 @@ class SchemaMenuBuilder:
                     lambda _=False, m=menu: self.show(position, full_menu=False, anchor_global=m.pos())
                 )
                 menu.addAction(show_less_act)
+
+            # Adaptive max height based on screen (compact, never overflows),
+            # or match the original compact menu height when expanding from it.
+            screen = QApplication.primaryScreen()
+            avail_h = screen.availableGeometry().height() if screen else 800
+            max_scroll_h = max(200, min(250, int(avail_h * 0.35)))
+            if anchor_size is not None:
+                overhead_h = menu.sizeHint().height()
+                max_scroll_h = max(150, anchor_size.height() - overhead_h)
+
+            scroll_widget = create_scrollable_action_widget(
+                menu, full_actions, max_height=max_scroll_h, min_width=260
+            )
+            if footer_sep is not None:
+                menu.insertAction(footer_sep, scroll_widget)
+            else:
+                menu.addAction(scroll_widget)
+            if anchor_size is not None:
+                diff_h = anchor_size.height() - menu.sizeHint().height()
+                if diff_h != 0:
+                    scroll = scroll_widget.defaultWidget()
+                    scroll.setFixedHeight(max(150, scroll.minimumHeight() + diff_h))
+                    menu.removeAction(scroll_widget)
+                    if footer_sep is not None:
+                        menu.insertAction(footer_sep, scroll_widget)
+                    else:
+                        menu.addAction(scroll_widget)
+            menu.inner_actions = full_actions  # type: ignore[attr-defined]
 
         else:
             # Compact Progressive Disclosure: top-level primary actions
@@ -612,7 +634,9 @@ class SchemaMenuBuilder:
                     shortcut="Shift+F10",
                 )
                 see_all_act.triggered.connect(
-                    lambda _=False, m=menu: self.show(position, full_menu=True, anchor_global=m.pos())
+                    lambda _=False, m=menu: self.show(
+                        position, full_menu=True, anchor_global=m.pos(), anchor_size=m.size()
+                    )
                 )
                 menu.addAction(see_all_act)
 
@@ -621,6 +645,17 @@ class SchemaMenuBuilder:
 
 
     def _schema_node_menu(self, menu, item, item_data, db_type, schema_name, index):
+        if db_type == "uds":
+            self._add_query_tool_action(menu, item_data)
+            menu.addSeparator()
+            act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+            act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
+            menu.addAction(act)
+            act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
+            act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=True))
+            menu.addAction(act)
+            return
+
         create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
 
         act = action(self.manager, "Table", "mdi.table-plus")
@@ -1117,13 +1152,6 @@ class SchemaMenuBuilder:
     def _data_source_menu(self, menu, item, item_data, index):
         self._add_query_tool_action(menu, item_data)
 
-        if is_feature_enabled(self.manager, "unified_data_source"):
-            act = action(self.manager, "Create Unified View", "mdi.eye-plus")
-            act.triggered.connect(
-                lambda: self.manager.connection_actions.open_uds_virtual_view_dialog(item_data)
-            )
-            menu.addAction(act)
-
         act = action(self.manager, "Edit Data Source", "mdi.square-edit-outline")
         act.triggered.connect(
             lambda: self.manager.connection_dialogs.edit_data_source(item)
@@ -1141,11 +1169,4 @@ class SchemaMenuBuilder:
     # Unified Views Root (UDS)
 
     def _unified_views_root_menu(self, menu, item, item_data, index):
-        if is_feature_enabled(self.manager, "unified_data_source"):
-            act = action(self.manager, "Create Unified View", "mdi.eye-plus")
-            act.triggered.connect(
-                lambda: self.manager.connection_actions.open_uds_virtual_view_dialog(item_data)
-            )
-            menu.addAction(act)
-
         self._add_refresh_actions(menu, index)

@@ -271,7 +271,8 @@ class TreeHelpers:
     def _build_icon(self, level, code=""):
         """Create the QIcon for the given level/code. Called once per unique key."""
         if level == "DATA_SOURCE":
-            return get_icon("msc.server", color=COLOR_PRIMARY_BLUE)
+            svg_icon = self._load_engine_svg_icon(code)
+            return svg_icon if svg_icon is not None else get_icon("msc.server", color=COLOR_PRIMARY_BLUE)
         if level == "GROUP":
             return get_icon("msc.folder", color=COLOR_AMBER)
         if level == "GROUP_SCHEMAS":
@@ -328,6 +329,14 @@ class TreeHelpers:
             return get_icon("msc.account", color=COLOR_SLATE)
 
         # TYPE-level — SVG file icon
+        svg_icon = self._load_engine_svg_icon(code)
+        if svg_icon is not None:
+            return svg_icon
+        base_dir = sys._MEIPASS if hasattr(sys, '_MEIPASS') else os.path.abspath(".")
+        return QIcon(os.path.join(base_dir, "assets/database.svg"))
+
+    @staticmethod
+    def _load_engine_svg_icon(code: str) -> QIcon | None:
         icon_map = {
             "POSTGRES":    "assets/postgresql.svg",
             "SQLITE":      "assets/sqlite.svg",
@@ -337,15 +346,16 @@ class TreeHelpers:
             "SERVICENOW":  "assets/servicenow.svg",
             "UDS":         "assets/unified_data_source.svg",
             "CSV":         "assets/csv.svg",
+            "FILE":        "assets/csv.svg",
+            "FLAT_FILE":   "assets/csv.svg",
             "EXCEL":       "assets/excel.svg",
             "XLSX":        "assets/excel.svg",
         }
-        icon_path = icon_map.get(code, "assets/database.svg")
-        if hasattr(sys, '_MEIPASS'):
-            abs_icon_path = os.path.join(sys._MEIPASS, icon_path)
-        else:
-            abs_icon_path = os.path.join(os.path.abspath("."), icon_path)
-        return QIcon(abs_icon_path)
+        icon_path = icon_map.get(code)
+        if not icon_path:
+            return None
+        base_dir = sys._MEIPASS if hasattr(sys, '_MEIPASS') else os.path.abspath(".")
+        return QIcon(os.path.join(base_dir, icon_path))
 
 
 

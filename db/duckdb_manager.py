@@ -6,9 +6,13 @@ import json
 import os
 import re
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 import duckdb
+
+from db.connection_lock import ThreadSafeConnectionProxy
 
 
 class _ServiceNowConnectionProxy:
@@ -41,10 +45,20 @@ def _sanitize_table_name(filename: str) -> str:
     return sanitized or "table_data"
 
 
+def _read_xlsx_sheet_names(fpath: Path) -> list[str]:
+    """Return worksheet names from an .xlsx/.xlsm archive without openpyxl."""
+    with zipfile.ZipFile(fpath, "r") as zf:
+        root = ET.fromstring(zf.read("xl/workbook.xml"))
+    return [
+        name
+        for elem in root.iter()
+        if elem.tag == "sheet" or elem.tag.endswith("}sheet")
+        if (name := elem.attrib.get("name"))
+    ]
+
+
 def _discover_excel_sheets(path_str: str) -> list[tuple[str, str, str]]:
     """Return ``(view_name, resolved_file_path, sheet_name)`` tuples for an Excel file or folder."""
-    import openpyxl
-
     if not path_str or not os.path.exists(path_str):
         raise FileNotFoundError(f"Excel path not found: {path_str}")
 
@@ -70,11 +84,7 @@ def _discover_excel_sheets(path_str: str) -> list[tuple[str, str, str]]:
 
     for fpath in excel_files:
         resolved = str(fpath.resolve())
-        wb = openpyxl.load_workbook(resolved, read_only=True, data_only=True)
-        try:
-            sheets = list(wb.sheetnames)
-        finally:
-            wb.close()
+        sheets = _read_xlsx_sheet_names(fpath)
 
         file_stem = _sanitize_table_name(fpath.name)
         for sheet in sheets:
@@ -172,7 +182,7 @@ class DuckDBManager:
                             )
                         except Exception:
                             pass
-        return conn
+        return ThreadSafeConnectionProxy(conn)
 
     @staticmethod
     def get_servicenow_duckdb_path(conn_id: str | int) -> str:
@@ -207,8 +217,8 @@ class DuckDBManager:
                 "SELECT 1 FROM information_schema.schemata WHERE schema_name = '_sn_raw_vals'"
             ).fetchone()
             if has_raw_schema:
-                return _ServiceNowConnectionProxy(conn, "_sn_raw_vals")
-        return conn
+                return ThreadSafeConnectionProxy(_ServiceNowConnectionProxy(conn, "_sn_raw_vals"))
+        return ThreadSafeConnectionProxy(conn)
 
     # ------------------------------------------------------------------
     # Unified Data Source (UDS) Embedded Workspace Management
@@ -456,10 +466,10 @@ class DuckDBManager:
             try:
                 if source_type in ("CSV", "FILE", "FLAT_FILE"):
                     DuckDBManager._mount_csv_into_uds(conn, alias, ds)
-                    mode_label = "File Source"
+                    mode_label = "Local File"
                 elif source_type in ("EXCEL", "XLSX"):
                     DuckDBManager._mount_excel_into_uds(conn, alias, ds)
-                    mode_label = "File Source"
+                    mode_label = "Local File"
                 elif source_type in ("ORACLE", "ORACLE_DB"):
                     if sync_mode == "cached":
                         conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{alias}"')
@@ -469,20 +479,47 @@ class DuckDBManager:
                         ).fetchone()[0]
                         if existing_cnt == 0 and ds.get("selected_tables"):
                             DuckDBManager.refresh_uds_oracle_cache(conn, ds)
-                        mode_label = "Snapshot"
+                        mode_label = "Cached"
                     else:
                         for stmt in DuckDBManager.build_attach_sql(ds, mask_passwords=False):
                             for sub in [s.strip() for s in stmt.split(";") if s.strip() and not s.strip().startswith("--")]:
                                 conn.execute(sub)
-                        mode_label = "Direct"
+                        mode_label = "Live"
                 elif source_type == "SERVICENOW":
                     linked_id = ds.get("linked_connection_id") or ds.get("id") or "default"
                     sn_path = DuckDBManager.get_servicenow_duckdb_path(linked_id)
+                    selected_tbls = [
+                        (t.get("table") or t.get("name") or t.get("table_name") or "").strip().lower()
+                        for t in (ds.get("selected_tables") or [])
+                        if isinstance(t, dict)
+                    ]
+                    selected_tbls = [t for t in selected_tbls if t]
+
+                    if selected_tbls:
+                        from db.servicenow_dlt import get_synced_tables, sync_servicenow_table
+                        synced = {t.lower() for t in get_synced_tables(sn_path)} if os.path.exists(sn_path) else set()
+                        missing = [t for t in selected_tbls if t not in synced]
+                        if missing:
+                            sn_cfg = dict(ds)
+                            sn_cfg["id"] = linked_id
+                            for tbl_name in missing:
+                                sync_servicenow_table(sn_cfg, tbl_name)
+                    elif not os.path.exists(sn_path):
+                        if sync_mode == "cached":
+                            raise FileNotFoundError(f"ServiceNow cache not synced yet: {sn_path}")
+                        from db.servicenow_metadata import test_servicenow_connection
+                        ok, msg = test_servicenow_connection(ds)
+                        if not ok:
+                            raise ConnectionError(msg)
+                        os.makedirs(os.path.dirname(sn_path), exist_ok=True)
+                        tmp_sn = duckdb.connect(sn_path)
+                        tmp_sn.close()
+
                     if not os.path.exists(sn_path):
                         raise FileNotFoundError(f"ServiceNow cache not synced yet: {sn_path}")
                     esc_path = DuckDBManager._escape_sql_literal(sn_path)
                     conn.execute(f'ATTACH \'{esc_path}\' AS "{alias}" (READ_ONLY)')
-                    mode_label = "Snapshot" if sync_mode == "cached" else "Direct"
+                    mode_label = "Cached" if sync_mode == "cached" else "Live"
                 elif source_type == "SQLITE":
                     db_path = ds.get("db_path") or ds.get("file_path") or ""
                     if not db_path or not os.path.exists(db_path):
@@ -490,12 +527,12 @@ class DuckDBManager:
                     for stmt in DuckDBManager.build_attach_sql(ds, mask_passwords=False):
                         for sub in [s.strip() for s in stmt.split(";") if s.strip() and not s.strip().startswith("--")]:
                             conn.execute(sub)
-                    mode_label = "Direct"
+                    mode_label = "Local File"
                 else:
                     for stmt in DuckDBManager.build_attach_sql(ds, mask_passwords=False):
                         for sub in [s.strip() for s in stmt.split(";") if s.strip() and not s.strip().startswith("--")]:
                             conn.execute(sub)
-                    mode_label = "Snapshot" if sync_mode == "cached" else "Direct"
+                    mode_label = "Live"
 
                 statuses[alias] = {
                     "ok": True,
@@ -511,7 +548,7 @@ class DuckDBManager:
                     "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
                 }
 
-        return conn, statuses
+        return ThreadSafeConnectionProxy(conn), statuses
 
     @staticmethod
     def refresh_uds_oracle_cache(

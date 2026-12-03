@@ -430,18 +430,13 @@ class ConnectionDialogs:
 
         new_data = dialog.getData()
         try:
+            ds_id = ds_data.get("id")
             db.update_data_source(
-                ds_data.get("id"),
+                ds_id,
                 new_data,
             )
-            self.manager.invalidate_uds_cache(conn_id)
-            self.manager._save_tree_expansion_state()
-            self.manager.load_data()
-            self.manager._restore_tree_expansion_state()
             self.manager.refresh_all_comboboxes()
-            current_index = self.manager.tree.currentIndex()
-            if current_index.isValid():
-                self.manager.item_clicked(current_index, skip_restore=False)
+            self.manager.refresh_single_uds_data_source(conn_id, ds_id)
             self.manager.status.showMessage(f"Data Source '{new_data.get('name')}' updated.", 4000)
         except Exception as e:
             QMessageBox.critical(self.manager, "Error", f"Failed to update data source:\n{e}")
