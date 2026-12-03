@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -18,33 +19,6 @@ SERVICENOW_DICTIONARY_TABLE = "sys_dictionary"
 SERVICENOW_CONNECTIVITY_PROBES: Tuple[str, ...] = ("sys_db_object", "incident")
 _MAX_COLUMN_PAGE_SIZE = 1000
 _MAX_COLUMN_PAGES = 5
-
-# Standard core ServiceNow tables to always guarantee in discovery
-CORE_SERVICENOW_TABLES: List[Tuple[str, str]] = [
-    ("incident", "Incident"),
-    ("incident_task", "Incident Task"),
-    ("problem", "Problem"),
-    ("problem_task", "Problem Task"),
-    ("change_request", "Change Request"),
-    ("change_task", "Change Task"),
-    ("task", "Task"),
-    ("sys_user", "User"),
-    ("sys_user_group", "User Group"),
-    ("sys_user_grmember", "Group Member"),
-    ("sys_user_role", "User Role"),
-    ("cmdb_ci", "Configuration Item"),
-    ("cmdb_ci_server", "Server"),
-    ("cmdb_ci_database", "Database"),
-    ("sc_request", "Request"),
-    ("sc_req_item", "Requested Item"),
-    ("sc_task", "Catalog Task"),
-    ("kb_knowledge", "Knowledge Article"),
-    ("sys_audit", "Audit Log"),
-    ("syslog", "System Log"),
-    ("sys_dictionary", "Dictionary Entry"),
-    ("sys_db_object", "Table Definition"),
-    ("sys_attachment", "Attachment"),
-]
 
 # Common ServiceNow table inheritance shortcuts (unknown tables resolve dynamically via sys_db_object)
 _KNOWN_PARENT_TABLES: Dict[str, str] = {
@@ -169,8 +143,10 @@ def _fetch_oauth_token(
         raise ValueError(f"OAuth authentication failed (HTTP {resp.status_code}): {err_msg}")
 
 
-def _build_client(conn_data: Dict[str, Any], timeout: float = 15.0) -> Tuple[httpx.Client, str, str]:
-    """Create an authenticated httpx.Client plus normalized base URL and Table API prefix."""
+def _prepare_client_config(
+    conn_data: Dict[str, Any], timeout: float = 15.0
+) -> Tuple[Tuple[str, str] | None, Dict[str, str], str, str]:
+    """Resolve auth, headers, normalized instance URL, and API path for ServiceNow."""
     instance_url = _normalize_instance_url(conn_data.get("instance_url") or "")
     if not instance_url:
         raise ValueError("ServiceNow instance URL is required.")
@@ -195,13 +171,33 @@ def _build_client(conn_data: Dict[str, Any], timeout: float = 15.0) -> Tuple[htt
         if user or password:
             auth = (user, password)
 
+    api_path = conn_data.get("table_api_path") or SERVICENOW_TABLE_API_PATH
+    return auth, headers, instance_url, api_path
+
+
+def _build_client(conn_data: Dict[str, Any], timeout: float = 15.0) -> Tuple[httpx.Client, str, str]:
+    """Create an authenticated httpx.Client plus normalized base URL and Table API prefix."""
+    auth, headers, instance_url, api_path = _prepare_client_config(conn_data, timeout=timeout)
     client = httpx.Client(
         auth=auth,
         headers=headers,
         timeout=timeout,
         verify=False,  # Allow corporate enterprise self-signed certificates
     )
-    api_path = conn_data.get("table_api_path") or SERVICENOW_TABLE_API_PATH
+    return client, instance_url, api_path
+
+
+def _build_async_client(
+    conn_data: Dict[str, Any], timeout: float = 15.0
+) -> Tuple[httpx.AsyncClient, str, str]:
+    """Create an authenticated httpx.AsyncClient plus normalized base URL and Table API prefix."""
+    auth, headers, instance_url, api_path = _prepare_client_config(conn_data, timeout=timeout)
+    client = httpx.AsyncClient(
+        auth=auth,
+        headers=headers,
+        timeout=timeout,
+        verify=False,
+    )
     return client, instance_url, api_path
 
 
@@ -313,35 +309,56 @@ def fetch_servicenow_tables(conn_data: Dict[str, Any], limit: int = 5000) -> Lis
                     pass
 
             if resp.status_code == 200:
-                for item in resp.json().get("result", []):
-                    name = _extract_str(item.get("name")).strip()
-                    label = _extract_str(item.get("label"), default=name).strip()
-                    if name:
-                        table_map[name] = label
-                if not table_map:
-                    table_map = {name: label for name, label in CORE_SERVICENOW_TABLES}
-            else:
-                # sys_db_object catalog may be restricted or warming up; probe incident to see if instance is alive
-                probe_url = build_table_api_url(base_url, "incident", api_path=api_path)
-                try:
-                    probe_resp = client.get(probe_url, params=_table_query_params(limit=1))
-                    if probe_resp.status_code == 200:
-                        logger.info(
-                            "sys_db_object unavailable (%s), using core ServiceNow table set for %s",
-                            resp.status_code,
-                            base_url,
+                def _collect_tables(items: List[Dict[str, Any]]) -> None:
+                    for item in items:
+                        name = _extract_str(item.get("name")).strip()
+                        label = _extract_str(item.get("label"), default=name).strip()
+                        if name:
+                            table_map[name] = label
+
+                first_batch = resp.json().get("result", [])
+                _collect_tables(first_batch)
+
+                # Paginate if the first page hit a large/capped size (ServiceNow instances often have 6k-15k tables)
+                if len(first_batch) >= 1000:
+                    offset = len(first_batch)
+                    for _ in range(4):
+                        page_params = _table_query_params(
+                            limit=limit,
+                            fields="name,label",
+                            query="nameISNOTEMPTY^ORDERBYname",
+                            offset=offset,
                         )
-                        table_map = {name: label for name, label in CORE_SERVICENOW_TABLES}
-                    else:
-                        raise ConnectionError(
-                            _format_servicenow_error_message(base_url, resp.status_code, resp.text)
-                        )
-                except ConnectionError:
-                    raise
-                except Exception:
-                    raise ConnectionError(
-                        _format_servicenow_error_message(base_url, resp.status_code, resp.text)
+                        page_resp = client.get(url, params=page_params)
+                        if page_resp.status_code != 200:
+                            break
+                        batch = page_resp.json().get("result", [])
+                        if not batch:
+                            break
+                        _collect_tables(batch)
+                        offset += len(batch)
+                        if len(batch) < len(first_batch):
+                            break
+
+                    # Explicitly fetch custom u_ / x_ tables (they sort last alphabetically and can be cut off)
+                    custom_params = _table_query_params(
+                        limit=limit,
+                        fields="name,label",
+                        query="nameSTARTSWITHu_^ORnameSTARTSWITHx_^ORDERBYname",
                     )
+                    custom_resp = client.get(url, params=custom_params)
+                    if custom_resp.status_code == 200:
+                        _collect_tables(custom_resp.json().get("result", []))
+
+                if not table_map:
+                    raise ConnectionError(
+                        f"No tables returned from ServiceNow sys_db_object on {base_url}. "
+                        "Verify that your account has read access to sys_db_object."
+                    )
+            else:
+                raise ConnectionError(
+                    _format_servicenow_error_message(base_url, resp.status_code, resp.text)
+                )
     except ConnectionError:
         raise
     except Exception as exc:
@@ -388,10 +405,103 @@ def _resolve_dynamic_hierarchy(
     return chain
 
 
+async def _resolve_dynamic_hierarchy_async(
+    client: httpx.AsyncClient,
+    base_url: str,
+    table_name: str,
+    api_path: str = SERVICENOW_TABLE_API_PATH,
+) -> List[str]:
+    """Walk ServiceNow sys_db_object.super_class chain asynchronously."""
+    chain = _get_table_hierarchy(table_name)
+    if len(chain) > 1:
+        return chain
+    base_tables = {"task", "cmdb_ci", "sys_user", "sys_user_group", SERVICENOW_DICTIONARY_TABLE, SERVICENOW_CATALOG_TABLE}
+    current = table_name.lower()
+    if current in base_tables:
+        return chain
+
+    url = build_table_api_url(base_url, SERVICENOW_CATALOG_TABLE, api_path=api_path)
+    for _ in range(5):
+        try:
+            resp = await client.get(
+                url,
+                params=_table_query_params(limit=1, fields="super_class.name", query=f"name={current}"),
+            )
+            if resp.status_code != 200:
+                break
+            rows = resp.json().get("result", [])
+            parent = _extract_str(rows[0].get("super_class.name")).strip().lower() if rows else ""
+            if not parent or parent in chain:
+                break
+            chain.extend(p for p in _get_table_hierarchy(parent) if p not in chain)
+            current = chain[-1]
+        except Exception:
+            break
+    return chain
+
+
+def _append_column_batch(
+    batch: List[Dict[str, Any]],
+    columns: List[Dict[str, Any]],
+    seen_columns: set[str],
+) -> None:
+    for row in batch:
+        col_name = _extract_str(row.get("element")).strip()
+        if col_name and col_name not in seen_columns:
+            seen_columns.add(col_name)
+            columns.append({
+                "name": col_name,
+                "label": _extract_str(row.get("column_label"), default=col_name).strip(),
+                "type": _extract_str(row.get("internal_type"), default="").upper().strip(),
+                "reference": _extract_str(row.get("reference")).strip(),
+                "pk": col_name == "sys_id",
+            })
+
+
+async def fetch_servicenow_columns_async(
+    conn_data: Dict[str, Any], table_name: str
+) -> List[Dict[str, Any]]:
+    """Fetch column metadata concurrently across dictionary pages using httpx.AsyncClient."""
+    columns: List[Dict[str, Any]] = []
+    seen_columns: set[str] = set()
+
+    client, base_url, api_path = _build_async_client(conn_data, timeout=20.0)
+    async with client:
+        chain = await _resolve_dynamic_hierarchy_async(client, base_url, table_name, api_path=api_path)
+        chain_query = f"nameIN{','.join(chain)}^elementISNOTEMPTY"
+        url = build_table_api_url(base_url, SERVICENOW_DICTIONARY_TABLE, api_path=api_path)
+
+        async def _get_page(page_idx: int) -> List[Dict[str, Any]]:
+            params = _table_query_params(
+                limit=_MAX_COLUMN_PAGE_SIZE,
+                fields="name,element,column_label,internal_type,reference",
+                query=chain_query,
+                offset=page_idx * _MAX_COLUMN_PAGE_SIZE,
+            )
+            resp = await client.get(url, params=params)
+            if resp.status_code != 200:
+                clean_msg = _format_servicenow_error_message(base_url, resp.status_code, resp.text)
+                logger.warning("ServiceNow column dictionary for %s: %s", table_name, clean_msg)
+                return []
+            return resp.json().get("result", [])
+
+        first_batch = await _get_page(0)
+        _append_column_batch(first_batch, columns, seen_columns)
+
+        if len(first_batch) >= _MAX_COLUMN_PAGE_SIZE and _MAX_COLUMN_PAGES > 1:
+            remaining_batches = await asyncio.gather(
+                *(_get_page(page_idx) for page_idx in range(1, _MAX_COLUMN_PAGES))
+            )
+            for batch in remaining_batches:
+                _append_column_batch(batch, columns, seen_columns)
+
+    return columns
+
+
 def fetch_servicenow_columns(conn_data: Dict[str, Any], table_name: str) -> List[Dict[str, Any]]:
     """Fetch column metadata from sys_dictionary for a table and its inheritance chain."""
     columns: List[Dict[str, Any]] = []
-    seen_columns = set()
+    seen_columns: set[str] = set()
 
     try:
         client, base_url, api_path = _build_client(conn_data, timeout=20.0)
@@ -415,17 +525,7 @@ def fetch_servicenow_columns(conn_data: Dict[str, Any], table_name: str) -> List
                     break
 
                 batch = resp.json().get("result", [])
-                for row in batch:
-                    col_name = _extract_str(row.get("element")).strip()
-                    if col_name and col_name not in seen_columns:
-                        seen_columns.add(col_name)
-                        columns.append({
-                            "name": col_name,
-                            "label": _extract_str(row.get("column_label"), default=col_name).strip(),
-                            "type": _extract_str(row.get("internal_type"), default="string").upper().strip(),
-                            "reference": _extract_str(row.get("reference")).strip(),
-                            "pk": col_name == "sys_id",
-                        })
+                _append_column_batch(batch, columns, seen_columns)
 
                 if len(batch) < _MAX_COLUMN_PAGE_SIZE:
                     break
