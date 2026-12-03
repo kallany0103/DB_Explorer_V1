@@ -262,13 +262,6 @@ def get_servicenow_schema(conn_info, table_name=None):
                 ref = c.get("reference")
                 if ref:
                     foreign_keys.append({"from": c["name"], "table": ref, "to": "sys_id"})
-        else:
-            columns = [
-                {"name": "sys_id", "type": "STRING", "pk": True},
-                {"name": "number", "type": "STRING", "pk": False},
-                {"name": "short_description", "type": "STRING", "pk": False},
-                {"name": "sys_created_on", "type": "TIMESTAMP", "pk": False},
-            ]
 
         schema_data[table] = {
             "table": table,

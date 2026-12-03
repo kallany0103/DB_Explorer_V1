@@ -1,5 +1,8 @@
+import re
+
 from db.type_utils import normalize_type
 from db.query_context import resolve_writable_table_context
+from db.servicenow_metadata import fetch_servicenow_columns
 
 
 PG_COMMON_OID_MAP = {
@@ -377,6 +380,57 @@ def _resolve_duckdb_column_specs(description):
     return specs
 
 
+_SERVICENOW_COL_CACHE = {}
+
+
+def _resolve_servicenow_column_specs(conn_data, query, description):
+    """Resolve real column types from ServiceNow sys_dictionary; leave blank if unknown."""
+    col_meta_map = {}
+    if isinstance(conn_data, dict) and conn_data.get("instance_url") and query:
+        table_name = ""
+        try:
+            ctx = resolve_writable_table_context(query)
+            if ctx and ctx.get("table_name"):
+                table_name = ctx["table_name"]
+        except Exception:
+            pass
+
+        if not table_name:
+            m = re.search(r"\bFROM\s+(?:[A-Za-z0-9_]+\.)?([A-Za-z0-9_]+)\b", query, re.IGNORECASE)
+            if m:
+                table_name = m.group(1)
+
+        if table_name:
+            cache_key = (conn_data.get("instance_url", "").rstrip("/").lower(), table_name.lower())
+            cached = _SERVICENOW_COL_CACHE.get(cache_key)
+            if cached is None:
+                try:
+                    sn_cols = fetch_servicenow_columns(conn_data, table_name)
+                    if sn_cols:
+                        cached = {c["name"].lower(): c for c in sn_cols if c.get("name")}
+                        _SERVICENOW_COL_CACHE[cache_key] = cached
+                except Exception:
+                    cached = None
+            if cached:
+                col_meta_map = cached
+
+    specs = []
+    for desc in description:
+        name = _description_value(desc, "name", 0, "")
+        meta = col_meta_map.get(name.lower())
+        if meta:
+            sn_type = meta.get("type") or ""
+            dtype = normalize_type(sn_type) if sn_type else ""
+            spec = _default_column_spec(name, dtype)
+            spec["pk"] = bool(meta.get("pk", False))
+            spec["fk"] = bool(meta.get("reference"))
+        else:
+            spec = _default_column_spec(name, "")
+        spec["read_only"] = True
+        specs.append(spec)
+    return specs
+
+
 def resolve_column_specs(code, conn, conn_data, query, description):
     columns = [_description_value(desc, "name", 0, "") for desc in description]
     code_upper = (code or "").upper()
@@ -387,7 +441,9 @@ def resolve_column_specs(code, conn, conn_data, query, description):
         specs = _resolve_sqlite_column_specs(conn, query, description)
     elif code_upper in ("ORACLE", "ORACLE_DB", "ORACLE_FA"):
         specs = _resolve_oracle_column_specs(conn, query, description)
-    elif code_upper in ("UDS", "CSV", "SERVICENOW"):
+    elif code_upper == "SERVICENOW":
+        specs = _resolve_servicenow_column_specs(conn_data, query, description)
+    elif code_upper in ("UDS", "CSV"):
         specs = _resolve_duckdb_column_specs(description)
     else:
         specs = [_default_column_spec(name) for name in columns]
