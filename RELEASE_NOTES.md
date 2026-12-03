@@ -1,8 +1,30 @@
 # Release Notes — Universal SQL Client
 
-## [v1.44.8] — Latest Update
+## [v1.44.9] — Latest Update
 
-### 📅 Last Update
+###  Last Update
+December 2, 2026
+
+### Features & Fixes in Last Update
+- **Unified Data Source (UDS) — Major Expansion**:
+  - Redesigned the **UDS Connection Dialog** as a split-pane workspace with a **UDS Data Source Editor & Schema Picker** for managing multiple data sources in one virtual workspace.
+  - Added dedicated **Data Source Configuration Dialogs** for **PostgreSQL**, **Oracle**, **SQLite**, **CSV/Excel**, and **ServiceNow**, with confirmation on data source removal.
+  - Added **UDS Virtual Views** and an upgraded **Cross-Source Query** workflow for joining tables across heterogeneous databases and files.
+  - Integrated the **DuckDB CLI** into the **USQL Interactive Terminal** for direct DuckDB/UDS command-line querying.
+- **ServiceNow Discovery, Metadata & Limit Improvements**:
+  - Added `sysparm_offset` pagination and explicit `u_` / `x_` custom table queries on `sys_db_object` so custom ServiceNow tables are always discovered on large instances.
+  - Removed hardcoded fallback tables and fake column lists/types so inaccessible or empty `sys_db_object` responses surface clear errors.
+  - Resolved real `sys_dictionary` column data types for both **Result Grid** headers and **UDS** table details (instead of showing DuckDB `VARCHAR`).
+  - Removed the hardcoded `1000` row limit override in ServiceNow worksheet tabs so they honor your configured default row limit (including `No Limit`).
+- **Session & Workspace Persistence**:
+  - Fixed `SessionState` validation and session restore to persist `saved_selection_info` and `current_conn_id`, restoring both the **Object Explorer** selection and the **Database Schema** tree on restart.
+  - Refined **File / Window** menus (`Close` / `Close All` under Window, `Exit` under File), **SQL Optimizer** dialogs, **ERD**, **Dashboard**, and **Results Grid** CRUD handling.
+
+---
+
+## [v1.44.8] — Previous Update
+
+### Last Update
 November 25, 2026
 
 ### Features & Fixes in Last Update
@@ -15,7 +37,7 @@ November 25, 2026
 
 ## [v1.44.7] — Previous Update
 
-### 📅 Last Update
+###  Last Update
 November 19, 2026
 
 ### Features & Fixes in Last Update
@@ -31,7 +53,7 @@ November 19, 2026
 
 ## [v1.44.4] — Previous Update
 
-### 📅 Last Update
+### Last Update
 October 31, 2026
 
 ### Features & Fixes in Last Update
@@ -48,7 +70,7 @@ October 31, 2026
 
 ## [v1.44.0] — Latest Update
 
-### 📅 Last Update
+### Last Update
 October 15, 2026
 
 ### Features Added in Last Update

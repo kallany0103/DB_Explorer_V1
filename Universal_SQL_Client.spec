@@ -1,4 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
+import ast
+import pathlib
 from PyInstaller.utils.hooks import collect_all
 
 from features import ENABLED_FEATURES
@@ -50,7 +52,7 @@ def excluded_modules_for_disabled_features(enabled_features: dict[str, bool]) ->
         'connector_oracle': ['oracledb', 'db.oracle_utils', 'dialogs.connections.oracle_dialog', 'dialogs.connections.oracle_ds_dialog', 'dialogs.connections.sqlnet_editor_dialog', 'utils.oracle_connection_tester'],
         'connector_servicenow': ['dlt', 'db.servicenow_dlt', 'db.servicenow_metadata', 'dialogs.connections.servicenow_dialog', 'dialogs.connections.servicenow_ds_dialog'],
         'connector_csv': ['dialogs.connections.csv_dialog', 'dialogs.connections.csv_ds_dialog'],
-        'unified_data_source': ['dialogs.connections.uds_dialog', 'dialogs.cross_source_query_dialog', 'dialogs.uds_virtual_view_dialog'],
+        'unified_data_source': ['dialogs.connections.uds_dialog', 'dialogs.cross_source_query_dialog'],
         'ai_assistant': ['widgets.ai_assistant'],
         'sql_optimizer': ['db.optimizer', 'workers.optimizer_worker', 'widgets.worksheet.optimize_dialog', 'widgets.worksheet.batch_optimize_dialog', 'widgets.worksheet.plan_diff_view'],
         'erd_designer': ['widgets.erd'],
@@ -74,8 +76,32 @@ def excluded_modules_for_disabled_features(enabled_features: dict[str, bool]) ->
     return sorted(set(excludes))
 
 
+def _discover_import_feature_symbols() -> list[tuple[str, str]]:
+    """AST-scan project .py files for import_feature_symbol(feature_key, module_path, ...)."""
+    skip_dirs = {'venv', '.venv', 'build', 'dist', 'tests', '__pycache__', '.git'}
+    discovered: list[tuple[str, str]] = []
+    for py_file in pathlib.Path('.').rglob('*.py'):
+        if any(part in skip_dirs for part in py_file.parts):
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            fn_name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else None)
+            if fn_name == 'import_feature_symbol' and len(node.args) >= 2:
+                arg0, arg1 = node.args[0], node.args[1]
+                if isinstance(arg0, ast.Constant) and isinstance(arg1, ast.Constant):
+                    discovered.append((str(arg0.value), str(arg1.value)))
+    return discovered
+
+
 def hiddenimports_for_enabled_features(enabled_features: dict[str, bool]) -> list[str]:
     """Return dynamically imported modules (via import_feature_symbol) for enabled features."""
+    # Third-party / sub-driver hidden imports not referenced via import_feature_symbol
     feature_hidden_map: dict[str, list[str]] = {
         'connector_postgres': ['psycopg2'],
         'connector_servicenow': [
@@ -83,45 +109,26 @@ def hiddenimports_for_enabled_features(enabled_features: dict[str, bool]) -> lis
             'dlt.destinations.impl.duckdb.factory',
             'dlt.sources.rest_api',
         ],
-        'unified_data_source': [
-            'dialogs.connections.uds_dialog',
-            'dialogs.uds_virtual_view_dialog',
-        ],
-        'ai_assistant': ['widgets.ai_assistant'],
-        'erd_designer': ['widgets.erd', 'widgets.erd.widget'],
-        'workspace_dashboard': ['widgets.dashboard'],
-        'object_inspector': [
-            'widgets.inspector.properties_view',
-            'widgets.inspector.statistics_view',
-        ],
-        'terminal_psql': [
-            'widgets.usql_tool.terminal_widget',
-            'widgets.psql_tool.discovery',
-        ],
-        'terminal_sqlplus': ['widgets.sqlplus_tool.discovery'],
-        'auth_sso': [
-            'widgets.login_dialog',
-            'ui.account_menu',
-            'auth.session',
-            'workers.google_login_worker',
-        ],
     }
     extra: list[str] = []
     for key, modules in feature_hidden_map.items():
         if _is_enabled(key):
             extra.extend(modules)
+    for feature_key, module_path in _discover_import_feature_symbols():
+        if _is_enabled(feature_key):
+            extra.append(module_path)
     return list(dict.fromkeys(extra))
 
 
 datas = [
     ('assets', 'assets'),
-    ('databases', 'databases'),
+    ('databases/hierarchy.db', 'databases'),
+    ('tools/duckdb', 'tools/duckdb'),
     ('ui', 'ui'),
 ]
 binaries = []
 hiddenimports = [
-    'pandas',
-    'openpyxl',
+    'xlsxwriter',
     'sqlglot',
     'keyring.backends.Windows',
     'PySide6.QtSvg',
@@ -133,6 +140,7 @@ datas += _pkg_datas
 binaries += _pkg_binaries
 hiddenimports += _pkg_hidden
 excludes = excluded_modules_for_disabled_features(ENABLED_FEATURES)
+excludes.extend(['pandas', 'openpyxl'])
 
 a = Analysis(
     ['main.py'],
