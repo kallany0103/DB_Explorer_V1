@@ -176,6 +176,15 @@ def _fetch_db_words(conn_data):
 
             return schemas, tables, schema_tables, table_columns
 
+        elif code in ("EXCEL", "XLSX"):
+            schema = db.get_excel_schema(conn_data)
+            tables = sorted(schema.keys())
+            table_columns = {
+                tbl.lower(): [col["name"] for col in info.get("columns", [])]
+                for tbl, info in schema.items()
+            }
+            return [], tables, {}, table_columns
+
         elif code == "CSV":
             path = conn_data.get("db_path", "")
             if not path or not os.path.isdir(path):
@@ -326,6 +335,13 @@ def fetch_columns(conn_data, table_name):
             rows = cur.fetchall()
             db.return_pooled_postgres_connection(conn_data, conn=pg_conn)
             return [r[0] for r in rows]
+
+        elif code in ("EXCEL", "XLSX"):
+            schema = db.get_excel_schema(conn_data)
+            for tbl, info in schema.items():
+                if tbl.lower() == table_name.lower():
+                    return [col["name"] for col in info.get("columns", [])]
+            return []
 
         elif code == "CSV":
             path = conn_data.get("db_path", "")
