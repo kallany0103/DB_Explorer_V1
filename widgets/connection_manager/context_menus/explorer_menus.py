@@ -64,6 +64,10 @@ class ExplorerMenuBuilder:
             act = action(self.manager, "New CSV Connection", "mdi.file-plus-outline")
             act.triggered.connect(lambda: self.manager.connection_dialogs.add_csv_connection(item))
             menu.addAction(act)
+        elif code == 'EXCEL':
+            act = action(self.manager, "New Excel Connection", "mdi.file-excel-outline")
+            act.triggered.connect(lambda: self.manager.connection_dialogs.add_excel_connection(item))
+            menu.addAction(act)
         elif code == 'SERVICENOW':
             act = action(self.manager, "New ServiceNow Connection", "mdi.cloud-plus-outline")
             act.triggered.connect(lambda: self.manager.connection_dialogs.add_servicenow_connection(item))
@@ -283,6 +287,10 @@ class ExplorerMenuBuilder:
         elif code == 'CSV' and conn_data and conn_data.get("db_path"):
             act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
             act.triggered.connect(lambda: self.manager.connection_dialogs.edit_csv_connection(item))
+            menu.addAction(act)
+        elif code == 'EXCEL' and conn_data and conn_data.get("db_path"):
+            act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
+            act.triggered.connect(lambda: self.manager.connection_dialogs.edit_excel_connection(item))
             menu.addAction(act)
         elif code == 'SERVICENOW':
             act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
