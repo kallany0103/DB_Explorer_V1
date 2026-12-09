@@ -601,7 +601,19 @@ def _resolve_linked_connection_fields(cursor, ds_entry: dict, linked_conn_id: in
         if c_cfg_raw:
             try:
                 c_cfg = json.loads(c_cfg_raw) if isinstance(c_cfg_raw, str) else dict(c_cfg_raw)
-                for key in ("service_name", "oracle_db_type", "config_dir", "folder_path"):
+                for key in (
+                    "service_name",
+                    "oracle_db_type",
+                    "config_dir",
+                    "folder_path",
+                    "use_oracle_client",
+                    "driver_mode",
+                    "oracle_client_dir",
+                    "tns_alias",
+                    "tns_admin",
+                    "conn_mode",
+                    "connection_mode",
+                ):
                     if key in c_cfg and key not in ds_entry:
                         ds_entry[key] = c_cfg[key]
             except Exception:
@@ -679,10 +691,12 @@ def get_data_sources_by_connection(connection_id):
         result = []
         for r in rows:
             sel_tables = None
+            cfg: dict = {}
             if r[13]: # config_json
                 try:
-                    cfg = json.loads(r[13]) if isinstance(r[13], str) else r[13]
-                    if isinstance(cfg, dict):
+                    parsed_cfg = json.loads(r[13]) if isinstance(r[13], str) else r[13]
+                    if isinstance(parsed_cfg, dict):
+                        cfg = parsed_cfg
                         sel_tables = cfg.get("selected_tables")
                 except Exception:
                     pass
@@ -724,6 +738,22 @@ def get_data_sources_by_connection(connection_id):
                 "options": opts_dict,
                 "db_type": (r[4] or "postgres").lower(),
             }
+            for key in (
+                "service_name",
+                "oracle_db_type",
+                "database_type",
+                "use_oracle_client",
+                "driver_mode",
+                "oracle_client_dir",
+                "tns_alias",
+                "tns_admin",
+                "conn_mode",
+                "connection_mode",
+                "ssl_mode",
+                "dsn",
+            ):
+                if key in cfg and key not in entry:
+                    entry[key] = cfg[key]
             if r[14]:
                 entry = _resolve_linked_connection_fields(c, entry, r[14])
             result.append(entry)
