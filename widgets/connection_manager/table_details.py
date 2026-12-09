@@ -407,6 +407,9 @@ class TableDetailsLoader:
             self.load_sqlite_table_details(item, item_data)
         elif db_type == 'csv':
             self.load_csv_table_details(item, item_data)
+        elif db_type == 'excel':
+            # Columns are already populated eagerly by populate_excel_schema.
+            return
         elif db_type == 'servicenow':
             self.load_servicenow_table_details(item, item_data)
         elif db_type == 'uds':
@@ -999,54 +1002,6 @@ class TableDetailsLoader:
                                 pg_conn.close()
                             except Exception:
                                 pass
-                elif stype in ("ORACLE", "ORACLE_DB") and sync_mode != "cached" and schema_name.lower() != "main":
-                    ora_conn = None
-                    try:
-                        ora_conn = db.get_pooled_oracle_connection(conn_data=ds_data)
-                        if ora_conn:
-                            cur = ora_conn.cursor()
-                            owner = schema_name.upper()
-                            tname = table_name.upper()
-                            cur.execute(
-                                "SELECT column_name, data_type, nullable, data_length, "
-                                "data_precision, data_scale "
-                                "FROM all_tab_columns "
-                                "WHERE owner = :owner AND table_name = :tname "
-                                "ORDER BY column_id",
-                                {"owner": owner, "tname": tname},
-                            )
-                            ora_rows = cur.fetchall()
-                            cur.execute(
-                                "SELECT cols.column_name "
-                                "FROM all_constraints cons "
-                                "JOIN all_cons_columns cols ON cons.owner = cols.owner "
-                                "AND cons.constraint_name = cols.constraint_name "
-                                "WHERE cons.constraint_type = 'P' AND cons.owner = :owner "
-                                "AND cons.table_name = :tname",
-                                {"owner": owner, "tname": tname},
-                            )
-                            pk_set = {r[0] for r in cur.fetchall()}
-                            cur.close()
-                            if ora_rows:
-                                formatted = []
-                                for col_name, dtype, nullable, dlen, prec, scale in ora_rows:
-                                    if dtype == "NUMBER" and prec is not None:
-                                        tstr = f"NUMBER({prec},{scale or 0})"
-                                    elif dtype in ("VARCHAR2", "CHAR", "NVARCHAR2", "NCHAR") and dlen:
-                                        tstr = f"{dtype}({dlen})"
-                                    else:
-                                        tstr = dtype
-                                    formatted.append((col_name, tstr, col_name in pk_set, nullable == "N"))
-                                return formatted
-                    except Exception:
-                        pass
-                    finally:
-                        if ora_conn is not None:
-                            try:
-                                ora_conn.close()
-                            except Exception:
-                                pass
-
                 elif stype == "SERVICENOW":
                     try:
                         from db.servicenow_metadata import fetch_servicenow_columns
@@ -1063,9 +1018,12 @@ class TableDetailsLoader:
             uds_conn = None
             try:
                 sources = [ds_data] if ds_data else None
-                uds_conn, _ = DuckDBManager.create_uds_session(conn_data, data_sources=sources)
-                desc_rows = uds_conn.execute(f"DESCRIBE {qual}").fetchall()
-                return [(r[0], r[1], False, False) for r in desc_rows]
+                uds_conn = db.create_uds_connection(conn_data, data_sources=sources)
+                if not uds_conn:
+                    raise ConnectionError("Failed to open UDS workspace session")
+                return DuckDBManager.describe_uds_table(
+                    uds_conn, ds_data, schema_name, table_name, qual
+                )
             finally:
                 if uds_conn is not None:
                     try:

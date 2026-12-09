@@ -7,6 +7,7 @@ from .postgres_dialog import PostgresConnectionDialog
 from .sqlite_dialog import SQLiteConnectionDialog
 from .oracle_dialog import OracleConnectionDialog
 from .csv_dialog import CSVConnectionDialog
+from .excel_dialog import ExcelConnectionDialog
 from .servicenow_dialog import ServiceNowConnectionDialog
 UDSConnectionDialog = import_feature_symbol(
     "unified_data_source",
@@ -17,6 +18,11 @@ UDSSourceDialog = import_feature_symbol(
     "unified_data_source",
     "dialogs.connections.uds_source_dialog",
     "UDSSourceDialog",
+)
+SchemaOverrideDialog = import_feature_symbol(
+    "unified_data_source",
+    "dialogs.connections.uds_source_dialog",
+    "SchemaOverrideDialog",
 )
 from .unified_connection_dialog import UnifiedConnectionDialog
 
@@ -33,9 +39,11 @@ __all__ = [
     "SQLiteConnectionDialog",
     "OracleConnectionDialog",
     "CSVConnectionDialog",
+    "ExcelConnectionDialog",
     "ServiceNowConnectionDialog",
     "UDSConnectionDialog",
     "UDSSourceDialog",
+    "SchemaOverrideDialog",
     "UnifiedConnectionDialog",
     "PostgresDataSourceDialog",
     "SQLiteDataSourceDialog",

@@ -132,6 +132,36 @@ class CsvSchemaWorker(QRunnable):
                 pass
 
 
+class ExcelSchemaWorker(QRunnable):
+    """Fetches Excel sheet views and column metadata off the GUI thread."""
+
+    def __init__(self, conn_data):
+        super().__init__()
+        self.conn_data = conn_data
+        self.signals = SchemaWorkerSignals()
+
+    def run(self):
+        target_path = self.conn_data.get("db_path") or self.conn_data.get("file_path")
+        if not target_path or not os.path.exists(target_path):
+            try:
+                self.signals.error.emit(f"Excel path not found: {target_path}")
+            except RuntimeError:
+                pass
+            return
+
+        try:
+            schema = db.get_excel_schema(self.conn_data)
+            try:
+                self.signals.finished.emit({"conn_data": self.conn_data, "schema": schema})
+            except RuntimeError:
+                pass
+        except Exception as exc:
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
+
+
 class ServiceNowSchemaWorker(QRunnable):
     """Loads the ServiceNow table list off the GUI thread using REST metadata."""
 
@@ -202,6 +232,8 @@ class ERDSchemaFetchWorker(QRunnable):
                 full_schema = db.get_sqlite_schema(sqlite_db_path)
             elif "CSV" in db_type_val:
                 full_schema = db.get_csv_schema(conn_info)
+            elif "EXCEL" in db_type_val or "XLSX" in db_type_val:
+                full_schema = db.get_excel_schema(conn_info)
             elif "SERVICENOW" in db_type_val:
                 with ProcessPoolExecutor(max_workers=1) as executor:
                     full_schema = executor.submit(
@@ -445,10 +477,11 @@ def _build_uds_ds_entry(ds: dict, catalog: dict, status_info: dict) -> dict:
     ds["mode_label"] = status_info.get("mode") or "Live"
     ds["alias"] = alias
 
+    sync_mode = (ds.get("sync_mode") or "live").lower()
     schemas_map: dict[str, list[dict[str, str]]] = {}
     is_flattened_main = False
     if source_type in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX") or (
-        source_type in ("ORACLE", "ORACLE_DB") and alias not in catalog
+        source_type in ("ORACLE", "ORACLE_DB") and sync_mode == "cached" and alias not in catalog
     ):
         is_flattened_main = True
         for _cat_name, sch_dict in catalog.items():
@@ -471,12 +504,22 @@ def _build_uds_ds_entry(ds: dict, catalog: dict, status_info: dict) -> dict:
     else:
         if alias in catalog:
             schemas_map = {
-                sch: tbls
+                sch: [
+                    t for t in tbls
+                    if not (
+                        (source_type == "POSTGRES" or source_type.startswith("ORACLE"))
+                        and (t.get("type") or "").upper() == "VIEW"
+                    )
+                ]
                 for sch, tbls in catalog[alias].items()
                 if not (hide_sys and sch in sys_schemas)
             }
-            if source_type.startswith("ORACLE") and "main" in schemas_map and len(schemas_map) > 1:
-                schemas_map.pop("main", None)
+            schemas_map = {sch: tbls for sch, tbls in schemas_map.items() if tbls}
+            if source_type.startswith("ORACLE") and "main" in schemas_map:
+                main_items = schemas_map.pop("main", None)
+                if main_items and not schemas_map:
+                    real_owner = str(ds.get("schema_name") or ds.get("user") or "SYSTEM").strip().upper()
+                    schemas_map[real_owner] = main_items
 
     selected = ds.get("selected_tables") or []
     if selected:
@@ -527,7 +570,12 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
         for item in selected:
             if not isinstance(item, dict):
                 continue
-            sch_name = item.get("schema") or item.get("schema_name") or "main"
+            default_sch = (
+                str(ds.get("schema_name") or ds.get("user") or "").strip().upper()
+                if source_type.startswith("ORACLE")
+                else "main"
+            ) or "main"
+            sch_name = item.get("schema") or item.get("schema_name") or default_sch
             tbl_name = item.get("table") or item.get("name") or item.get("table_name") or ""
             if not tbl_name:
                 continue
@@ -540,6 +588,28 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
         ds["alias"] = alias
         return {"ds_data": ds, "schemas": schemas_map, "foreign_tables": foreign_tables}
 
+    if sync_mode != "cached" and source_type in ("ORACLE", "ORACLE_DB"):
+        ds_opts = DuckDBManager._parse_source_options(ds)
+        hide_sys = bool(ds_opts.get("hide_system_schemas", True))
+        try:
+            schemas_map = DuckDBManager.list_uds_oracle_objects(ds, hide_sys=hide_sys)
+            ds["is_healthy"] = True
+            ds["health_error"] = None
+            ds["mode_label"] = "Live"
+            ds["alias"] = alias
+            foreign_tables = [
+                {"table_name": t["name"], "schema_name": sch_name, "table_type": t["type"]}
+                for sch_name, tbls in schemas_map.items()
+                for t in tbls
+            ]
+            return {"ds_data": ds, "schemas": schemas_map, "foreign_tables": foreign_tables}
+        except Exception as exc:
+            ds["is_healthy"] = False
+            ds["health_error"] = str(exc)
+            ds["mode_label"] = "Error"
+            ds["alias"] = alias
+            return {"ds_data": ds, "schemas": {}, "foreign_tables": []}
+
     session_conn = None
     try:
         cfg = dict(conn_data)
@@ -547,6 +617,22 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
             cfg["storage_mode"] = "memory"
         session_conn, statuses = DuckDBManager.create_uds_session(cfg, data_sources=[ds])
         catalog = DuckDBManager.list_uds_catalog(session_conn, hide_system=False)
+        if source_type == "POSTGRES" and alias in catalog:
+            try:
+                esc_alias = DuckDBManager._escape_sql_literal(alias)
+                pg_base = session_conn.execute(
+                    f"SELECT table_schema, table_name FROM postgres_query('{esc_alias}', "
+                    "'SELECT table_schema, table_name FROM information_schema.tables "
+                    "WHERE table_type = ''BASE TABLE''')"
+                ).fetchall()
+                if pg_base:
+                    allowed_base = {(str(s), str(t)) for s, t in pg_base}
+                    catalog[alias] = {
+                        sch: [t for t in tbls if (sch, t["name"]) in allowed_base]
+                        for sch, tbls in catalog[alias].items()
+                    }
+            except Exception:
+                pass
         st = statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
         return _build_uds_ds_entry(ds, catalog, st)
     finally:

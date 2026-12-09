@@ -1,6 +1,19 @@
 # Release Notes — Universal SQL Client
 
-## [v1.44.9] — Latest Update
+## [v1.44.10] — Latest Update
+
+### Last Update
+December 9, 2026
+
+### Features & Fixes in Last Update
+- **Add New Connection — UDS & Excel Support**:
+  - Added **Unified Data Source (UDS)** to the **New Connection** launcher and sidebar (`UDSEngineForm`), with inline data source management and DuckDB session verification.
+  - Added **Excel (`EXCEL`)** as a standalone connection type in the database bootstrap, **New Connection** launcher, **Excel DataStore** group context menu (`ExcelConnectionDialog`), schema tree, query execution, export, and SQL autocomplete.
+  - Fixed UDS data source list selection styling in `ui/style.qss` and cleaned up the UDS source engine label (`CSV`).
+
+---
+
+## [v1.44.9] — Previous Update
 
 ###  Last Update
 December 2, 2026

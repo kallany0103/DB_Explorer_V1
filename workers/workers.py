@@ -206,6 +206,79 @@ def _sync_uds_servicenow_sources(conn_data: dict, query: str) -> None:
         _ensure_servicenow_tables_synced(sn_cfg, tbl_names, force_resync=is_live)
 
 
+def _uds_alias(ds: dict) -> str:
+    return DuckDBManager.sanitize_alias(
+        ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+    ).lower()
+
+
+def _resolve_uds_sources_for_query(conn_data: dict, query: str) -> list[dict] | None:
+    """Return only UDS sources referenced by *query*, or None to mount all sources."""
+    if DuckDBManager is None:
+        return None
+    cleaned = strip_sql_comments(query or "").strip()
+    if not cleaned:
+        return None
+    if re.match(r"^(?:attach|detach|use|show|pragma|describe)\b", cleaned, re.IGNORECASE):
+        return None
+
+    conn_id = conn_data.get("id")
+    all_sources = db.get_data_sources_by_connection(conn_id) if conn_id else (conn_data.get("usf_data_sources") or [])
+    if not all_sources:
+        return None
+
+    by_alias = {_uds_alias(ds): ds for ds in all_sources}
+    try:
+        parsed = sqlglot.parse(cleaned, read="duckdb")
+    except Exception:
+        return None
+    if not parsed:
+        return None
+
+    matched_aliases: set[str] = set()
+    for tree in parsed:
+        if tree is None:
+            continue
+        for fn in tree.find_all(sqlglot_exp.Anonymous):
+            if (fn.name or "").strip().lower().startswith("duckdb_"):
+                return None
+        cte_names = {
+            strip_identifier_quotes(cte.alias_or_name).lower()
+            for cte in tree.find_all(sqlglot_exp.CTE)
+            if cte.alias_or_name
+        }
+        for tbl in tree.find_all(sqlglot_exp.Table):
+            cat = strip_identifier_quotes(tbl.catalog or "").strip().lower()
+            sch = strip_identifier_quotes(tbl.db or "").strip().lower()
+            name = strip_identifier_quotes(tbl.name or "").strip().lower()
+            if not name or name in cte_names:
+                continue
+            if (
+                cat == "information_schema"
+                or sch == "information_schema"
+                or name.startswith(("information_schema", "duckdb_"))
+            ):
+                return None
+            if cat in ("uds_views", "main") or (not cat and sch in ("uds_views", "main")):
+                return None
+            if cat:
+                if cat in by_alias:
+                    matched_aliases.add(cat)
+                else:
+                    return None
+            elif sch:
+                if sch in by_alias:
+                    matched_aliases.add(sch)
+                else:
+                    return None
+            elif len(all_sources) == 1:
+                matched_aliases.add(_uds_alias(all_sources[0]))
+            else:
+                return None
+
+    return [ds for ds in all_sources if _uds_alias(ds) in matched_aliases]
+
+
 # 1. RunnableExport (For Large Data / Direct Export)
 class RunnableExport(QRunnable):
     def __init__(self, process_id, item_data, table_name, export_options, signals):
@@ -238,6 +311,9 @@ class RunnableExport(QRunnable):
                  conn = db.create_csv_connection(conn_data)
                  clean_tbl = os.path.splitext(self.table_name)[0]
                  query = f'SELECT * FROM "{clean_tbl}"'
+            elif code in ('EXCEL', 'XLSX'):
+                 conn = db.create_excel_connection(conn_data)
+                 query = f'SELECT * FROM "{self.table_name}"'
             elif code == 'SERVICENOW':
                  _ensure_servicenow_tables_synced(conn_data, [self.table_name])
                  conn = db.create_servicenow_connection(conn_data)
@@ -246,7 +322,8 @@ class RunnableExport(QRunnable):
                  qual = self.item_data.get("qualified_name") or self.table_name
                  query = f'SELECT * FROM {qual}'
                  _sync_uds_servicenow_sources(conn_data, query)
-                 conn = db.create_uds_connection(conn_data)
+                 target_sources = _resolve_uds_sources_for_query(conn_data, query)
+                 conn = db.create_uds_connection(conn_data, data_sources=target_sources)
             elif code in ('ORACLE', 'ORACLE_DB'):
                  conn = db.get_pooled_oracle_connection(conn_data=conn_data)
                  query = f'SELECT * FROM {self.table_name}'
@@ -473,12 +550,19 @@ class RunnableQuery(QRunnable):
             if code == "CSV":
                 self._conn = db.create_csv_connection(self.conn_data)
                 if not self._conn:
-                    raise ConnectionError("Failed to connect to CSV DuckDB data source")
+                    raise ConnectionError("Failed to connect to CSV data source")
+                cursor = self._conn.cursor()
+                cursor.execute(self.query)
+            elif code in ("EXCEL", "XLSX"):
+                self._conn = db.create_excel_connection(self.conn_data)
+                if not self._conn:
+                    raise ConnectionError("Failed to connect to Excel data source")
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
             elif code == "UDS":
                 _sync_uds_servicenow_sources(self.conn_data, self.query)
-                self._conn = db.create_uds_connection(self.conn_data)
+                target_sources = _resolve_uds_sources_for_query(self.conn_data, self.query)
+                self._conn = db.create_uds_connection(self.conn_data, data_sources=target_sources)
                 if not self._conn:
                     raise ConnectionError("Failed to connect to Unified Data Source workspace")
                 cursor = self._conn.cursor()
@@ -491,7 +575,7 @@ class RunnableQuery(QRunnable):
                 )
                 self._conn = db.create_servicenow_connection(self.conn_data)
                 if not self._conn:
-                    raise ConnectionError("Failed to connect to ServiceNow DuckDB data store")
+                    raise ConnectionError("Failed to connect to ServiceNow data store")
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
             elif code == "SQLITE":
@@ -620,11 +704,20 @@ class RunnableQuery(QRunnable):
                     "reason": "Execution plans cannot be edited directly",
                     "reason_code": "explain",
                 }
-            elif code in ("SERVICENOW", "CSV"):
+            elif code in ("SERVICENOW", "CSV", "EXCEL", "XLSX"):
+                if code == "SERVICENOW":
+                    reason = "ServiceNow results cannot be modified through the result grid"
+                    reason_code = "servicenow"
+                elif code in ("EXCEL", "XLSX"):
+                    reason = "Excel data source is a static file snapshot"
+                    reason_code = "excel"
+                else:
+                    reason = "CSV data source is a static file snapshot"
+                    reason_code = "csv"
                 conn_payload["table_writability"] = {
                     "is_writable": False,
-                    "reason": "ServiceNow results cannot be modified through the result grid" if code == "SERVICENOW" else "CSV data source is a static file snapshot",
-                    "reason_code": "servicenow" if code == "SERVICENOW" else "csv",
+                    "reason": reason,
+                    "reason_code": reason_code,
                 }
             elif is_returning_results:
                 table_ctx = resolve_writable_table_context(self.query)

@@ -45,7 +45,7 @@ def add_tab(manager):
     tab_content.has_more_pages = True
 
     layout = QVBoxLayout(tab_content)
-    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setContentsMargins(4, 4, 6, 0)
     layout.setSpacing(0)
 
     font = QFont()
@@ -363,7 +363,7 @@ def add_tab(manager):
         code = (data.get("code") or data.get("db_type") or "").upper() if data else ""
         # Remote connections — skip autocomplete pre-fetch during the startup timer
         # so we don't auto-connect over the network or lock driver modes before the user acts.
-        if not skip_slow or code in ("SQLITE", "CSV"):
+        if not skip_slow or code in ("SQLITE", "CSV", "EXCEL"):
             tab_content._sql_engine.refresh(data)
         limit_btn = getattr(toolbar_widget, "rows_limit_combo", None)
         if limit_btn and getattr(tab_content, "current_limit", 0) > 0:

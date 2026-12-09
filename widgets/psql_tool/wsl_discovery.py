@@ -12,6 +12,8 @@ IGNORED_DISTROS: set[str] = {
     "docker-desktop-data",
 }
 
+_NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def is_wsl_available() -> bool:
     """Return True if WSL executable exists and is runnable on the system."""
@@ -37,6 +39,7 @@ def get_wsl_distributions() -> list[dict[str, Any]]:
             ["wsl.exe", "-l", "-v"],
             stderr=subprocess.DEVNULL,
             timeout=3,
+            creationflags=_NO_WINDOW,
         )
         text = raw.decode("utf-16le", errors="replace")
     except Exception:
@@ -213,6 +216,7 @@ def check_wsl_postgres(distro: str | None = None, allow_cold_boot: bool = False)
             wsl_args + ["--", "cat", "/etc/os-release"],
             stderr=subprocess.DEVNULL,
             timeout=5,
+            creationflags=_NO_WINDOW,
         ).decode("utf-8", errors="replace")
 
         for line in os_rel_out.splitlines():
@@ -235,6 +239,7 @@ def check_wsl_postgres(distro: str | None = None, allow_cold_boot: bool = False)
             wsl_args + ["--", "which", "psql"],
             stderr=subprocess.DEVNULL,
             timeout=5,
+            creationflags=_NO_WINDOW,
         ).decode("utf-8", errors="replace").strip()
     except subprocess.TimeoutExpired:
         result["timed_out"] = True
@@ -256,6 +261,7 @@ def check_wsl_postgres(distro: str | None = None, allow_cold_boot: bool = False)
             wsl_args + ["--", "psql", "--version"],
             stderr=subprocess.DEVNULL,
             timeout=3,
+            creationflags=_NO_WINDOW,
         ).decode("utf-8", errors="replace").strip()
     except Exception:
         ver_out = "psql (PostgreSQL)"

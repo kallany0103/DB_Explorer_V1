@@ -401,6 +401,8 @@ def close_all_pools():
             except Exception:
                 pass
         _oracle_connection_pools.clear()
+
+    invalidate_uds_pool()
         
     logger.info("All connection pools closed")
 
@@ -510,15 +512,15 @@ def get_or_create_oracle_pool(conn_params: Dict,
         if pool_key not in _oracle_connection_pools:
             import oracledb as _oracledb  # noqa: PLC0415  lazy — must not move to top-level
 
-            driver_mode = str(conn_params.get("driver_mode", "")).lower()
+            from db.oracle_utils import get_last_thick_mode_error, init_oracle_thick_mode, uses_oracle_client
+
             client_dir = conn_params.get("oracle_client_dir")
-            if driver_mode == "thick" or client_dir:
-                from db.oracle_utils import get_last_thick_mode_error, init_oracle_thick_mode
+            if uses_oracle_client(conn_params):
                 if not init_oracle_thick_mode(client_dir):
-                    err = get_last_thick_mode_error() or "Failed to load Oracle Instant Client"
+                    err = get_last_thick_mode_error() or "Failed to load Oracle Client"
                     target = client_dir or "system default"
                     raise ConnectionError(
-                        f"Oracle Thick Mode (Instant Client) failed to initialize with client directory '{target}':\n\n{err}"
+                        f"Oracle Client failed to initialize with client directory '{target}':\n\n{err}"
                     )
 
             user = conn_params.get("user")
@@ -556,3 +558,181 @@ def get_or_create_oracle_pool(conn_params: Dict,
             _oracle_connection_pools[pool_key] = pool
 
         return _oracle_connection_pools[pool_key]
+
+
+# ==============================================================================
+# UDS (DuckDB) Session Pool
+# ==============================================================================
+
+_uds_session_pools: Dict[Any, Dict[str, Any]] = {}
+_uds_pools_lock = threading.RLock()
+
+
+def _uds_source_signature(ds: Dict[str, Any]) -> Tuple[Any, ...]:
+    """Return a hashable signature of a UDS data source's connection config."""
+    opts = ds.get("options") if isinstance(ds.get("options"), dict) else ds.get("options_json") or ""
+    return (
+        (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper(),
+        (ds.get("sync_mode") or "live").lower(),
+        ds.get("host") or "",
+        ds.get("port") or "",
+        ds.get("database") or ds.get("database_name") or "",
+        ds.get("service_name") or "",
+        ds.get("user") or ds.get("username") or "",
+        ds.get("password") or "",
+        ds.get("db_path") or ds.get("file_path") or "",
+        ds.get("read_only"),
+        str(opts),
+    )
+
+
+class PooledUDSConnection:
+    """Wrapper around a pooled UDS DuckDB session whose close() keeps the session alive."""
+
+    def __init__(self, proxy: Any, conn_id: Any, sn_aliases: Tuple[str, ...] = ()) -> None:
+        self._proxy = proxy
+        self._conn_id = conn_id
+        self._sn_aliases = sn_aliases
+        self._closed = False
+
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        return self._proxy.cursor(*args, **kwargs)
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self._proxy.execute(*args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> Any:
+        return self._proxy.executemany(*args, **kwargs)
+
+    def commit(self) -> None:
+        self._proxy.commit()
+
+    def rollback(self) -> None:
+        self._proxy.rollback()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        # Detach ServiceNow DuckDB files on return so dlt syncs never hit Windows file locks.
+        for alias in self._sn_aliases:
+            try:
+                self._proxy.execute(f'DETACH IF EXISTS "{alias}"')
+            except Exception:
+                pass
+
+    def __enter__(self) -> "PooledUDSConnection":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._proxy, name)
+
+
+def invalidate_uds_pool(conn_id: Any = None) -> bool:
+    """Close and evict cached UDS DuckDB session(s) for *conn_id* (or all if None)."""
+    with _uds_pools_lock:
+        if conn_id is None:
+            had_any = bool(_uds_session_pools)
+            entries = list(_uds_session_pools.values())
+            _uds_session_pools.clear()
+        else:
+            entry = _uds_session_pools.pop(conn_id, None)
+            had_any = entry is not None
+            entries = [entry] if entry is not None else []
+
+    for entry in entries:
+        try:
+            entry["proxy"].close()
+        except Exception:
+            pass
+    if had_any:
+        logger.debug(f"Invalidated UDS session pool for conn_id={conn_id}")
+    return had_any
+
+
+def get_pooled_uds_session(
+    conn_data: Dict[str, Any],
+    data_sources: list[Dict[str, Any]] | None = None,
+) -> Tuple[Any, Dict[str, Dict[str, Any]]]:
+    """Borrow a pooled UDS DuckDB session for *conn_data*, mounting any missing sources."""
+    from db.duckdb_manager import DuckDBManager
+
+    conn_id = conn_data.get("id") if isinstance(conn_data, dict) else None
+    if data_sources is None:
+        if conn_id:
+            from db.db_retrieval import get_data_sources_by_connection
+            data_sources = get_data_sources_by_connection(conn_id)
+        else:
+            data_sources = (conn_data or {}).get("usf_data_sources") or []
+
+    if not conn_id:
+        return DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
+
+    with _uds_pools_lock:
+        entry = _uds_session_pools.get(conn_id)
+        if entry is not None:
+            healthy = True
+            try:
+                entry["proxy"].execute("SELECT 1").fetchone()
+            except Exception:
+                healthy = False
+
+            if healthy:
+                for ds in data_sources:
+                    alias = DuckDBManager.sanitize_alias(
+                        ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+                    )
+                    if alias in entry["mounted"] and entry["mounted"][alias] != _uds_source_signature(ds):
+                        healthy = False
+                        break
+
+            if not healthy:
+                _uds_session_pools.pop(conn_id, None)
+                try:
+                    entry["proxy"].close()
+                except Exception:
+                    pass
+                entry = None
+
+        statuses: Dict[str, Dict[str, Any]] = {}
+        sn_aliases: list[str] = []
+
+        if entry is None:
+            proxy, statuses = DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
+            mounted: Dict[str, Tuple[Any, ...]] = {}
+            for ds in data_sources:
+                alias = DuckDBManager.sanitize_alias(
+                    ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+                )
+                st_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+                if st_type == "SERVICENOW":
+                    if statuses.get(alias, {}).get("ok"):
+                        sn_aliases.append(alias)
+                elif statuses.get(alias, {}).get("ok"):
+                    mounted[alias] = _uds_source_signature(ds)
+            entry = {"proxy": proxy, "mounted": mounted}
+            _uds_session_pools[conn_id] = entry
+        else:
+            proxy = entry["proxy"]
+            for ds in data_sources:
+                alias = DuckDBManager.sanitize_alias(
+                    ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+                )
+                st_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+                if st_type == "SERVICENOW":
+                    st = DuckDBManager.mount_uds_source(proxy, ds)
+                    statuses[alias] = st
+                    if st.get("ok"):
+                        sn_aliases.append(alias)
+                elif alias not in entry["mounted"]:
+                    st = DuckDBManager.mount_uds_source(proxy, ds)
+                    statuses[alias] = st
+                    if st.get("ok"):
+                        entry["mounted"][alias] = _uds_source_signature(ds)
+                else:
+                    statuses[alias] = {"ok": True, "error": None, "mode": "Pooled", "latency_ms": 0.0}
+
+        return PooledUDSConnection(proxy, conn_id, tuple(sn_aliases)), statuses

@@ -528,6 +528,41 @@ class SchemaLoader:
         if not skip_restore:
             self.manager._restore_schema_tree_expansion_state(conn_data.get("id"))
 
+    def populate_excel_schema(self, data, skip_restore=False):
+        """Render Excel sheet views and their columns in the schema tree."""
+        conn_data = data.get("conn_data", {})
+        schema = data.get("schema", {})
+
+        self._prepare_schema_tree()
+        status_text = f"{len(schema):,} Excel sheet(s)"
+        if hasattr(self.manager, "schema_status_label"):
+            self.manager.schema_status_label.setText(status_text)
+        self.manager._default_schema_status = status_text
+
+        for table_name in sorted(schema.keys()):
+            table_item = QStandardItem(get_icon("msc.table", color="#16A34A"), table_name)
+            table_item.setEditable(False)
+            table_item.setData({
+                "db_type": "excel",
+                "type": "table",
+                "table_name": table_name,
+                "conn_data": conn_data,
+            }, Qt.ItemDataRole.UserRole)
+
+            for col in schema[table_name].get("columns", []):
+                col_item = QStandardItem(get_icon("msc.symbol-field", color="#64748B"), col["name"])
+                col_item.setEditable(False)
+                col_type = QStandardItem(str(col.get("type", "")))
+                col_type.setEditable(False)
+                table_item.appendRow([col_item, col_type])
+
+            type_item = QStandardItem("Sheet")
+            type_item.setEditable(False)
+            self.manager.schema_model.appendRow([table_item, type_item])
+
+        if not skip_restore:
+            self.manager._restore_schema_tree_expansion_state(conn_data.get("id"))
+
     def populate_servicenow_schema(self, data, skip_restore=False):
         """UI-only: render the ServiceNow table list emitted by ServiceNowSchemaWorker."""
         try:

@@ -5,7 +5,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QLabel,
     QHBoxLayout,
-    QGraphicsOpacityEffect,
 )
 from PySide6.QtCore import (
     Qt,
@@ -93,7 +92,7 @@ class SplashScreen(QDialog):
         copyright_label.setObjectName("splashCopyright")
         copyright_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
-        version_label = QLabel("v1.44.9")
+        version_label = QLabel("v1.44.10")
         version_label.setObjectName("splashVersion")
         version_label.setAlignment(Qt.AlignmentFlag.AlignRight)
 
@@ -190,10 +189,7 @@ class SplashScreen(QDialog):
     ) -> None:
         """Smoothly fades out the splash window before closing."""
         self._anim_timer.stop()
-        effect = QGraphicsOpacityEffect(self)
-        self.setGraphicsEffect(effect)
-
-        self._fade_anim = QPropertyAnimation(effect, b"opacity", self)
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade_anim.setDuration(duration)
         self._fade_anim.setStartValue(1.0)
         self._fade_anim.setEndValue(0.0)

@@ -6,7 +6,7 @@ import pathlib
 import traceback
 import multiprocessing
 from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtCore import QThread, Signal, QEventLoop
+from PySide6.QtCore import Qt, QThread, Signal, QEventLoop
 from PySide6.QtGui import QIcon
 from widgets.splash_screen import SplashScreen
 from db.db_bootstrap import ensure_hierarchy_db
@@ -54,6 +54,25 @@ class _StartupWorker(QThread):
             self.failed.emit(traceback.format_exc())
         else:
             self.finished.emit()
+
+
+def _bring_to_front(window) -> None:
+    """Ensure the main window is un-minimized, raised, and brought to the foreground."""
+    state = window.windowState()
+    if state & Qt.WindowState.WindowMinimized:
+        window.setWindowState((state & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+    else:
+        window.setWindowState(state | Qt.WindowState.WindowActive)
+    window.show()
+    window.raise_()
+    window.activateWindow()
+    if sys.platform == "win32":
+        try:
+            hwnd = int(window.winId())
+            ctypes.windll.user32.BringWindowToTop(hwnd)
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
@@ -107,8 +126,11 @@ if __name__ == "__main__":
         window = MainWindow(splash=splash)
         splash.advance("Ready", 100)
         app.processEvents()
-        window.show()
-        splash.fade_close(duration=250)
+        _bring_to_front(window)
+        splash.fade_close(
+            on_finished=lambda: _bring_to_front(window),
+            duration=250,
+        )
         sys.exit(app.exec())
     except Exception:
         if splash.isVisible():

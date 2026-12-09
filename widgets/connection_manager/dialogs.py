@@ -1,3 +1,4 @@
+import json
 import os
 from PySide6.QtCore import Qt, QTimer
 from workers.connection_workers import SyncForeignSchemaWorker
@@ -22,12 +23,14 @@ from ui.feature_flags import is_connection_type_enabled
 import db
 from dialogs.connections import (
     CSVConnectionDialog,
+    ExcelConnectionDialog,
     OracleConnectionDialog,
     PostgresConnectionDialog,
     SQLiteConnectionDialog,
     ServiceNowConnectionDialog,
     UDSConnectionDialog,
     UDSSourceDialog,
+    SchemaOverrideDialog,
     UnifiedConnectionDialog,
     PostgresDataSourceDialog,
 	SQLiteDataSourceDialog,
@@ -441,6 +444,66 @@ class ConnectionDialogs:
         except Exception as e:
             QMessageBox.critical(self.manager, "Error", f"Failed to update data source:\n{e}")
 
+    def customize_data_source_schema(self, item):
+        """Open the table/column/type override editor for a UDS CSV or Excel table."""
+        item_data = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not isinstance(item_data, dict):
+            return
+
+        ds_data = dict(item_data.get("ds_data") or {})
+        if not ds_data and item_data.get("type") == "data_source":
+            ds_data = dict(item_data)
+        target_table = str(item_data.get("table_name") or item.text() or "").strip() or None
+
+        conn_id = ds_data.get("connection_id") or (item_data.get("conn_data") or {}).get("id")
+        ds_id = ds_data.get("id")
+        if not ds_id:
+            return
+
+        # Re-fetch fresh ds_data from DB so repeated edits see latest saved options
+        if conn_id:
+            sources = db.get_data_sources_by_connection(conn_id) or []
+            fresh = next((s for s in sources if s.get("id") == ds_id), None)
+            if fresh:
+                ds_data = dict(fresh)
+
+        opts = ds_data.get("options") or {}
+        if not opts and isinstance(ds_data.get("options_json"), str):
+            try:
+                opts = json.loads(ds_data["options_json"])
+            except Exception:
+                opts = {}
+
+        dlg = SchemaOverrideDialog(
+            self.manager,
+            ds_data,
+            existing_overrides=opts.get("table_overrides") or {},
+            target_table=target_table,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        new_overrides = dlg.get_overrides()
+        updated_opts = dict(opts)
+        if new_overrides:
+            updated_opts["table_overrides"] = new_overrides
+        else:
+            updated_opts.pop("table_overrides", None)
+
+        payload = dict(ds_data)
+        payload["options"] = updated_opts
+        payload["options_json"] = json.dumps(updated_opts)
+
+        try:
+            db.update_data_source(ds_id, payload)
+            if conn_id:
+                self.manager.invalidate_uds_cache(conn_id)
+                self.manager.refresh_all_comboboxes()
+                self.manager.refresh_single_uds_data_source(conn_id, ds_id)
+            self.manager.status.showMessage("Table and column overrides updated.", 4000)
+        except Exception as e:
+            QMessageBox.critical(self.manager, "Error", f"Failed to update schema overrides:\n{e}")
+
     def delete_data_source(self, item):
         ds_data = item.data(Qt.ItemDataRole.UserRole)
         if not ds_data:
@@ -770,6 +833,33 @@ class ConnectionDialogs:
         except Exception as e:
             QMessageBox.critical(self.manager, "Error", f"Failed to delete group:\n{e}")
 
+    def _save_uds_pending_sources(self, new_conn_id, pending_sources):
+        if not new_conn_id or not pending_sources:
+            return
+        types = None
+        for src in pending_sources:
+            code = (src.get("source_type") or "POSTGRES").upper()
+            src_data = dict(src)
+            if src_data.get("save_standalone") and not src_data.get("linked_connection_id"):
+                try:
+                    if types is None:
+                        types = {t["code"].upper(): t["id"] for t in get_connection_types()}
+                    target_code = "ORACLE_DB" if code == "ORACLE" else code
+                    tid = types.get(target_code)
+                    if tid:
+                        groups = db.db_retrieval.get_groups_by_type(tid)
+                        if groups:
+                            standalone_id = db.add_connection(src_data, groups[0]["id"])
+                            if standalone_id:
+                                src_data["linked_connection_id"] = standalone_id
+                except Exception as save_err:
+                    print(f"Notice: could not save standalone connection: {save_err}")
+            db.add_data_source(
+                connection_id=new_conn_id,
+                source_type=code,
+                data=src_data,
+            )
+
     def add_new_connection_flow(self):
         dialog = UnifiedConnectionDialog(self.manager)
         if dialog.exec() == QDialog.DialogCode.Accepted:
@@ -777,7 +867,8 @@ class ConnectionDialogs:
             group_id = data.get("connection_group_id")
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, group_id)
+                new_conn_id = db.add_connection(data, group_id)
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self.manager._save_tree_expansion_state()
                 self.manager.load_data()
                 self.manager._restore_tree_expansion_state()
@@ -901,13 +992,7 @@ class ConnectionDialogs:
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
-                for src in data.get("pending_sources") or []:
-                    if new_conn_id:
-                        db.add_data_source(
-                            connection_id=new_conn_id,
-                            source_type=(src.get("source_type") or "POSTGRES").upper(),
-                            data=src,
-                        )
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -925,13 +1010,7 @@ class ConnectionDialogs:
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
-                for src in data.get("pending_sources") or []:
-                    if new_conn_id:
-                        db.add_data_source(
-                            connection_id=new_conn_id,
-                            source_type=(src.get("source_type") or "POSTGRES").upper(),
-                            data=src,
-                        )
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -949,13 +1028,7 @@ class ConnectionDialogs:
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
-                for src in data.get("pending_sources") or []:
-                    if new_conn_id:
-                        db.add_data_source(
-                            connection_id=new_conn_id,
-                            source_type=(src.get("source_type") or "POSTGRES").upper(),
-                            data=src,
-                        )
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -980,13 +1053,7 @@ class ConnectionDialogs:
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
-                for src in data.get("pending_sources") or []:
-                    if new_conn_id:
-                        db.add_data_source(
-                            connection_id=new_conn_id,
-                            source_type=(src.get("source_type") or "POSTGRES").upper(),
-                            data=src,
-                        )
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
 
@@ -1282,13 +1349,7 @@ class ConnectionDialogs:
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
-                for src in data.get("pending_sources") or []:
-                    if new_conn_id:
-                        db.add_data_source(
-                            connection_id=new_conn_id,
-                            source_type=(src.get("source_type") or "POSTGRES").upper(),
-                            data=src,
-                        )
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -1336,11 +1397,13 @@ class ConnectionDialogs:
                 existing_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
                 existing_by_id = {s["id"]: s for s in existing_sources if s.get("id")}
                 pending_sources = new_data.get("pending_sources") or []
-                kept_ids = set()
+                kept_ids = {src.get("id") for src in pending_sources if src.get("id") in existing_by_id}
+                for old_id in existing_by_id:
+                    if old_id not in kept_ids:
+                        db.delete_data_source(old_id)
                 for src in pending_sources:
                     src_id = src.get("id")
                     if src_id and src_id in existing_by_id:
-                        kept_ids.add(src_id)
                         db.update_data_source(src_id, src)
                     elif conn_id:
                         db.add_data_source(
@@ -1348,9 +1411,6 @@ class ConnectionDialogs:
                             source_type=(src.get("source_type") or "POSTGRES").upper(),
                             data=src,
                         )
-                for old_id in existing_by_id:
-                    if old_id not in kept_ids:
-                        db.delete_data_source(old_id)
 
                 self.manager.invalidate_uds_cache(conn_id)
                 if (
@@ -1419,13 +1479,7 @@ class ConnectionDialogs:
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
-                for src in data.get("pending_sources") or []:
-                    if new_conn_id:
-                        db.add_data_source(
-                            connection_id=new_conn_id,
-                            source_type=(src.get("source_type") or "POSTGRES").upper(),
-                            data=src,
-                        )
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
@@ -1457,6 +1511,50 @@ class ConnectionDialogs:
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update CSV connection:\n{e}")
+
+    def add_excel_connection(self, parent_item):
+        connection_group_id = parent_item.data(Qt.ItemDataRole.UserRole + 1)
+        type_item = parent_item.parent()
+        type_id = type_item.data(Qt.ItemDataRole.UserRole + 1) if type_item else None
+
+        dialog = ExcelConnectionDialog(self.manager, type_id=type_id, group_id=connection_group_id)
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            data = dialog.getData()
+            try:
+                conn_name = data.get("name", "Connection")
+                db.add_connection(data, connection_group_id)
+                self._reload_and_expand_group(parent_item)
+                ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
+            except Exception as e:
+                QMessageBox.critical(self.manager, "Error", f"Failed to save Excel connection:\n{e}")
+
+    def edit_excel_connection(self, item):
+        conn_data = item.data(Qt.ItemDataRole.UserRole)
+
+        if not conn_data or not (conn_data.get("db_path") or conn_data.get("file_path")):
+            QMessageBox.warning(self.manager, "Invalid", "This is not an Excel connection.")
+            return
+
+        group_item = item.parent()
+        group_id = group_item.data(Qt.ItemDataRole.UserRole + 1) if group_item else None
+        type_item = group_item.parent() if group_item else None
+        type_id = type_item.data(Qt.ItemDataRole.UserRole + 1) if type_item else None
+
+        dialog = ExcelConnectionDialog(self.manager, conn_data=conn_data, is_editing=True, type_id=type_id, group_id=group_id)
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            new_data = dialog.getData()
+            try:
+                conn_name = new_data.get("name", "Connection")
+                db.update_connection(new_data)
+                self.manager._save_tree_expansion_state()
+                self.manager.load_data()
+                self.manager._restore_tree_expansion_state()
+                self.manager.refresh_all_comboboxes()
+                ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
+            except Exception as e:
+                QMessageBox.critical(self.manager, "Error", f"Failed to update Excel connection:\n{e}")
     
     
     

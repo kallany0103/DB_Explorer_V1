@@ -12,9 +12,11 @@ from typing import Any
 from db.connection_pool import (
     get_or_create_pool,
     get_or_create_oracle_pool,
+    get_pooled_uds_session,
     close_all_pools,
     invalidate_pool,
     invalidate_oracle_pool,
+    invalidate_uds_pool,
 )
 from utils.app_paths import get_user_data_dir
 
@@ -26,6 +28,7 @@ __all__ = [
     "get_pooled_oracle_connection",
     "create_servicenow_connection",
     "create_csv_connection",
+    "create_excel_connection",
     "create_uds_connection",
     "get_pooled_postgres_connection",
     "return_pooled_postgres_connection",
@@ -33,6 +36,7 @@ __all__ = [
     "close_all_postgres_pools",
     "invalidate_pool",
     "invalidate_oracle_pool",
+    "invalidate_uds_pool",
     "resource_path",
     "DB_FILE",
 ]
@@ -252,20 +256,20 @@ def _init_oracle_thick_mode(lib_dir: str | None = None) -> bool:
 def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=None, password=None, conn_data=None, use_pool=True):
     """
     Get a pooled Oracle connection. Can accept either kwargs or a conn_data dictionary.
-    Defaults to pure Python Thin mode (no client library required) unless Thick mode is requested.
+    Connects directly by default unless an Oracle Client is configured.
     """
     if conn_data is None and isinstance(host, dict):
         conn_data = host
     if conn_data:
-        driver_mode = str(conn_data.get("driver_mode", "")).lower()
+        from db.oracle_utils import get_last_thick_mode_error, uses_oracle_client
+
         client_dir = conn_data.get("oracle_client_dir")
-        if driver_mode == "thick" or client_dir:
+        if uses_oracle_client(conn_data):
             if not _init_oracle_thick_mode(client_dir):
-                from db.oracle_utils import get_last_thick_mode_error
-                err = get_last_thick_mode_error() or "Failed to load Oracle Instant Client"
+                err = get_last_thick_mode_error() or "Failed to load Oracle Client"
                 target = client_dir or "system default"
                 raise ConnectionError(
-                    f"Oracle Thick Mode (Instant Client) failed to initialize with client directory '{target}':\n\n{err}"
+                    f"Oracle Client failed to initialize with client directory '{target}':\n\n{err}"
                 )
     
     if conn_data is None:
@@ -351,11 +355,30 @@ def create_csv_connection(conn_data):
         return None
 
 
-def create_uds_connection(conn_data):
-    """Establishes an embedded UDS workspace session mounting all attached data sources."""
+def create_excel_connection(conn_data):
+    """Establishes an in-process DuckDB session mounting Excel sheets as SQL views."""
     try:
+        path = conn_data.get("db_path") or conn_data.get("file_path") or conn_data.get("folder_path")
+        if not path:
+            raise ValueError("Missing db_path in conn_data")
         from db.duckdb_manager import DuckDBManager
-        conn, _statuses = DuckDBManager.create_uds_session(conn_data)
+        return DuckDBManager.create_excel_session(path)
+    except Exception as e:
+        logger.error(f"DuckDB Excel connection error: {e}")
+        return None
+
+
+def create_uds_connection(conn_data, data_sources=None, use_pool=True):
+    """Establishes an embedded UDS workspace session mounting all (or selected) data sources."""
+    try:
+        if use_pool:
+            conn, statuses = get_pooled_uds_session(conn_data, data_sources=data_sources)
+        else:
+            from db.duckdb_manager import DuckDBManager
+            conn, statuses = DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
+        for alias, st in (statuses or {}).items():
+            if not st.get("ok"):
+                logger.warning(f"UDS source '{alias}' failed to mount: {st.get('error')}")
         return conn
     except Exception as e:
         logger.error(f"UDS workspace connection error: {e}")

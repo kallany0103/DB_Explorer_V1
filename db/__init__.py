@@ -6,6 +6,7 @@ from db.db_connections import (
     get_pooled_oracle_connection,
     create_servicenow_connection,
     create_csv_connection,
+    create_excel_connection,
     create_uds_connection,
     get_pooled_postgres_connection,
     return_pooled_postgres_connection,
@@ -13,6 +14,7 @@ from db.db_connections import (
     close_all_postgres_pools,
     invalidate_pool,
     invalidate_oracle_pool,
+    invalidate_uds_pool,
     resource_path,
     DB_FILE,
 )
@@ -39,6 +41,7 @@ from db.schema_retrieval import (
     get_postgres_schema,
     get_oracle_schema,
     get_csv_schema,
+    get_excel_schema,
     get_servicenow_schema,
     get_postgres_available_schemas,
     get_oracle_available_schemas,
@@ -81,6 +84,7 @@ from db.db_modifications import (
 
 # Aliases
 csv_connection = create_csv_connection
+excel_connection = create_excel_connection
 servicenow_connection = create_servicenow_connection
 postgres_connection = create_postgres_connection
 sqlite_connection = create_sqlite_connection
@@ -93,12 +97,14 @@ __all__ = [
     "get_pooled_oracle_connection",
     "create_servicenow_connection",
     "create_csv_connection",
+    "create_excel_connection",
     "get_pooled_postgres_connection",
     "return_pooled_postgres_connection",
     "PooledPostgresConnection",
     "close_all_postgres_pools",
     "invalidate_pool",
     "invalidate_oracle_pool",
+    "invalidate_uds_pool",
     "resource_path",
     "DB_FILE",
     "ensure_hierarchy_db",
@@ -123,6 +129,7 @@ __all__ = [
     "get_postgres_schema",
     "get_oracle_schema",
     "get_csv_schema",
+    "get_excel_schema",
     "get_servicenow_schema",
     "get_postgres_available_schemas",
     "add_connection_type",

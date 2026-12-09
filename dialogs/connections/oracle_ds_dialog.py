@@ -88,6 +88,7 @@ class OracleDataSourceDialog(QDialog):
         self.short_name_input = QLineEdit()
         self.short_name_input.setPlaceholderText("e.g. oracle_hr, finance")
         self.host_input = QLineEdit()
+        self.host_input.setPlaceholderText("127.0.0.1")
         self.port_input = QLineEdit()
         self.port_input.setPlaceholderText("1521")
 
@@ -243,7 +244,7 @@ class OracleDataSourceDialog(QDialog):
         """)
 
     def _get_dsn(self):
-        host = self.host_input.text().strip() or "localhost"
+        host = self.host_input.text().strip() or "127.0.0.1"
         port = self.port_input.text().strip() or "1521"
         service_name = self.db_input.text().strip() or "ORCL"
         db_type = "service_name" if self.radio_service.isChecked() else "sid"
@@ -382,7 +383,7 @@ class OracleDataSourceDialog(QDialog):
     def getData(self):
         name = self.name_input.text().strip()
         short_name = self.short_name_input.text().strip() or name.lower().replace(" ", "_")
-        host = self.host_input.text().strip() or "localhost"
+        host = self.host_input.text().strip() or "127.0.0.1"
         port = int(self.port_input.text().strip() or "1521")
         database = self.db_input.text().strip() or "ORCL"
         user = self.user_input.text().strip()
@@ -406,7 +407,7 @@ class OracleDataSourceDialog(QDialog):
             "password": password,
             "role": self.role_combo.currentText(),
             "oracle_db_type": "service_name" if self.radio_service.isChecked() else "sid",
-            "driver_mode": "thin",
+            "use_oracle_client": False,
             "oracle_client_dir": None,
             "dsn": dsn,
             "schema_name": f"{short_name}_schema",

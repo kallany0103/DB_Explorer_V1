@@ -23,7 +23,7 @@ class TreeHelpers:
             self.update_schema_column_widths()
             btn = getattr(self.manager, "schema_search_btn", None)
             if btn:
-                x = max(4, header.width() - btn.width() - 6)
+                x = max(4, header.width() - btn.width() - 10)
                 y = max(0, (header.height() - btn.height()) // 2)
                 btn.move(x, y)
                 btn.raise_()
@@ -392,10 +392,13 @@ class TreeHelpers:
             if item:
                 depth = self.get_item_depth(item)
                 if depth == 3:
-                    self.manager._saved_selection_info = ("CONNECTION", item.text())
+                    conn_id = item.data(Qt.ItemDataRole.UserRole + 1)
+                    self.manager._saved_selection_info = ("CONNECTION", conn_id, item.text())
                 elif depth == 4:
-                    parent_text = item.parent().text() if item.parent() else ""
-                    self.manager._saved_selection_info = ("DATA_SOURCE", parent_text, item.text())
+                    parent_item = item.parent()
+                    parent_id = parent_item.data(Qt.ItemDataRole.UserRole + 1) if parent_item else None
+                    parent_text = parent_item.text() if parent_item else ""
+                    self.manager._saved_selection_info = ("DATA_SOURCE", parent_id, parent_text, item.text())
                 else:
                     self.manager._saved_selection_info = None
             else:
@@ -404,13 +407,13 @@ class TreeHelpers:
             self.manager._saved_selection_info = None
 
     def restore_tree_expansion_state(self):
-        saved = getattr(self.manager, '_saved_tree_paths', None)
-        if not saved:
+        saved = getattr(self.manager, '_saved_tree_paths', None) or set()
+        sel_info = getattr(self.manager, '_saved_selection_info', None)
+        if not saved and not sel_info:
             return
 
         proxy = self.manager.proxy_model
         tree = self.manager.tree
-        sel_info = getattr(self.manager, '_saved_selection_info', None)
 
         # Keep updates disabled for the entire operation — expansion + selection
         # — so Qt only repaints once at the very end.
@@ -444,33 +447,61 @@ class TreeHelpers:
             if sel_info:
                 sm = tree.selectionModel()
                 select_flag = sm.SelectionFlag.ClearAndSelect
+                matched = False
                 if sel_info[0] == "CONNECTION":
-                    target_name = sel_info[1]
+                    target_id = sel_info[1] if len(sel_info) > 2 else None
+                    target_name = sel_info[2] if len(sel_info) > 2 else sel_info[1]
                     for r in range(proxy.rowCount()):
                         p_idx = proxy.index(r, 0)
                         for gr in range(proxy.rowCount(p_idx)):
                             g_idx = proxy.index(gr, 0, p_idx)
                             for cr in range(proxy.rowCount(g_idx)):
                                 c_idx = proxy.index(cr, 0, g_idx)
-                                if c_idx.data(Qt.ItemDataRole.DisplayRole) == target_name:
+                                cid = c_idx.data(Qt.ItemDataRole.UserRole + 1)
+                                is_match = (
+                                    (cid == target_id)
+                                    if target_id is not None
+                                    else (c_idx.data(Qt.ItemDataRole.DisplayRole) == target_name)
+                                )
+                                if is_match:
                                     sm.select(c_idx, select_flag)
                                     tree.setCurrentIndex(c_idx)
+                                    matched = True
                                     break
+                            if matched:
+                                break
+                        if matched:
+                            break
                 elif sel_info[0] == "DATA_SOURCE":
-                    parent_target, ds_target = sel_info[1], sel_info[2]
+                    parent_id = sel_info[1] if len(sel_info) > 3 else None
+                    parent_target = sel_info[2] if len(sel_info) > 3 else sel_info[1]
+                    ds_target = sel_info[3] if len(sel_info) > 3 else sel_info[2]
                     for r in range(proxy.rowCount()):
                         p_idx = proxy.index(r, 0)
                         for gr in range(proxy.rowCount(p_idx)):
                             g_idx = proxy.index(gr, 0, p_idx)
                             for cr in range(proxy.rowCount(g_idx)):
                                 c_idx = proxy.index(cr, 0, g_idx)
-                                if c_idx.data(Qt.ItemDataRole.DisplayRole) == parent_target:
+                                cid = c_idx.data(Qt.ItemDataRole.UserRole + 1)
+                                parent_match = (
+                                    (cid == parent_id)
+                                    if parent_id is not None
+                                    else (c_idx.data(Qt.ItemDataRole.DisplayRole) == parent_target)
+                                )
+                                if parent_match:
                                     for dr in range(proxy.rowCount(c_idx)):
                                         d_idx = proxy.index(dr, 0, c_idx)
                                         if d_idx.data(Qt.ItemDataRole.DisplayRole) == ds_target:
                                             sm.select(d_idx, select_flag)
                                             tree.setCurrentIndex(d_idx)
+                                            matched = True
                                             break
+                                if matched:
+                                    break
+                            if matched:
+                                break
+                        if matched:
+                            break
         finally:
             tree.setUpdatesEnabled(True)
             self.manager._saved_tree_paths = set()   # clear to empty set

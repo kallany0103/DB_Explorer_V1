@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3 as sqlite
 import datetime
-from db.db_connections import DB_FILE, create_postgres_connection, get_pooled_oracle_connection
+from db.db_connections import DB_FILE, create_postgres_connection
 from ui.feature_flags import import_feature_symbol
 
 _normalize_instance_url = import_feature_symbol(
@@ -64,7 +64,7 @@ def _extract_config_json(data: dict) -> str:
         cfg = {}
 
     for key in (
-        "driver_mode", "oracle_client_dir", "database_type",
+        "use_oracle_client", "driver_mode", "oracle_client_dir", "database_type",
         "tns_admin", "tns_alias", "connection_mode",
         "service_name", "oracle_db_type",
         "client_id", "client_secret", "resolve_display_values", "page_size",
@@ -950,19 +950,12 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
 
     elif source_type in ("ORACLE", "ORACLE_DB", "ORACLE_FA"):
         try:
-            o_conn = get_pooled_oracle_connection(ds_data, use_pool=False)
-            if not o_conn:
-                return False, "Could not establish connection to Oracle database.", 0.0
-            try:
-                o_cur = o_conn.cursor()
-                o_cur.execute("SELECT 1 FROM DUAL")
-                o_cur.fetchone()
-                o_cur.close()
-            finally:
-                o_conn.close()
+            from db.duckdb_manager import DuckDBManager
+            ok, msg = DuckDBManager.test_uds_oracle_connection(ds_data)
             elapsed_ms = round((time.time() - start_time) * 1000, 1)
-            return True, "Oracle connection succeeded.", elapsed_ms
+            return ok, msg, elapsed_ms
         except Exception as e:
+            return False, f"Oracle connection error: {e}", 0.0
             return False, f"Oracle ping error: {e}", 0.0
 
     elif source_type == "SERVICENOW":

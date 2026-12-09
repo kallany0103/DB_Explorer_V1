@@ -375,7 +375,7 @@ class SchemaMenuBuilder:
         db_type_lower = str(db_type or "").lower()
         is_servicenow = db_type_lower == "servicenow"
         is_uds = db_type_lower == "uds"
-        hide_pg_style_actions = db_type_lower in ("csv", "servicenow", "uds")
+        hide_pg_style_actions = db_type_lower in ("csv", "excel", "servicenow", "uds")
 
         view_sub = self._create_view_data_submenu(menu, item_data, display_name, is_servicenow or is_uds)
         query_act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
@@ -503,6 +503,14 @@ class SchemaMenuBuilder:
         # UDS sources (read-only federated tables/views)
         if is_uds:
             menu.addAction(view_sub.menuAction())
+            ds_data = item_data.get("ds_data") or {}
+            stype = str(ds_data.get("source_type") or ds_data.get("db_type") or "").upper()
+            if ds_data and stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX"):
+                act_schema = action(self.manager, "Customize Table and Columns", "mdi.table-edit")
+                act_schema.triggered.connect(
+                    lambda: self.manager.connection_dialogs.customize_data_source_schema(item)
+                )
+                menu.addAction(act_schema)
             menu.addSeparator()
             menu.addAction(query_act)
             menu.addSeparator()
@@ -761,7 +769,7 @@ class SchemaMenuBuilder:
         self._add_query_tool_action(menu, item_data)
 
         db_type = item_data.get("db_type", "")
-        if str(db_type).lower() not in ("csv", "servicenow"):
+        if str(db_type).lower() not in ("csv", "excel", "servicenow"):
             menu.addSeparator()
             self._add_backup_restore_actions(menu, item_data)
 
@@ -842,7 +850,7 @@ class SchemaMenuBuilder:
         self._add_query_tool_action(menu, item_data)
 
         db_type = item_data.get("db_type", "")
-        if str(db_type).lower() not in ("csv", "servicenow"):
+        if str(db_type).lower() not in ("csv", "excel", "servicenow"):
             menu.addSeparator()
             self._add_backup_restore_actions(menu, item_data)
 
