@@ -2,6 +2,7 @@ from db.db_connections import (
     create_sqlite_connection, 
     create_postgres_connection,
     create_csv_connection,
+    create_excel_connection,
     create_servicenow_connection,
     get_pooled_oracle_connection
 )
@@ -214,6 +215,39 @@ def get_csv_schema(conn_info):
             }
     except Exception as e:
         print(f"Error retrieving DuckDB CSV schema: {e}")
+    finally:
+        conn.close()
+    return schema_data
+
+
+def get_excel_schema(conn_info):
+    """Retrieves metadata for Excel workbook sheets in the specified path using DuckDB."""
+    schema_data = {}
+    conn = create_excel_connection(conn_info)
+    if not conn:
+        return schema_data
+
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'")
+        tables = [row[0] for row in cursor.fetchall()]
+
+        for table in tables:
+            cursor.execute(f'PRAGMA table_info("{table}")')
+            columns = [
+                {
+                    "name": col[1],
+                    "type": col[2],
+                    "pk": bool(col[5]) if len(col) > 5 else False,
+                }
+                for col in cursor.fetchall()
+            ]
+            schema_data[table] = {
+                "columns": columns,
+                "foreign_keys": [],
+            }
+    except Exception as e:
+        print(f"Error retrieving DuckDB Excel schema: {e}")
     finally:
         conn.close()
     return schema_data
