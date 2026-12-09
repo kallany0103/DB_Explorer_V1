@@ -26,6 +26,7 @@ from widgets.connection_manager.context_menus import ContextMenuHandler
 from widgets.connection_manager.spinner import ConnectionSpinner
 from workers.connection_workers import (
     CsvSchemaWorker,
+    ExcelSchemaWorker,
     OracleSchemaWorker,
     PostgresSchemaWorker,
     ServiceNowSchemaWorker,
@@ -307,11 +308,13 @@ class ConnectionManager(QWidget):
             traceback.print_exc()
     
     def invalidate_uds_cache(self, conn_id=None):
-        """Clears cached UDS schema tree data for one or all UDS workspaces."""
+        """Clears cached UDS schema tree data and pooled DuckDB sessions for one or all UDS workspaces."""
         if conn_id is None:
             self._uds_schema_cache.clear()
         else:
             self._uds_schema_cache.pop(conn_id, None)
+        if hasattr(db, "invalidate_uds_pool"):
+            db.invalidate_uds_pool(conn_id)
 
     def refresh_single_uds_data_source(self, conn_id, ds_id, collapse=False):
         """Refresh/reconnect only the targeted UDS data source without reloading the whole UDS connection."""
@@ -644,7 +647,7 @@ class ConnectionManager(QWidget):
                         self._set_tree_item_icon(
                             connection_item,
                             level="CONNECTION",
-                            code="POSTGRES" if (code == "UDS" or connection_data.get("db_type") == "uds") else code
+                            code="UDS" if (code == "UDS" or connection_data.get("db_type") == "uds") else code
                         )
 
                         conn_items.append(connection_item)
@@ -803,6 +806,10 @@ class ConnectionManager(QWidget):
             self.status.showMessage(f"Loading CSV folder for {conn_name}...", 3000)
             worker = CsvSchemaWorker(conn_data)
             self._start_schema_load(item, worker, self.schema_loader.populate_csv_schema, skip_restore=skip_restore)
+        elif ("excel" in connection_type_name or db_type in ("excel", "xlsx")) and (conn_data.get("db_path") or conn_data.get("file_path")):
+            self.status.showMessage(f"Loading Excel sheets for {conn_name}...", 3000)
+            worker = ExcelSchemaWorker(conn_data)
+            self._start_schema_load(item, worker, self.schema_loader.populate_excel_schema, skip_restore=skip_restore)
         elif "servicenow" in connection_type_name or db_type == "servicenow":
             self.status.showMessage(f"Loading ServiceNow schema for {conn_name}...", 3000)
             worker = ServiceNowSchemaWorker(conn_data)
