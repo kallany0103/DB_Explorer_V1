@@ -623,7 +623,7 @@ class MainWindow(QMainWindow):
         self.worksheet_manager.clear_query_text()
 
     def show_about_dialog(self):
-        QMessageBox.about(self, "About SQL Client", "<b>SQL Client Application</b><p>Version 1.44.9</p><p>This is a versatile SQL client designed to connect to and manage multiple database systems including PostgreSQL and SQLite.</p><p><b>Features:</b></p><ul><li>Object Explorer for database schemas</li><li>Multi-tab query editor with syntax highlighting</li><li>Query history per connection</li><li>Asynchronous query execution to keep the UI responsive</li></ul><p>Developed to provide a simple and effective tool for database management.</p>")
+        QMessageBox.about(self, "About SQL Client", "<b>SQL Client Application</b><p>Version 1.44.10</p><p>This is a versatile SQL client designed to connect to and manage multiple database systems including PostgreSQL and SQLite.</p><p><b>Features:</b></p><ul><li>Object Explorer for database schemas</li><li>Multi-tab query editor with syntax highlighting</li><li>Query history per connection</li><li>Asynchronous query execution to keep the UI responsive</li></ul><p>Developed to provide a simple and effective tool for database management.</p>")
 
     def show_release_notes_dialog(self):
         """Open RELEASE_NOTES.md in Notepad or standard text/document reader."""
@@ -928,8 +928,8 @@ class MainWindow(QMainWindow):
             # ── EXPAND ────────────────────────────────────────────────────
             if hasattr(cm, 'explorer_header_layout'):
                 layout = cm.explorer_header_layout
-                layout.setContentsMargins(8, 2, 8, 6)
-                layout.setSpacing(10)
+                layout.setContentsMargins(14, 0, 10, 1)
+                layout.setSpacing(4)
                 # Ensure no lingering QSpacerItem pushes the search box
                 for i in reversed(range(layout.count())):
                     item = layout.itemAt(i)
