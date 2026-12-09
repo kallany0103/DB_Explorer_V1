@@ -4,13 +4,13 @@ import os
 import json
 import sqlite3
 from typing import Any
-from PySide6.QtCore import Qt, QSettings, QTimer
+from PySide6.QtCore import QSize, Qt, QSettings, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QRadioButton,
     QScrollArea,
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
 
 import db
 from db.db_retrieval import get_groups_by_type
+from db.duckdb_manager import DuckDBManager
 from ui.components import CompactButton, PasswordBox
 from ui.feature_flags import import_feature_symbol
 
@@ -69,6 +72,8 @@ def make_field_label(text: str) -> QLabel:
 
 class BaseEngineForm(QWidget):
     """Base class for engine-specific configuration forms."""
+
+    layout_changed = Signal()
 
     code: str = ""
     title_text: str = ""
@@ -440,6 +445,7 @@ class OracleEngineForm(BaseEngineForm):
         self.client_group.setVisible(is_tns and self.use_client_chk.isChecked())
 
         self._update_preview()
+        self.layout_changed.emit()
 
     def _on_db_type_toggled(self) -> None:
         if hasattr(self, "db_input"):
@@ -502,12 +508,11 @@ class OracleEngineForm(BaseEngineForm):
         mode_idx = self.conn_type_combo.currentIndex()
         conn_mode = "direct" if mode_idx == 0 else "tns"
 
-        use_thick = self.use_client_chk.isChecked() if conn_mode == "tns" else False
-        driver_mode = "thick" if use_thick else "thin"
-        oracle_client_dir = self.client_combo.currentData() or "" if use_thick else ""
+        use_oracle_client = self.use_client_chk.isChecked() if conn_mode == "tns" else False
+        oracle_client_dir = self.client_combo.currentData() or "" if use_oracle_client else ""
 
         config_dict = {
-            "driver_mode": driver_mode,
+            "use_oracle_client": use_oracle_client,
             "oracle_client_dir": oracle_client_dir,
             "database_type": "service_name" if self.radio_service.isChecked() else "sid",
             "tns_admin": self.tns_dir_input.text().strip(),
@@ -527,7 +532,7 @@ class OracleEngineForm(BaseEngineForm):
             "user": self.user_input.text().strip(),
             "password": self.password_input.text(),
             "role": self.role_combo.currentText(),
-            "driver_mode": driver_mode,
+            "use_oracle_client": use_oracle_client,
             "oracle_client_dir": oracle_client_dir,
             "config_json": json.dumps(config_dict),
         })
@@ -597,9 +602,9 @@ class OracleEngineForm(BaseEngineForm):
         self._update_preview()
 
         # Restore Oracle Client selection
-        driver_mode = data.get("driver_mode", "thin")
+        use_oracle_client = bool(data.get("use_oracle_client")) or str(data.get("driver_mode", "")).lower() == "thick"
         oracle_client_dir = data.get("oracle_client_dir", "")
-        if driver_mode == "thick" or oracle_client_dir:
+        if use_oracle_client or oracle_client_dir:
             self.use_client_chk.setChecked(True)
             if oracle_client_dir:
                 self._select_or_add_client(oracle_client_dir)
@@ -608,6 +613,7 @@ class OracleEngineForm(BaseEngineForm):
             default_dir = settings.value("default_client_dir", "")
             if oracle_client_dir and oracle_client_dir == default_dir:
                 self.use_default_chk.setChecked(True)
+        self.layout_changed.emit()
 
     def get_effective_dsn(self) -> str:
         return self.preview_lbl.text().strip()
@@ -621,31 +627,15 @@ class OracleEngineForm(BaseEngineForm):
         is_tns = (self.conn_type_combo.currentIndex() == 1)
         self.client_group.setVisible(checked and is_tns)
         self._update_sqlnet_status()
+        self.layout_changed.emit()
         if checked and is_tns:
             QTimer.singleShot(50, self._ensure_client_section_visible)
 
     def _ensure_client_section_visible(self) -> None:
-        """Auto-expand dialog window if space allows, and scroll client section into view."""
+        """Scroll the containing QScrollArea so the Installed Clients section is visible."""
         if not self.use_client_chk.isChecked():
             return
 
-        # 1. Auto-expand dialog window height if there is available screen space
-        top_win = self.window()
-        if top_win and top_win.isWidgetType() and not top_win.isMaximized():
-            screen = top_win.screen() or QApplication.primaryScreen()
-            screen_h = screen.availableGeometry().height() if screen else 900
-            max_h = screen_h - 60
-            if hasattr(top_win, "maximumHeight"):
-                max_h = min(max_h, top_win.maximumHeight())
-
-            needed_h = top_win.sizeHint().height()
-            current_h = top_win.height()
-            if needed_h > current_h and current_h < max_h:
-                expand_h = self.client_group.sizeHint().height() or 130
-                target_h = min(max_h, max(needed_h, current_h + expand_h + 16))
-                top_win.resize(top_win.width(), target_h)
-
-        # 2. Scroll containing QScrollArea (FitScrollArea or standard QScrollArea) into view
         parent = self.parentWidget()
         scroll_area = None
         while parent:
@@ -1031,32 +1021,41 @@ class ServiceNowEngineForm(BaseEngineForm):
         self.main_layout.addWidget(create_static_header("SERVER & CREDENTIALS"))
 
         self.server_form = QFormLayout()
+        self.server_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.server_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.server_form.setContentsMargins(0, 0, 0, 0)
         self.server_form.setHorizontalSpacing(14)
         self.server_form.setVerticalSpacing(8)
 
         self.instance_url_input = QLineEdit()
+        self.instance_url_input.setMinimumWidth(0)
         self.instance_url_input.setPlaceholderText("e.g. dev12345 or https://dev12345.service-now.com")
 
         self.auth_type_combo = QComboBox()
+        self.auth_type_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.auth_type_combo.setMinimumWidth(0)
+        self.auth_type_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.auth_type_combo.addItem("Basic Authentication (User / Password)", "basic")
         self.auth_type_combo.addItem("OAuth 2.0 (Client ID / Client Secret)", "oauth")
         self.auth_type_combo.currentIndexChanged.connect(self._on_auth_type_changed)
 
         self.user_label = make_field_label("User")
         self.user_input = QLineEdit()
+        self.user_input.setMinimumWidth(0)
         self.user_input.setPlaceholderText("Instance admin or integration user")
 
         self.password_label = make_field_label("Password")
         self.password_input = PasswordBox()
+        self.password_input.setMinimumWidth(0)
 
         self.client_id_label = make_field_label("Client ID")
         self.client_id_input = QLineEdit()
+        self.client_id_input.setMinimumWidth(0)
         self.client_id_input.setPlaceholderText("OAuth Client ID from ServiceNow instance")
 
         self.client_secret_label = make_field_label("Client Secret")
         self.client_secret_input = PasswordBox()
+        self.client_secret_input.setMinimumWidth(0)
 
         self.server_form.addRow(make_field_label("Instance URL"), self.instance_url_input)
         self.server_form.addRow(make_field_label("Auth Method"), self.auth_type_combo)
@@ -1350,3 +1349,159 @@ class ExcelEngineForm(BaseEngineForm):
     def test_connection(self) -> tuple[bool, str]:
         ok, msg, _ms = db.test_data_source_connection({"source_type": "EXCEL", **self.get_data()})
         return ok, msg
+
+
+class UDSEngineForm(BaseEngineForm):
+    """Configuration form for Unified Data Source (UDS) workspaces."""
+
+    code = "UDS"
+    title_text = "Unified Data Source"
+    subtitle_text = "Federate multiple databases and files in one workspace"
+    icon_path = "assets/unified_data_source.svg"
+
+    _SOURCE_ICON_MAP = {
+        "POSTGRES": "assets/postgresql.svg",
+        "ORACLE": "assets/oracle.svg",
+        "ORACLE_DB": "assets/oracle.svg",
+        "ORACLE_FA": "assets/oracle.svg",
+        "SQLITE": "assets/sqlite.svg",
+        "CSV": "assets/csv.svg",
+        "EXCEL": "assets/excel.svg",
+        "XLSX": "assets/excel.svg",
+        "SERVICENOW": "assets/servicenow.svg",
+    }
+
+    def setup_fields(self) -> None:
+        self._pending_sources: list[dict[str, Any]] = []
+        self._short_edited = False
+
+        self.name_input.setPlaceholderText("e.g. Analytics UDS")
+        self.short_name_input.setPlaceholderText("e.g. analytics_uds")
+        self.name_input.textChanged.connect(self._on_name_changed)
+        self.short_name_input.textEdited.connect(self._on_short_edited)
+
+        self.main_layout.addWidget(create_static_header("DATA SOURCES"))
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 4)
+        btn_row.setSpacing(8)
+
+        self.add_source_btn = CompactButton("+ Add Data Source")
+        self.add_source_btn.clicked.connect(self._on_add_source)
+        self.remove_source_btn = CompactButton("Remove")
+        self.remove_source_btn.setEnabled(False)
+        self.remove_source_btn.clicked.connect(self._on_remove_source)
+
+        self.sources_hint_lbl = QLabel("Optional: add sources now or later from the explorer.")
+        self.sources_hint_lbl.setObjectName("udsSourcesHint")
+        self.sources_hint_lbl.setStyleSheet("QLabel#udsSourcesHint { color: #6b7280; font-size: 8.5pt; }")
+
+        btn_row.addWidget(self.add_source_btn)
+        btn_row.addWidget(self.remove_source_btn)
+        btn_row.addWidget(self.sources_hint_lbl, 1)
+        self.main_layout.addLayout(btn_row)
+
+        self.sources_list = QListWidget()
+        self.sources_list.setObjectName("udsFormSourcesList")
+        self.sources_list.setIconSize(QSize(18, 18))
+        self.sources_list.setMinimumHeight(130)
+        self.sources_list.setMaximumHeight(200)
+        self.sources_list.currentRowChanged.connect(
+            lambda row: self.remove_source_btn.setEnabled(0 <= row < len(self._pending_sources))
+        )
+        self.main_layout.addWidget(self.sources_list)
+
+    def _on_name_changed(self, text: str) -> None:
+        if not self._short_edited:
+            self.short_name_input.setText(db.sanitize_sql_alias(text) if text.strip() else "")
+
+    def _on_short_edited(self, _text: str) -> None:
+        self._short_edited = bool(self.short_name_input.text().strip())
+
+    def _refresh_sources_list(self) -> None:
+        self.sources_list.clear()
+        for src in self._pending_sources:
+            stype = (src.get("source_type") or "POSTGRES").upper()
+            dname = src.get("display_name") or src.get("name") or src.get("alias") or stype
+            alias = src.get("alias") or src.get("source_name") or ""
+            label = f"{dname}  ({stype}" + (f" · {alias})" if alias else ")")
+            item = QListWidgetItem(label)
+            icon_rel = self._SOURCE_ICON_MAP.get(stype, "assets/unified_data_source.svg")
+            icon_path = db.resource_path(icon_rel)
+            if os.path.exists(icon_path):
+                item.setIcon(QIcon(icon_path))
+            self.sources_list.addItem(item)
+        self.remove_source_btn.setEnabled(0 <= self.sources_list.currentRow() < len(self._pending_sources))
+
+    def _on_add_source(self) -> None:
+        uds_source_dlg_cls = import_feature_symbol(
+            "unified_data_source",
+            "dialogs.connections.uds_source_dialog",
+            "UDSSourceDialog",
+        )
+        if uds_source_dlg_cls is None:
+            QMessageBox.warning(self, "Unavailable", "Unified Data Source support is disabled.")
+            return
+        dialog = uds_source_dlg_cls(self, existing_sources=self._pending_sources)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._pending_sources.append(dialog.getData())
+            self._refresh_sources_list()
+            self.sources_list.setCurrentRow(len(self._pending_sources) - 1)
+
+    def _on_remove_source(self) -> None:
+        row = self.sources_list.currentRow()
+        if 0 <= row < len(self._pending_sources):
+            self._pending_sources.pop(row)
+            self._refresh_sources_list()
+
+    def get_data(self) -> dict[str, Any]:
+        data = super().get_data()
+        name = data.get("name", "")
+        short_name = db.sanitize_sql_alias(data.get("short_name") or name)
+        cfg = {
+            "memory_limit": "Auto",
+            "threads": "Auto",
+            "collapse_main_schema": True,
+        }
+        data.update(
+            {
+                "short_name": short_name,
+                "memory_limit": "Auto",
+                "threads": "Auto",
+                "collapse_main_schema": True,
+                "config_json": json.dumps(cfg),
+                "pending_sources": list(self._pending_sources),
+            }
+        )
+        return data
+
+    def load_data(self, data: dict[str, Any]) -> None:
+        super().load_data(data)
+        self._short_edited = bool(data.get("short_name"))
+        self._pending_sources = list(data.get("usf_data_sources") or data.get("pending_sources") or [])
+        self._refresh_sources_list()
+
+    def test_connection(self) -> tuple[bool, str]:
+        data = self.get_data()
+        sources = data.get("pending_sources") or []
+        conn = None
+        try:
+            conn, statuses = DuckDBManager.create_uds_session(data, data_sources=sources)
+            failed = [
+                f"{alias}: {st.get('error')}"
+                for alias, st in (statuses or {}).items()
+                if not st.get("ok", True) and st.get("error")
+            ]
+            if failed:
+                return False, "Some data sources failed to mount:\n" + "\n".join(failed)
+            if sources:
+                return True, f"UDS workspace verified ({len(sources)} source(s) mounted)!"
+            return True, "UDS DuckDB workspace engine verified!"
+        except Exception as e:
+            return False, str(e)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
