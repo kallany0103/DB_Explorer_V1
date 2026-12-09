@@ -1,8 +1,12 @@
 import re
 
-from db.type_utils import normalize_type
+import sqlglot
+from sqlglot import exp
+
+from db.duckdb_manager import DuckDBManager
 from db.query_context import resolve_writable_table_context
 from db.servicenow_metadata import fetch_servicenow_columns
+from db.type_utils import normalize_type
 
 
 PG_COMMON_OID_MAP = {
@@ -368,13 +372,92 @@ def _resolve_oracle_column_specs(conn, query, description):
     return specs
 
 
-def _resolve_duckdb_column_specs(description):
+_UDS_ORACLE_COL_CACHE: dict[tuple, dict[str, tuple[str, bool, bool]]] = {}
+
+
+def _resolve_uds_oracle_col_map(conn, conn_data, query):
+    """Return ``{COL_UPPER: (oracle_type, is_pk, not_null)}`` for UDS Oracle tables in *query*."""
+    if conn is None or not isinstance(conn_data, dict) or not query:
+        return {}
+
+    conn_id = conn_data.get("id")
+    sources = DuckDBManager.get_uds_data_sources(conn_data)
+    ora_by_alias: dict[str, dict] = {}
+    for ds in sources or []:
+        stype = (ds.get("source_type") or ds.get("db_type") or "").upper()
+        sync_mode = (ds.get("sync_mode") or "live").lower()
+        if stype in ("ORACLE", "ORACLE_DB") and sync_mode != "cached":
+            alias = DuckDBManager.sanitize_alias(
+                ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or ""
+            )
+            if alias:
+                ora_by_alias[alias.lower()] = ds
+    if not ora_by_alias:
+        return {}
+
+    try:
+        parsed = sqlglot.parse(query, read="duckdb")
+    except Exception:
+        return {}
+
+    col_map: dict[str, tuple[str, bool, bool]] = {}
+    for stmt in parsed or []:
+        if stmt is None:
+            continue
+        for tbl in stmt.find_all(exp.Table):
+            t_name = (tbl.name or "").strip()
+            s_name = (tbl.db or "").strip()
+            c_name = (tbl.catalog or "").strip()
+            if not t_name:
+                continue
+            ds = ora_by_alias.get(c_name.lower()) if c_name else None
+            if ds is None and not c_name and s_name:
+                ds = ora_by_alias.get(s_name.lower())
+                if ds is not None:
+                    s_name = str(ds.get("schema_name") or ds.get("user") or "").strip()
+            if ds is None:
+                continue
+            if not s_name:
+                s_name = str(ds.get("schema_name") or ds.get("user") or "").strip()
+            if not s_name:
+                continue
+
+            alias = DuckDBManager.sanitize_alias(
+                ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or ""
+            )
+            cache_key = (conn_id, alias.lower(), s_name.upper(), t_name.upper())
+            cached = _UDS_ORACLE_COL_CACHE.get(cache_key)
+            if cached is None:
+                qual = f'"{alias}"."{s_name}"."{t_name}"'
+                try:
+                    rows = DuckDBManager.describe_uds_table(conn, ds, s_name, t_name, qual)
+                    cached = {
+                        str(r[0]).upper(): (str(r[1] or ""), bool(r[2]), bool(r[3]))
+                        for r in (rows or [])
+                        if r and r[0]
+                    }
+                    if cached:
+                        _UDS_ORACLE_COL_CACHE[cache_key] = cached
+                except Exception:
+                    cached = {}
+            for k, v in (cached or {}).items():
+                col_map.setdefault(k, v)
+    return col_map
+
+
+def _resolve_duckdb_column_specs(description, conn=None, conn_data=None, query=None):
+    ora_cols = _resolve_uds_oracle_col_map(conn, conn_data, query)
     specs = []
     for desc in description:
         name = _description_value(desc, "name", 0, "")
         raw_type = _description_value(desc, "type_code", 1, "")
         dtype = normalize_type(str(raw_type)) if raw_type else ""
         spec = _default_column_spec(name, dtype)
+        ora_meta = ora_cols.get(str(name).upper())
+        if ora_meta and ora_meta[0]:
+            spec["data_type"] = normalize_type(ora_meta[0])
+            spec["pk"] = ora_meta[1]
+            spec["nullable"] = not ora_meta[2]
         spec["read_only"] = True
         specs.append(spec)
     return specs
@@ -443,7 +526,9 @@ def resolve_column_specs(code, conn, conn_data, query, description):
         specs = _resolve_oracle_column_specs(conn, query, description)
     elif code_upper == "SERVICENOW":
         specs = _resolve_servicenow_column_specs(conn_data, query, description)
-    elif code_upper in ("UDS", "CSV"):
+    elif code_upper == "UDS":
+        specs = _resolve_duckdb_column_specs(description, conn=conn, conn_data=conn_data, query=query)
+    elif code_upper in ("CSV", "EXCEL"):
         specs = _resolve_duckdb_column_specs(description)
     else:
         specs = [_default_column_spec(name) for name in columns]
