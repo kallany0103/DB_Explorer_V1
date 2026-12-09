@@ -30,7 +30,9 @@ def collect_enabled_packages(enabled_features: dict[str, bool]) -> tuple[list, l
         pkg_names.extend(['oracledb', 'cryptography', 'cffi'])
     if _is_enabled('connector_servicenow') or _is_enabled('unified_data_source'):
         pkg_names.extend(['dlt', 'duckdb', 'httpx', 'httpcore'])
-    elif _is_enabled('ai_assistant') or _is_enabled('auth_sso'):
+    elif _is_enabled('connector_csv'):
+        pkg_names.append('duckdb')
+    if _is_enabled('ai_assistant') or _is_enabled('auth_sso'):
         pkg_names.extend(['httpx', 'httpcore'])
     if _is_enabled('terminal_psql') or _is_enabled('terminal_sqlplus'):
         pkg_names.append('winpty')
@@ -69,7 +71,7 @@ def excluded_modules_for_disabled_features(enabled_features: dict[str, bool]) ->
     for key, modules in feature_module_map.items():
         if not _is_enabled(key):
             excludes.extend(modules)
-    if not _is_enabled('connector_servicenow') and not _is_enabled('unified_data_source'):
+    if not _is_enabled('connector_servicenow') and not _is_enabled('unified_data_source') and not _is_enabled('connector_csv'):
         excludes.extend(['duckdb', 'db.duckdb_manager'])
     if not _is_enabled('terminal_psql') and not _is_enabled('terminal_sqlplus'):
         excludes.extend(['winpty', 'widgets.tools.cli_launcher'])
@@ -155,6 +157,13 @@ a = Analysis(
     noarchive=False,
     optimize=1,
 )
+# PySide6's unused qsqloci.dll pulls in an orphaned OCI.dll without its
+# companion Instant Client DLLs, shadowing the real oci.dll on PATH at
+# runtime and breaking DuckDB's oracle extension.
+a.binaries = [
+    b for b in a.binaries
+    if pathlib.Path(b[0]).name.lower() not in ('oci.dll', 'qsqloci.dll')
+]
 pyz = PYZ(a.pure)
 
 exe = EXE(
