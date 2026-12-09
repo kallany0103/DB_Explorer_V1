@@ -561,7 +561,7 @@ class ActionToolButton(QToolButton):
         self._menu = QMenu(self)
         apply_menu_style(self._menu)
         self.setMenu(self._menu)
-        self.setFixedHeight(28)
+        self.setFixedHeight(32)
         self.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.clicked.connect(self.showMenu)
         if text:
@@ -577,8 +577,8 @@ class ActionToolButton(QToolButton):
         pad_right = 16 if is_icon_only else 24
         self.setStyleSheet(f"""
             QToolButton {{
-                border: 1px solid #b9b9b9;
-                border-radius: 4px;
+                border: 1px solid #E5E5E5;
+                border-radius: 6px;
                 background-color: #ffffff;
                 color: #333333;
                 padding: 0px {pad_right}px 0px {pad_left}px;
@@ -728,7 +728,7 @@ class ToolbarActionButton(QToolButton):
         if icon:
             self.setIcon(icon)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.setFixedSize(32, 28)
+        self.setFixedSize(32, 32)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self._update_style()
 
@@ -740,8 +740,8 @@ class ToolbarActionButton(QToolButton):
         pad_right = 16 if self.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup else 0
         self.setStyleSheet(f"""
             QToolButton {{
-                border: 1px solid #b9b9b9;
-                border-radius: 4px;
+                border: 1px solid #E5E5E5;
+                border-radius: 6px;
                 background-color: #ffffff;
                 color: #333333;
                 padding: 0px {pad_right}px 0px 0px;
