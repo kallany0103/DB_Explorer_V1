@@ -1,6 +1,7 @@
 from workers.workers import RunnableExport, RunnableExportFromModel, RunnableQuery, RunnableTransactionQuery
 from workers.connection_workers import (
     CsvSchemaWorker,
+    ExcelSchemaWorker,
     OracleSchemaWorker,
     PostgresSchemaWorker,
     ServiceNowSchemaWorker,
@@ -18,6 +19,7 @@ __all__ = [
     "RunnableQuery",
     "RunnableTransactionQuery",
     "CsvSchemaWorker",
+    "ExcelSchemaWorker",
     "OracleSchemaWorker",
     "PostgresSchemaWorker",
     "ServiceNowSchemaWorker",
