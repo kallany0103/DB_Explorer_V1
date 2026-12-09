@@ -23,10 +23,12 @@ from db.db_retrieval import get_connection_types
 from dialogs.connections.engine_forms import (
     BaseEngineForm,
     CSVEngineForm,
+    ExcelEngineForm,
     OracleEngineForm,
     PostgresEngineForm,
     SQLiteEngineForm,
     ServiceNowEngineForm,
+    UDSEngineForm,
 )
 from dialogs.connections.launcher_widget import LauncherWidget
 from ui.components import PrimaryButton, SecondaryButton
@@ -47,6 +49,8 @@ class UnifiedConnectionDialog(QDialog):
         ("SQLITE", "SQLite", "assets/sqlite.svg", "SQLITE"),
         ("SERVICENOW", "ServiceNow", "assets/servicenow.svg", "SERVICENOW"),
         ("CSV", "CSV", "assets/csv.svg", "CSV"),
+        ("EXCEL", "Excel", "assets/excel.svg", "EXCEL"),
+        ("UDS", "Unified Data Source", "assets/unified_data_source.svg", "UDS"),
     ]
 
     def __init__(
@@ -272,6 +276,8 @@ class UnifiedConnectionDialog(QDialog):
             "SQLITE": SQLiteEngineForm(),
             "SERVICENOW": ServiceNowEngineForm(),
             "CSV": CSVEngineForm(),
+            "EXCEL": ExcelEngineForm(),
+            "UDS": UDSEngineForm(),
         }
 
         # Wire type context into forms
