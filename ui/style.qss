@@ -129,8 +129,9 @@ QTreeView QHeaderView::section {
 }
 
 #objectExplorerLabel {
-    font-size: 11px;
-    font-weight: bold;
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
     color: #1f2937;
     background-color: transparent;
     border: none;
@@ -143,9 +144,7 @@ QTreeView QHeaderView::section {
 
 #objectExplorerHeader {
     background-color: #E4E8ED;
-    border-top: 1px solid #C5CCD6;
     border-bottom: 1px solid #C5CCD6;
-    border-right: 1px solid #C5CCD6;
 }
 
 /* ── Custom title bar ─────────────────────────────────────── */
@@ -185,8 +184,9 @@ QMenuBar {
 
 QMenuBar::item {
     background: transparent;
-    padding: 7px 10px;
-    margin: 0px;
+    padding: 4px 8px;
+    margin: 0px 1px;
+    border-radius: 5px;
 }
 
 QMenuBar::item:selected {
@@ -291,13 +291,13 @@ QTableView QTableCornerButton::section { background-color: #E8EEF4; border: none
 #tab_toolbar { border-top: 1px solid #E2E8F0; border-bottom: 1px solid #E2E8F0; }
 
 #tab_toolbar QToolButton { 
-    padding: 0px; border: 1px solid #b9b9b9; 
-    background-color: #ffffff; border-radius: 4px; 
+    padding: 0px; border: 1px solid #E5E5E5; 
+    background-color: #ffffff; border-radius: 6px; 
     font-size: 9pt; color: #333333; 
 }
 #tab_toolbar QPushButton, #tab_toolbar QComboBox { 
-    padding: 2px 8px; border: 1px solid #b9b9b9; 
-    background-color: #ffffff; border-radius: 4px; 
+    padding: 2px 8px; border: 1px solid #E5E5E5; 
+    background-color: #ffffff; border-radius: 6px; 
     font-size: 9pt; color: #333333; 
 }
 #tab_toolbar QToolButton:hover, #tab_toolbar QPushButton:hover, #tab_toolbar QComboBox:hover { 
@@ -309,8 +309,8 @@ QTableView QTableCornerButton::section { background-color: #E8EEF4; border: none
 #tab_toolbar QComboBox::drop-down { 
     border: none; border-left: 1px solid #c6c6c6; 
     width: 24px; 
-    border-top-right-radius: 4px; 
-    border-bottom-right-radius: 4px; 
+    border-top-right-radius: 6px; 
+    border-bottom-right-radius: 6px; 
 }
 #tab_toolbar QComboBox::drop-down:hover { 
     background-color: #dcdcdc; 
@@ -336,8 +336,8 @@ QTableView QTableCornerButton::section { background-color: #E8EEF4; border: none
     border: none;
     border-left: none;
     width: 16px;
-    border-top-right-radius: 4px;
-    border-bottom-right-radius: 4px;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
 }
 #tab_toolbar QToolButton::menu-button:hover {
     background-color: #dcdcdc;
@@ -813,18 +813,17 @@ QTabBar::close-button:pressed {
 /* Dialog and Input Styles */
 #objectExplorerHeader {
     background-color: #E4E8ED;
-    border-top: 1px solid #C5CCD6;
     border-bottom: 1px solid #C5CCD6;
-    border-right: 1px solid #C5CCD6;
 }
 #objectExplorerLabel {
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;
     color: #1f2937; 
-    font-weight: bold; 
-    font-size: 11px;
+    font-weight: 700; 
+    font-size: 12px;
 }
 .sidebar-tool-btn, #schemaSearchBtn {
     border: none;
-    border-radius: 4px;
+    border-radius: 6px;
     background-color: transparent;
 }
 .sidebar-tool-btn:hover, #schemaSearchBtn:hover {
@@ -833,34 +832,69 @@ QTabBar::close-button:pressed {
 .sidebar-tool-btn:pressed, #schemaSearchBtn:pressed {
     background-color: #B8BEC6;
 }
+#sidebarSplitter {
+    border: none;
+    margin: 0;
+    padding: 0;
+}
 #connectionTree { 
     border: none; 
     margin: 0; 
-    padding: 0; 
+    padding: 8px 0px 8px 8px; 
     background-color: white; 
-    font-size: 12px;
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-weight: 400;
+    font-size: 13px;
+}
+#connectionTree::item {
+    height: 32px;
+    padding: 0px 8px 0px 0px;
+    border-radius: 6px;
+}
+#connectionTree::branch:has-children:closed,
+#connectionTree::branch:has-children:open,
+#schemaTree::branch:has-children:closed,
+#schemaTree::branch:has-children:open {
+    image: none;
+    border-image: none;
+}
+#schemaTree {
+    border: none;
+    margin: 0;
+    padding: 0;
+    background-color: white;
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-weight: 400;
+    font-size: 13px;
+}
+#schemaTree::item {
+    height: 32px;
+    padding: 0px 8px 0px 0px;
+    border-radius: 6px;
 }
 #schemaTreeHeader::section {
     background-color: #E4E8ED;
     color: #1f2937;
-    font-weight: bold;
-    font-size: 11px;
-    padding: 3px 8px;
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 0px 8px;
     border: none;
-    border-top: 1px solid #C5CCD6;
     border-bottom: 1px solid #C5CCD6;
     border-right: 1px solid #C5CCD6;
 }
-#schemaTreeHeader::section:last {
-    border-right: 1px solid #C5CCD6;
+#schemaTreeHeader::section:first {
+    padding-left: 14px;
+}
+#schemaTreeHeader::section:last,
+#schemaTreeHeader::section:only-one {
+    border-right: none;
     padding-right: 30px;
 }
 #schemaHeaderCorner {
     background-color: #E4E8ED;
     border: none;
-    border-top: 1px solid #C5CCD6;
     border-bottom: 1px solid #C5CCD6;
-    border-right: 1px solid #C5CCD6;
 }
 QDialog {
     background-color: #f6f8fb;
@@ -1046,7 +1080,8 @@ QToolTip {
     background-color: #FFFFFF; 
     color: #1F2937; 
     border: 1px solid #CBD5E1;
-    border-radius: 4px;
+    border-radius: 0px;
+    margin: 0px;
     padding: 4px 8px; 
     font-size: 11px; 
 }
@@ -1496,8 +1531,36 @@ OracleEngineForm,
 PostgresEngineForm,
 SQLiteEngineForm,
 ServiceNowEngineForm,
-CSVEngineForm {
+CSVEngineForm,
+ExcelEngineForm,
+UDSEngineForm {
     background-color: #FFFFFF;
+}
+
+QListWidget#udsFormSourcesList {
+    border: 1px solid #CBD5E1;
+    border-radius: 6px;
+    background-color: #FFFFFF;
+    color: #0F172A;
+    padding: 4px;
+    outline: none;
+}
+
+QListWidget#udsFormSourcesList::item {
+    padding: 5px 8px;
+    border-radius: 4px;
+    border-bottom: 1px solid #F1F5F9;
+    color: #1E293B;
+}
+
+QListWidget#udsFormSourcesList::item:hover {
+    background-color: #F8FAFC;
+}
+
+QListWidget#udsFormSourcesList::item:selected,
+QListWidget#udsFormSourcesList::item:selected:!active {
+    background-color: #EFF6FF;
+    color: #1D4ED8;
 }
 
 /* ── Oracle Client group box ──────────────────────────────────────── */
