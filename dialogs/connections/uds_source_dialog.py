@@ -7,7 +7,7 @@ import json
 import os
 from typing import Any
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -25,6 +26,8 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -63,14 +66,14 @@ def _fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[
                     SELECT table_schema, table_name
                     FROM information_schema.tables
                     WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-                      AND table_type IN ('BASE TABLE', 'VIEW')
+                      AND table_type = 'BASE TABLE'
                     ORDER BY table_schema, table_name
                 """)
             else:
                 cur.execute("""
                     SELECT table_schema, table_name
                     FROM information_schema.tables
-                    WHERE table_type IN ('BASE TABLE', 'VIEW')
+                    WHERE table_type = 'BASE TABLE'
                     ORDER BY table_schema, table_name
                 """)
             for sch, tbl in cur.fetchall():
@@ -81,9 +84,8 @@ def _fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[
             except Exception:
                 pass
     elif stype.startswith("ORACLE"):
-        conn = db.get_pooled_oracle_connection(conn_data=source_payload, use_pool=False)
-        if not conn:
-            raise ConnectionError("Could not connect to Oracle source.")
+        hide_sys = bool((source_payload.get("options") or {}).get("hide_system_schemas", True))
+        return DuckDBManager.list_uds_oracle_tables(source_payload, hide_sys=hide_sys)
         try:
             hide_sys = bool((source_payload.get("options") or {}).get("hide_system_schemas", True))
             cur = conn.cursor()
@@ -449,6 +451,308 @@ class _SchemaTablePickerDialog(QDialog):
         super().reject()
 
 
+_COMPATIBLE_FLAT_TYPES: list[tuple[str, str]] = [
+    ("VARCHAR", "VARCHAR"),
+    ("BIGINT", "BIGINT"),
+    ("INTEGER", "INTEGER"),
+    ("DOUBLE", "DOUBLE"),
+    ("DECIMAL(18,2)", "DECIMAL(18,2)"),
+    ("BOOLEAN", "BOOLEAN"),
+    ("DATE", "DATE"),
+    ("TIMESTAMP", "TIMESTAMP"),
+]
+
+
+class SchemaOverrideDialog(QDialog):
+    """Focused single-table modal to rename a virtual CSV/Excel table, its columns, and compatible types."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        source_payload: dict[str, Any],
+        existing_overrides: dict[str, Any] | None = None,
+        target_table: str | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.source_payload = source_payload
+        self._overrides: dict[str, dict[str, Any]] = {
+            k: dict(v) for k, v in (existing_overrides or {}).items() if isinstance(v, dict)
+        }
+        self._target_table = target_table
+        self._active_key: str | None = None
+        self._active_cols: list[dict[str, str]] = []
+        self._worker: WorkerThread | None = None
+
+        self.setWindowTitle("Customize Table and Columns")
+        self.resize(720, 360)
+        self.setModal(True)
+        self.setObjectName("schemaOverrideDialog")
+        self.setStyleSheet(
+            "QDialog#schemaOverrideDialog { background-color: #ffffff; }"
+            "QLineEdit#schemaTableNameInput { background-color: #ffffff; color: #111827; "
+            "border: 1px solid #d1d5db; border-radius: 5px; padding: 3px 8px; font-size: 9pt; }"
+            "QLineEdit#schemaTableNameInput:focus { border: 1px solid #2563eb; }"
+            "QTableWidget#schemaOverrideGrid { background-color: #ffffff; alternate-background-color: #f8fafc; "
+            "gridline-color: #e2e8f0; border: 1px solid #d1d5db; border-radius: 0px; font-size: 9pt; }"
+            "QTableWidget#schemaOverrideGrid QHeaderView::section { background-color: #f8fafc; color: #374151; "
+            "font-weight: 400; font-size: 8.5pt; padding: 6px 10px; border: none; "
+            "border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; }"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(8)
+
+        f_path = str(source_payload.get("file_path") or source_payload.get("db_path") or "")
+        src_base = os.path.basename(f_path) if f_path else (source_payload.get("display_name") or "Source")
+        self.breadcrumb_lbl = QLabel(f"Source: {src_base}")
+        self.breadcrumb_lbl.setStyleSheet("QLabel { color: #6b7280; font-size: 8.5pt; font-weight: 400; }")
+        root.addWidget(self.breadcrumb_lbl)
+
+        name_form = QHBoxLayout()
+        name_form.setContentsMargins(0, 0, 0, 0)
+        name_form.setSpacing(10)
+        name_lbl = QLabel("Table Name")
+        name_lbl.setStyleSheet("QLabel { color: #374151; font-size: 9pt; font-weight: 400; }")
+        self.table_name_input = QLineEdit()
+        self.table_name_input.setObjectName("schemaTableNameInput")
+        self.table_name_input.setFixedHeight(28)
+        self.table_name_input.setMinimumWidth(280)
+        self.table_name_input.setMaximumWidth(380)
+        self.table_name_input.setPlaceholderText("Virtual table name")
+        name_form.addWidget(name_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        name_form.addWidget(self.table_name_input, 1, Qt.AlignmentFlag.AlignVCenter)
+        name_form.addStretch(1)
+        root.addLayout(name_form)
+
+        self.cols_table = QTableWidget(0, 5)
+        self.cols_table.setObjectName("schemaOverrideGrid")
+        self.cols_table.setHorizontalHeaderLabels(
+            ["Source Column", "Column Name", "Detected", "Type", "Sample"]
+        )
+        self.cols_table.verticalHeader().setVisible(False)
+        self.cols_table.verticalHeader().setDefaultSectionSize(34)
+        self.cols_table.setAlternatingRowColors(True)
+        self.cols_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        hh = self.cols_table.horizontalHeader()
+        hh.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.cols_table.setColumnWidth(3, 140)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        root.addWidget(self.cols_table, 1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(6)
+        self.reset_btn = SecondaryButton("Reset to Defaults")
+        self.reset_btn.setFixedHeight(28)
+        self.reset_btn.setStyleSheet(
+            "QPushButton { background-color: #ffffff; color: #374151; border: 1px solid #d1d5db; "
+            "border-radius: 5px; padding: 3px 12px; font-size: 8.5pt; }"
+            "QPushButton:hover { background-color: #f3f4f6; border-color: #9ca3af; }"
+        )
+        self.reset_btn.clicked.connect(self._on_reset)
+        footer.addWidget(self.reset_btn)
+        footer.addStretch()
+
+        cancel_btn = SecondaryButton("Cancel")
+        cancel_btn.setFixedHeight(28)
+        cancel_btn.setStyleSheet(
+            "QPushButton { background-color: #ffffff; color: #374151; border: 1px solid #d1d5db; "
+            "border-radius: 5px; padding: 3px 12px; font-size: 8.5pt; }"
+            "QPushButton:hover { background-color: #f3f4f6; border-color: #9ca3af; }"
+        )
+        cancel_btn.clicked.connect(self.reject)
+        ok_btn = PrimaryButton("Apply")
+        ok_btn.setFixedHeight(28)
+        ok_btn.setStyleSheet(
+            "QPushButton { background-color: #2563eb; color: #ffffff; border: 1px solid #2563eb; "
+            "border-radius: 5px; padding: 3px 14px; font-size: 8.5pt; }"
+            "QPushButton:hover { background-color: #1d4ed8; }"
+        )
+        ok_btn.clicked.connect(self._on_accept)
+        footer.addWidget(cancel_btn)
+        footer.addWidget(ok_btn)
+        root.addLayout(footer)
+
+        self._worker = WorkerThread(lambda: DuckDBManager.inspect_flat_file_tables(self.source_payload))
+        self._worker.finished_signal.connect(self._on_loaded)
+        self._worker.start()
+
+    def _resolve_target_table(self, tables: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if not tables:
+            return None
+        if not self._target_table:
+            return tables[0]
+        needle = self._target_table.strip().lower()
+        for tbl in tables:
+            if tbl["key"].lower() == needle or tbl["label"].lower() == needle:
+                return tbl
+            ov = self._overrides.get(tbl["key"]) or {}
+            if str(ov.get("table_name") or "").strip().lower() == needle:
+                return tbl
+        return tables[0]
+
+    def _on_loaded(self, tables: Any, error: Any) -> None:
+        if error or not isinstance(tables, list):
+            self.breadcrumb_lbl.setStyleSheet("QLabel { color: #b91c1c; font-size: 8.5pt; font-weight: 400; }")
+            self.breadcrumb_lbl.setText(f"Could not inspect table: {error or 'Unknown error'}")
+            return
+
+        tbl = self._resolve_target_table(tables)
+        if not tbl:
+            self.breadcrumb_lbl.setText("No table found in source.")
+            return
+
+        key = tbl["key"]
+        self._active_key = key
+        self._active_cols = list(tbl.get("columns") or [])
+        f_path = str(self.source_payload.get("file_path") or self.source_payload.get("db_path") or "")
+        src_base = os.path.basename(f_path) if f_path else (self.source_payload.get("display_name") or "Source")
+        self.breadcrumb_lbl.setText(f"Source: {src_base}  ·  {tbl['label']}  (Original: {key})")
+
+        ov = self._overrides.get(key) or {}
+        self.table_name_input.setText(str(ov.get("table_name") or key))
+        self.table_name_input.setCursorPosition(0)
+        self._populate_grid(ov.get("columns") or [])
+        header_h = self.cols_table.horizontalHeader().height() or 30
+        grid_h = min(360, header_h + len(self._active_cols) * 34 + 2)
+        self.cols_table.setFixedHeight(grid_h)
+        self.resize(720, min(580, grid_h + 135))
+
+    def _style_type_combo(self, combo: QComboBox, sample_val: str, target_type: str) -> None:
+        popup_css = (
+            "QAbstractItemView { background-color: #ffffff; color: #111827; border: 1px solid #d1d5db; outline: none; }"
+            "QAbstractItemView::item { padding: 4px 8px; color: #111827; background-color: #ffffff; }"
+            "QAbstractItemView::item:hover { background-color: #eff6ff; color: #1d4ed8; }"
+            "QAbstractItemView::item:selected { background-color: #eff6ff; color: #1d4ed8; }"
+        )
+        is_ok = True
+        if sample_val and target_type and target_type != "AUTO":
+            is_ok = DuckDBManager.check_sample_cast(sample_val, target_type)
+        if is_ok:
+            combo.setStyleSheet(
+                "QComboBox { background-color: transparent; color: #111827; border: none; "
+                "border-radius: 0px; padding: 0px 24px 0px 8px; font-size: 9pt; }"
+                "QComboBox:hover, QComboBox:focus { background-color: #f1f5f9; }"
+                + popup_css
+            )
+            combo.setToolTip("")
+        else:
+            combo.setStyleSheet(
+                "QComboBox { background-color: #fef3c7; color: #b45309; border: none; "
+                "border-radius: 0px; padding: 0px 24px 0px 8px; font-size: 9pt; }"
+                + popup_css
+            )
+            combo.setToolTip(f"Sample value '{sample_val}' cannot cast to {target_type} (will become NULL)")
+
+    def _populate_grid(self, col_overrides: list[dict[str, Any]]) -> None:
+        col_ov_map = {
+            c.get("source"): c
+            for c in col_overrides
+            if isinstance(c, dict) and c.get("source")
+        }
+        muted_color = QColor("#6b7280")
+        self.cols_table.setRowCount(len(self._active_cols))
+
+        for r_idx, col in enumerate(self._active_cols):
+            src_name = col["source"]
+            det_type = col["type"]
+            sample_val = col.get("sample") or ""
+            c_ov = col_ov_map.get(src_name) or {}
+
+            src_item = QTableWidgetItem(src_name)
+            src_item.setFlags(src_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            src_item.setForeground(muted_color)
+            self.cols_table.setItem(r_idx, 0, src_item)
+
+            name_item = QTableWidgetItem(str(c_ov.get("name") or src_name))
+            self.cols_table.setItem(r_idx, 1, name_item)
+
+            det_item = QTableWidgetItem(det_type)
+            det_item.setFlags(det_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            det_item.setForeground(muted_color)
+            self.cols_table.setItem(r_idx, 2, det_item)
+
+            combo = QComboBox()
+            for label, val in _COMPATIBLE_FLAT_TYPES:
+                combo.addItem(label, val)
+            det_upper = det_type.upper()
+            if combo.findData(det_upper) < 0:
+                combo.insertItem(0, det_type, det_upper)
+
+            saved_type = str(c_ov.get("type") or "AUTO").upper()
+            display_type = det_upper if saved_type == "AUTO" else saved_type
+            idx = combo.findData(display_type)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+            else:
+                combo.addItem(display_type, display_type)
+                combo.setCurrentIndex(combo.count() - 1)
+            self._style_type_combo(combo, sample_val, saved_type)
+            combo.currentIndexChanged.connect(
+                lambda _i, cb=combo, sv=sample_val, du=det_upper: self._style_type_combo(
+                    cb, sv, "AUTO" if (cb.currentData() or du) == du else (cb.currentData() or "AUTO")
+                )
+            )
+            self.cols_table.setCellWidget(r_idx, 3, combo)
+
+            samp_item = QTableWidgetItem(sample_val)
+            samp_item.setFlags(samp_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            samp_item.setForeground(muted_color)
+            self.cols_table.setItem(r_idx, 4, samp_item)
+
+    def _on_reset(self) -> None:
+        if not self._active_key:
+            return
+        self.table_name_input.setText(self._active_key)
+        self._populate_grid([])
+
+    def _save_current_table_edits(self) -> None:
+        if not self._active_key:
+            return
+        custom_tbl = self.table_name_input.text().strip()
+        cols: list[dict[str, str]] = []
+        has_change = bool(custom_tbl and custom_tbl != self._active_key)
+        for row in range(self.cols_table.rowCount()):
+            src_item = self.cols_table.item(row, 0)
+            name_item = self.cols_table.item(row, 1)
+            det_item = self.cols_table.item(row, 2)
+            cell_w = self.cols_table.cellWidget(row, 3)
+            combo = cell_w if isinstance(cell_w, QComboBox) else (cell_w.findChild(QComboBox) if cell_w else None)
+            src_col = src_item.text() if src_item else ""
+            dst_col = (name_item.text().strip() if name_item else "") or src_col
+            det_col = (det_item.text().strip() if det_item else "").upper()
+            picked_type = (combo.currentData() if isinstance(combo, QComboBox) else "") or det_col
+            dst_type = "AUTO" if str(picked_type).upper() == det_col else str(picked_type)
+            if dst_col != src_col or (dst_type and dst_type != "AUTO"):
+                has_change = True
+            cols.append({"source": src_col, "name": dst_col, "type": dst_type or "AUTO"})
+
+        if has_change:
+            self._overrides[self._active_key] = {
+                "table_name": custom_tbl or self._active_key,
+                "columns": cols,
+            }
+        else:
+            self._overrides.pop(self._active_key, None)
+
+    def _on_accept(self) -> None:
+        self._save_current_table_edits()
+        self.accept()
+
+    def get_overrides(self) -> dict[str, Any]:
+        return dict(self._overrides)
+
+    def reject(self) -> None:
+        if self._worker and self._worker.isRunning():
+            self._worker.wait(1000)
+        super().reject()
+
+
 class UDSSourceDialog(QDialog):
     """Modal or embedded panel for attaching an existing saved connection or configuring a new data source for UDS."""
 
@@ -459,7 +763,7 @@ class UDSSourceDialog(QDialog):
         ("POSTGRES", "PostgreSQL"),
         ("ORACLE", "Oracle"),
         ("SQLITE", "SQLite"),
-        ("CSV", "CSV / Flat File"),
+        ("CSV", "CSV"),
         ("EXCEL", "Excel (.xlsx)"),
         ("SERVICENOW", "ServiceNow"),
     ]
@@ -676,6 +980,7 @@ class UDSSourceDialog(QDialog):
             if tid:
                 form.set_type_context(tid, None)
             self._compact_embedded_form(form)
+            form.layout_changed.connect(self._sync_embedded_stack_height)
             self.engine_stack.addWidget(form)
 
         self.save_standalone_chk = QCheckBox("Also save as a standalone connection in Explorer")
@@ -699,7 +1004,7 @@ class UDSSourceDialog(QDialog):
             new_layout.addWidget(self._engine_select_widget)
 
             self.engine_stack.setMinimumWidth(0)
-            self.engine_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self.engine_stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             engine_scroll = QScrollArea()
             engine_scroll.setObjectName("configFormScroll")
             engine_scroll.setWidgetResizable(True)
@@ -1246,6 +1551,7 @@ class UDSSourceDialog(QDialog):
         self.hide_system_chk.setChecked(bool(opts.get("hide_system_schemas", True)))
         self.csv_all_varchar_chk.setChecked(bool(opts.get("all_varchar")))
         self.sn_raw_values_chk.setChecked(bool(opts.get("use_raw_values")))
+        self._table_overrides = dict(opts.get("table_overrides") or {})
         self._refresh_scope_label()
 
     @staticmethod
@@ -1362,6 +1668,20 @@ class UDSSourceDialog(QDialog):
         if not ok:
             return False, msg, None
         payload = self.getData()
+        new_alias = db.sanitize_sql_alias(payload.get("alias") or payload.get("source_name") or "")
+        editing_id = self.conn_data.get("id") if self.is_editing else None
+        for existing in self._existing_sources:
+            if editing_id and existing.get("id") == editing_id:
+                continue
+            existing_alias = db.sanitize_sql_alias(
+                existing.get("alias") or existing.get("short_name") or existing.get("source_name") or ""
+            )
+            if new_alias and existing_alias == new_alias:
+                return (
+                    False,
+                    f"A data source with SQL Alias '{new_alias}' already exists in this workspace. Please choose a unique SQL Alias.",
+                    None,
+                )
         if self._is_already_added(payload):
             return False, "This connection is already added to the workspace.", None
         return True, "", payload
@@ -1380,6 +1700,7 @@ class UDSSourceDialog(QDialog):
         self._alias_manually_edited = False
         self._selected_saved_conn = None
         self._selected_tables = list(self.conn_data.get("selected_tables") or [])
+        self._table_overrides = dict((self.conn_data.get("options") or {}).get("table_overrides") or {})
 
         if self.is_editing:
             self._populate_for_edit()
@@ -1430,8 +1751,11 @@ class UDSSourceDialog(QDialog):
             return
         cur = self.engine_stack.currentWidget()
         if cur is not None:
+            if cur.layout() is not None:
+                cur.layout().activate()
+            cur.updateGeometry()
             cur.adjustSize()
-            h = max(110, cur.sizeHint().height())
+            h = max(110, cur.sizeHint().height(), cur.minimumSizeHint().height())
             self.engine_stack.setFixedHeight(h)
 
     def _emit_live_meta(self, *_args: Any) -> None:
@@ -1469,6 +1793,8 @@ class UDSSourceDialog(QDialog):
             "all_varchar": self.csv_all_varchar_chk.isChecked(),
             "use_raw_values": self.sn_raw_values_chk.isChecked(),
         }
+        if getattr(self, "_table_overrides", None):
+            options["table_overrides"] = dict(self._table_overrides)
         cfg_json = json.dumps({"selected_tables": self._selected_tables}) if self._selected_tables else None
 
         if self.left_stack.currentIndex() == 0 and self._selected_saved_conn:
@@ -1492,6 +1818,17 @@ class UDSSourceDialog(QDialog):
                 "db_path": linked.get("db_path"),
                 "file_path": linked.get("db_path"),
                 "instance_url": linked.get("instance_url"),
+                "dsn": linked.get("dsn"),
+                "service_name": linked.get("service_name"),
+                "oracle_db_type": linked.get("oracle_db_type") or linked.get("database_type"),
+                "database_type": linked.get("database_type") or linked.get("oracle_db_type"),
+                "connection_mode": linked.get("connection_mode") or linked.get("conn_mode"),
+                "conn_mode": linked.get("conn_mode") or linked.get("connection_mode"),
+                "use_oracle_client": bool(linked.get("use_oracle_client")) or str(linked.get("driver_mode") or "").lower() == "thick",
+                "driver_mode": linked.get("driver_mode"),
+                "oracle_client_dir": linked.get("oracle_client_dir"),
+                "tns_alias": linked.get("tns_alias"),
+                "tns_admin": linked.get("tns_admin") or linked.get("config_dir"),
                 "selected_tables": list(self._selected_tables) if self._selected_tables else None,
                 "config_json": cfg_json,
                 "sync_mode": sync_mode,
@@ -1512,6 +1849,21 @@ class UDSSourceDialog(QDialog):
             unchanged = all(str(raw.get(k) or "") == str(linked.get(k) or "") for k in conn_keys)
             if unchanged:
                 linked_id = linked.get("id")
+        merged_cfg: dict[str, Any] = {}
+        raw_cfg = raw.get("config_json")
+        if isinstance(raw_cfg, str) and raw_cfg.strip():
+            try:
+                parsed_raw_cfg = json.loads(raw_cfg)
+                if isinstance(parsed_raw_cfg, dict):
+                    merged_cfg.update(parsed_raw_cfg)
+            except Exception:
+                pass
+        elif isinstance(raw_cfg, dict):
+            merged_cfg.update(raw_cfg)
+        if self._selected_tables:
+            merged_cfg["selected_tables"] = list(self._selected_tables)
+        merged_cfg_json = json.dumps(merged_cfg) if merged_cfg else None
+
         return {
             **raw,
             "name": display_name,
@@ -1522,7 +1874,7 @@ class UDSSourceDialog(QDialog):
             "source_type": stype,
             "linked_connection_id": linked_id,
             "selected_tables": list(self._selected_tables) if self._selected_tables else None,
-            "config_json": cfg_json,
+            "config_json": merged_cfg_json,
             "sync_mode": sync_mode,
             "read_only": True,
             "save_standalone": self.save_standalone_chk.isChecked(),
