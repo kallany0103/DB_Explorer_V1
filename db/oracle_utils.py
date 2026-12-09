@@ -765,12 +765,24 @@ def get_oracle_auth_mode(role_name: str | None) -> int:
     return _oracledb.AUTH_MODE_DEFAULT
 
 
+def uses_oracle_client(conn_data: dict[str, Any] | None, opts: dict[str, Any] | None = None) -> bool:
+    """Return True if *conn_data* is configured to connect via an Oracle Client."""
+    merged_opts = opts or {}
+    conn = conn_data or {}
+    use_client = bool(merged_opts.get("use_oracle_client") or conn.get("use_oracle_client"))
+    legacy_mode = str(merged_opts.get("driver_mode") or conn.get("driver_mode") or "").strip().lower()
+    client_dir = str(merged_opts.get("oracle_client_dir") or conn.get("oracle_client_dir") or "").strip()
+    return use_client or "thick" in legacy_mode or bool(client_dir)
+
+
 def _isolated_oracle_test_worker(conn_data: dict[str, Any]) -> tuple[bool, str]:
     """Worker function executed inside a separate child process for isolated connection testing."""
-    driver_mode = str(conn_data.get("driver_mode", "")).lower()
     client_dir = conn_data.get("oracle_client_dir")
 
-    if "thick" in driver_mode or client_dir:
+    if uses_oracle_client(conn_data):
+        tns_admin = conn_data.get("tns_admin") or conn_data.get("config_dir")
+        if tns_admin and not os.environ.get("TNS_ADMIN"):
+            os.environ["TNS_ADMIN"] = str(tns_admin)
         if not init_oracle_thick_mode(client_dir):
             err = get_last_thick_mode_error() or "Unknown error initializing Oracle Instant Client"
             target = client_dir or "system default"
