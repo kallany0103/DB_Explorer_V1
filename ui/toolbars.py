@@ -83,8 +83,8 @@ class WorksheetToolbar(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 3, 0, 3)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 3, 12, 3)
+        layout.setSpacing(4)
 
         # Open
         self.open_btn = ToolbarActionButton(icon=manager.ws_open_file_action.icon())
@@ -102,7 +102,7 @@ class WorksheetToolbar(QWidget):
         self.save_btn.setToolTip("Save SQL File")
         layout.addWidget(self.save_btn)
 
-        layout.addWidget(manager.create_vertical_separator())
+        self._add_separator(layout)
 
         # Execute
         self.exec_btn = ToolbarActionButton(icon=manager.ws_execute_action.icon())
@@ -113,7 +113,7 @@ class WorksheetToolbar(QWidget):
         apply_menu_style(exec_menu)
         exec_menu.addAction(manager.ws_execute_new_tab_action)
         self.exec_btn.setMenu(exec_menu)
-        self.exec_btn.setFixedWidth(48)
+        self.exec_btn.setFixedSize(54, 32)
         layout.addWidget(self.exec_btn)
 
         # Cancel
@@ -122,7 +122,7 @@ class WorksheetToolbar(QWidget):
         self.cancel_btn.setIconSize(QSize(16, 16))
         self.cancel_btn.setMinimumWidth(32)
         layout.addWidget(self.cancel_btn)
-        layout.addWidget(manager.create_vertical_separator())
+        self._add_separator(layout)
 
         # Auto-Commit
         self.auto_commit_btn = ToolbarActionButton(icon=manager.ws_autocommit_action.icon())
@@ -148,25 +148,16 @@ class WorksheetToolbar(QWidget):
         self.rollback_btn.setToolTip("Rollback Transaction")
         layout.addWidget(self.rollback_btn)
 
-        layout.addWidget(manager.create_vertical_separator())
+        self._add_separator(layout)
 
         self.explain_combo = ActionToolButton("", get_icon("msc.graph"))
         self.explain_combo.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.explain_combo.setFixedWidth(48)
+        self.explain_combo.setFixedSize(49, 32)
         self.explain_combo.setToolTip("Explain Query")
         self.explain_combo.addItem("Explain Analyze", get_icon("msc.graph"))
         self.explain_combo.addItem("Explain (Plan)", get_icon("msc.graph"))
         self.explain_combo.itemTriggered.connect(self._on_explain_triggered)
         layout.addWidget(self.explain_combo)
-
-        # Explain code using AI button (Toad style)
-        if hasattr(manager, 'ws_explain_ai_action'):
-            self.explain_ai_btn = ToolbarActionButton(icon=manager.ws_explain_ai_action.icon())
-            self.explain_ai_btn.setDefaultAction(manager.ws_explain_ai_action)
-            self.explain_ai_btn.setIconSize(QSize(16, 16))
-            self.explain_ai_btn.setMinimumWidth(32)
-            self.explain_ai_btn.setToolTip("Explain code using AI (Ctrl+Alt+E)")
-            layout.addWidget(self.explain_ai_btn)
 
         # Optimize Query (with Batch Workload Optimize in dropdown)
         if hasattr(manager, 'ws_optimize_action'):
@@ -182,7 +173,7 @@ class WorksheetToolbar(QWidget):
                 manager.ws_optimize_batch_action.setIconVisibleInMenu(True)
                 optimize_menu.addAction(manager.ws_optimize_batch_action)
             self.optimize_btn.setMenu(optimize_menu)
-            self.optimize_btn.setFixedWidth(48)
+            self.optimize_btn.setFixedSize(49, 32)
             self.optimize_btn.setToolTip("Optimize SQL (Ctrl+Alt+O)")
             layout.addWidget(self.optimize_btn)
             self.optimize_batch_btn = self.optimize_btn
@@ -204,7 +195,7 @@ class WorksheetToolbar(QWidget):
                 manager.ws_describe_action.setIconVisibleInMenu(True)
                 describe_menu.addAction(manager.ws_describe_action)
             self.describe_obj_btn.setMenu(describe_menu)
-            self.describe_obj_btn.setFixedWidth(48)
+            self.describe_obj_btn.setFixedSize(49, 32)
             self.describe_obj_btn.setToolTip("Describe Object (F4)")
             layout.addWidget(self.describe_obj_btn)
 
@@ -213,10 +204,12 @@ class WorksheetToolbar(QWidget):
             self.describe_btn = self.describe_obj_btn
 
 
+        self._add_separator(layout)
+
         # Edit Menu
         self.edit_btn = ActionToolButton("", get_icon("msc.edit"))
         self.edit_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.edit_btn.setFixedWidth(48)
+        self.edit_btn.setFixedSize(49, 32)
         self.edit_btn.setToolTip("Edit Operations")
         
         edit_menu = QMenu(self)
@@ -225,12 +218,10 @@ class WorksheetToolbar(QWidget):
         self.edit_btn.setMenu(edit_menu)
         layout.addWidget(self.edit_btn)
 
-        layout.addWidget(manager.create_vertical_separator())
-
         # Rows Limit
         self.rows_limit_combo = DropdownToolButton("No Limit")
         self.rows_limit_combo.setObjectName("rows_limit_combo")
-        self.rows_limit_combo.setFixedWidth(82)
+        self.rows_limit_combo.setFixedSize(82, 32)
         self.rows_limit_combo.setToolTip("Row Limit: No Limit")
         self.rows_limit_combo.addItems(["No Limit", "100", "500", "1000"])
         self.rows_limit_combo.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
@@ -240,8 +231,8 @@ class WorksheetToolbar(QWidget):
         def _update_limit_style():
             self.rows_limit_combo.setStyleSheet("""
                 QToolButton {
-                    border: 1px solid #b9b9b9;
-                    border-radius: 4px;
+                    border: 1px solid #E5E5E5;
+                    border-radius: 6px;
                     background-color: #ffffff;
                     color: #333333;
                     padding: 0px 16px 0px 4px;
@@ -297,10 +288,28 @@ class WorksheetToolbar(QWidget):
         )
         layout.addWidget(self.rows_limit_combo)
 
-        layout.addWidget(manager.create_vertical_separator())
+        # Explain code using AI button (Toad style)
+        if hasattr(manager, 'ws_explain_ai_action'):
+            self.ai_separator = self._add_separator(layout)
+            self.explain_ai_btn = ToolbarActionButton(icon=manager.ws_explain_ai_action.icon())
+            self.explain_ai_btn.setDefaultAction(manager.ws_explain_ai_action)
+            self.explain_ai_btn.setIconSize(QSize(16, 16))
+            self.explain_ai_btn.setMinimumWidth(32)
+            self.explain_ai_btn.setToolTip("Explain code using AI (Ctrl+Alt+E)")
+            layout.addWidget(self.explain_ai_btn)
+
         layout.addStretch()
 
         self.apply_feature_flags()
+
+    def _add_separator(self, layout: QHBoxLayout) -> QFrame:
+        """Add a 20px vertical separator with 10px horizontal clearance on each side."""
+        layout.addSpacing(6)
+        sep = self.manager.create_vertical_separator()
+        sep.setFixedHeight(20)
+        layout.addWidget(sep)
+        layout.addSpacing(6)
+        return sep
 
     def apply_feature_flags(self, flags=None):
         """Show or hide optional worksheet toolbar controls from feature flags."""
@@ -315,6 +324,8 @@ class WorksheetToolbar(QWidget):
         if hasattr(self, "explain_ai_btn"):
             self.explain_ai_btn.setVisible(ai_on)
             self.explain_ai_btn.setEnabled(ai_on)
+        if hasattr(self, "ai_separator"):
+            self.ai_separator.setVisible(ai_on)
         if hasattr(self, "optimize_btn"):
             self.optimize_btn.setVisible(optimizer_on)
             self.optimize_btn.setEnabled(optimizer_on)
