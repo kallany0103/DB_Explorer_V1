@@ -118,6 +118,8 @@ class LauncherWidget(QWidget):
         ("SQLITE", "SQLite", "A local SQLite database file", "assets/sqlite.svg"),
         ("SERVICENOW", "ServiceNow", "Instance URL and API credentials", "assets/servicenow.svg"),
         ("CSV", "CSV", "A local directory of CSV files", "assets/csv.svg"),
+        ("EXCEL", "Excel", "Query .xlsx workbooks or directories", "assets/excel.svg"),
+        ("UDS", "Unified Data Source", "Federate multiple databases and files", "assets/unified_data_source.svg"),
     ]
 
     def __init__(self, parent: QWidget | None = None) -> None:
