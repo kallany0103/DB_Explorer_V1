@@ -73,6 +73,7 @@ class InspectorWorker(QRunnable):
             conn_data.get('service_name')
             or conn_data.get('oracle_db_type')
             or 'oracle' in str(conn_data.get('db_type', '')).lower()
+            or conn_data.get('use_oracle_client')
             or conn_data.get('driver_mode')
             or conn_data.get('oracle_client_dir')
         ):
