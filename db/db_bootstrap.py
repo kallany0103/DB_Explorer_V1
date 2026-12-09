@@ -12,6 +12,7 @@ DEFAULT_CONNECTION_TYPES = (
     ("SERVICENOW", "ServiceNow"),
     ("UDS", "Unified Data Sources"),
     ("CSV", "CSV DataStore"),
+    ("EXCEL", "Excel DataStore"),
 )
 
 SCHEMA_STATEMENTS = (
