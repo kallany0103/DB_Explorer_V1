@@ -1,13 +1,84 @@
 
 from PySide6.QtWidgets import (
     QVBoxLayout, QWidget, QHBoxLayout, QLabel, QToolButton,
-    QSplitter, QTreeView, QFrame, QAbstractItemView, QHeaderView,
+    QSplitter, QSplitterHandle, QTreeView, QFrame, QAbstractItemView, QHeaderView,
     QSizePolicy
 )
-from PySide6.QtGui import QKeySequence, QShortcut, QStandardItemModel
-from PySide6.QtCore import Qt, QSize, QSortFilterProxyModel, QTimer
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QShortcut, QStandardItemModel
+from PySide6.QtCore import QModelIndex, QRect, QRectF, QSize, QSortFilterProxyModel, Qt, QTimer
 from ui.components import SearchBox
 from ui.icons import get_icon, AppIcons
+
+
+class SidebarTreeView(QTreeView):
+    """Tree view that paints crisp 16x16 chevrons and 1px vertical indent guides."""
+
+    _chevron_right: QIcon | None = None
+    _chevron_down: QIcon | None = None
+
+    @classmethod
+    def _chevrons(cls) -> tuple[QIcon, QIcon]:
+        if cls._chevron_right is None:
+            cls._chevron_right = QIcon("assets/tree-chevron-right.svg")
+        if cls._chevron_down is None:
+            cls._chevron_down = QIcon("assets/tree-chevron-down.svg")
+        return cls._chevron_right, cls._chevron_down
+
+    def drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex) -> None:
+        if not index.isValid():
+            return
+        if self.selectionModel() and self.selectionModel().isSelected(index):
+            painter.fillRect(rect, QColor("#f0f0f0"))
+
+        indent = self.indentation()
+        depth = 0
+        parent = index.parent()
+        while parent.isValid():
+            depth += 1
+            parent = parent.parent()
+
+        if depth > 0:
+            painter.save()
+            painter.setPen(QPen(QColor("#E5E5E5"), 1))
+            for level in range(depth):
+                line_x = rect.left() + level * indent + (indent - 7)
+                painter.drawLine(line_x, rect.top(), line_x, rect.bottom())
+            painter.restore()
+
+        model = self.model()
+        if model and model.hasChildren(index):
+            chevron_right, chevron_down = self._chevrons()
+            icon = chevron_down if self.isExpanded(index) else chevron_right
+            cx = rect.right() - 7
+            cy = rect.center().y()
+            icon.paint(painter, QRect(cx - 8, cy - 8, 16, 16))
+
+
+class SidebarSplitterHandle(QSplitterHandle):
+    """Vertical splitter handle with 1px hairline borders and a centered 28x2px grab pill."""
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        rect = self.rect()
+        painter.fillRect(rect, QColor("#FAFAFA"))
+
+        border_color = QColor("#D3D8DF")
+        painter.fillRect(0, 0, rect.width(), 1, border_color)
+        painter.fillRect(0, rect.height() - 1, rect.width(), 1, border_color)
+
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#CCCCCC"))
+        pill_x = (rect.width() - 28) / 2.0
+        pill_y = (rect.height() - 2) / 2.0
+        painter.drawRoundedRect(QRectF(pill_x, pill_y, 28.0, 2.0), 1.0, 1.0)
+
+
+class SidebarSplitter(QSplitter):
+    """Vertical splitter using SidebarSplitterHandle."""
+
+    def createHandle(self) -> QSplitterHandle:
+        return SidebarSplitterHandle(self.orientation(), self)
 
 
 class ConnectionUI:
@@ -25,13 +96,14 @@ class ConnectionUI:
         object_explorer_header.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
         object_explorer_header_layout = QHBoxLayout(object_explorer_header)
-        object_explorer_header_layout.setContentsMargins(8, 2, 8, 6)
-        object_explorer_header_layout.setSpacing(10)
+        object_explorer_header_layout.setContentsMargins(14, 0, 10, 1)
+        object_explorer_header_layout.setSpacing(4)
         # Store ref so toggle_left_panel() can adjust margins when collapsing
         self.manager.explorer_header_layout = object_explorer_header_layout
 
         object_explorer_label = QLabel("Object Explorer")
         object_explorer_label.setObjectName("objectExplorerLabel")
+        object_explorer_label.setContentsMargins(0, 0, 0, 1)
         object_explorer_label.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         # Store ref so toggle_left_panel() can hide/show it
         self.manager.explorer_label = object_explorer_label
@@ -64,7 +136,7 @@ class ConnectionUI:
 
         self.manager.explorer_search_btn = QToolButton()
         self.manager.explorer_search_btn.setIcon(get_icon(AppIcons.SEARCH))
-        self.manager.explorer_search_btn.setFixedSize(24, 24)
+        self.manager.explorer_search_btn.setFixedSize(28, 28)
         self.manager.explorer_search_btn.setIconSize(QSize(16, 16))
         self.manager.explorer_search_btn.setToolTip("Search Connections")
         self.manager.explorer_search_btn.setProperty("class", "sidebar-tool-btn")
@@ -82,7 +154,7 @@ class ConnectionUI:
 
         # New Connection Button
         self.add_new_type_btn = QToolButton()
-        self.add_new_type_btn.setFixedSize(24, 24)
+        self.add_new_type_btn.setFixedSize(28, 28)
         self.add_new_type_btn.setIconSize(QSize(16, 16))
         self.add_new_type_btn.setToolTip("New Connection")
         self.add_new_type_btn.setIcon(get_icon(AppIcons.NEW_CONNECTION))
@@ -96,7 +168,7 @@ class ConnectionUI:
 
         # Collapse / expand sidebar button — stays visible even when collapsed
         self.manager.collapse_panel_btn = QToolButton()
-        self.manager.collapse_panel_btn.setFixedSize(24, 24)
+        self.manager.collapse_panel_btn.setFixedSize(28, 28)
         self.manager.collapse_panel_btn.setIconSize(QSize(16, 16))
         self.manager.collapse_panel_btn.setToolTip("Collapse Sidebar")
         self.manager.collapse_panel_btn.setProperty("class", "sidebar-tool-btn")
@@ -106,11 +178,11 @@ class ConnectionUI:
         )
         object_explorer_header_layout.addWidget(self.manager.collapse_panel_btn)
 
-        self.manager.vertical_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.manager.vertical_splitter.setHandleWidth(0)
-        self.manager.vertical_splitter.setStyleSheet("QSplitter { border: none; margin: 0; padding: 0; }")
+        self.manager.vertical_splitter = SidebarSplitter(Qt.Orientation.Vertical)
+        self.manager.vertical_splitter.setObjectName("sidebarSplitter")
+        self.manager.vertical_splitter.setHandleWidth(9)
 
-        self.manager.tree = QTreeView()
+        self.manager.tree = SidebarTreeView()
         self.manager.tree.setObjectName("connectionTree")
         self.manager.tree.setFrameShape(QFrame.Shape.NoFrame)
         self.manager.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -120,7 +192,7 @@ class ConnectionUI:
         self.manager.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.manager.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.manager.tree.setHeaderHidden(True)
-        self.manager.tree.setIndentation(16)
+        self.manager.tree.setIndentation(18)
         self.manager.tree.setUniformRowHeights(True)
 
         self.manager.model = QStandardItemModel()
@@ -135,7 +207,8 @@ class ConnectionUI:
 
         self.manager.vertical_splitter.addWidget(self.manager.tree)
 
-        self.manager.schema_tree = QTreeView()
+        self.manager.schema_tree = SidebarTreeView()
+        self.manager.schema_tree.setObjectName("schemaTree")
         self.manager.schema_tree.setFrameShape(QFrame.Shape.NoFrame)
         self.manager.schema_tree.setViewportMargins(0, 0, 0, 0)
         self.manager.schema_model = QStandardItemModel()
@@ -152,7 +225,7 @@ class ConnectionUI:
         self.manager.schema_tree.collapsed.connect(
             lambda _idx: QTimer.singleShot(0, self.manager.tree_helpers.update_schema_column_widths)
         )
-        self.manager.schema_tree.setIndentation(16)
+        self.manager.schema_tree.setIndentation(26)
 
         self.manager.schema_tree.header().resizeSection(0, 140)
 
@@ -188,7 +261,7 @@ class ConnectionUI:
         self.manager.schema_search_btn = QToolButton(self.manager.schema_tree.header())
         self.manager.schema_search_btn.setObjectName("schemaSearchBtn")
         self.manager.schema_search_btn.setIcon(get_icon(AppIcons.SEARCH))
-        self.manager.schema_search_btn.setFixedSize(24, 24)
+        self.manager.schema_search_btn.setFixedSize(28, 28)
         self.manager.schema_search_btn.setIconSize(QSize(16, 16))
         self.manager.schema_search_btn.setToolTip("Filter tables (Ctrl+F)")
         self.manager.schema_search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
