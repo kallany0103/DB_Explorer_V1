@@ -332,7 +332,7 @@ class ConnectionActions:
         worker = ServiceNowSyncWorker(conn_data, table_name)
 
         def _on_sync_finished(res):
-            self.manager.status.showMessage(f"Successfully re-synced '{table_name}' into DuckDB!", 5000)
+            self.manager.status.showMessage(f"Successfully re-synced '{table_name}' into local cache!", 5000)
             last_data = getattr(self.manager, "_last_servicenow_schema_data", None)
             if last_data and hasattr(self.manager, "schema_loader"):
                 self.manager.schema_loader.populate_servicenow_schema(last_data)
@@ -417,7 +417,7 @@ class ConnectionActions:
                             tip_lines.append(f"Label: {lbl}")
                         tip_lines.append("In Favorites")
                         if is_cached:
-                            tip_lines.append("Cached locally in DuckDB (Fast offline queries)")
+                            tip_lines.append("Cached locally (Fast offline queries)")
                         t_item.setToolTip("\n".join(tip_lines))
                         t_item.setData({
                             'db_type': 'servicenow',
@@ -573,6 +573,9 @@ class ConnectionActions:
         elif code == 'CSV':
             new_tab.table_name = f'[{table_name}]'
             query = f'SELECT * FROM {table_name}'
+        elif code in ('EXCEL', 'XLSX'):
+            new_tab.table_name = table_name
+            query = f'SELECT * FROM "{table_name}"'
         elif code == 'SERVICENOW':
             new_tab.table_name = table_name
             query = f'SELECT * FROM {table_name}'
