@@ -70,7 +70,7 @@ class AppIcons:
     STATUS_EXECUTING = EXECUTING
 
     # Database & Schema Tree Objects
-    NEW_CONNECTION = ("msc.plug", COLOR_PRIMARY_BLUE)
+    NEW_CONNECTION = ("mdi6.database-plus-outline", None)
     ADD_CONNECTION = NEW_CONNECTION
     DATABASE = ("msc.database", COLOR_PRIMARY_BLUE)
     SCHEMA = ("msc.folder-library", COLOR_AMBER)
@@ -104,7 +104,7 @@ _LEGACY_MAP: dict[str, str] = {
     "mdi.folder-edit-outline": "msc.edit",
     "mdi.folder-remove-outline": "msc.trash",
     "mdi.file-plus-outline": "msc.new-file",
-    "mdi.database-plus": "msc.database",
+    "mdi.database-plus": "mdi6.database-plus-outline",
     "mdi.cloud-plus-outline": "msc.cloud",
     "mdi.database-search": "msc.file-code",
     "mdi.console": "msc.terminal",
@@ -310,6 +310,8 @@ def get_database_icon(item_data: Any) -> QIcon:
             node_type = str(item_data.get("type") or "").lower()
             if "oracle" in node_type or conn_data.get("service_name") or conn_data.get("oracle_db_type"):
                 code = "ORACLE"
+            elif "uds" in node_type or "unified" in node_type:
+                code = "UDS"
             elif "postgres" in node_type or conn_data.get("database") or item_data.get("database"):
                 code = "POSTGRES"
             elif "servicenow" in node_type or item_data.get("instance_url") or conn_data.get("instance_url"):
