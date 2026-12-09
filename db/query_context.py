@@ -215,8 +215,9 @@ def resolve_object_writability(schema, table, code, conn):
     # reason_code: "view" | "mview" | "foreign_table" | "sequence" |
     #              "system_catalog" | "system_object" | "csv" | "servicenow" | "unknown"
     code_upper = (code or "").upper()
-    if code_upper == "CSV":
-        return {"is_writable": False, "reason": "CSV data source is a static file snapshot", "reason_code": "csv"}
+    if code_upper in ("CSV", "EXCEL"):
+        label = "Excel" if code_upper == "EXCEL" else "CSV"
+        return {"is_writable": False, "reason": f"{label} data source is a static file snapshot", "reason_code": code_upper.lower()}
     if code_upper == "SERVICENOW":
         return {"is_writable": False, "reason": "ServiceNow results cannot be modified through the result grid", "reason_code": "servicenow"}
     if code_upper in ("POSTGRES", "POSTGRESQL"):
