@@ -84,7 +84,7 @@ class TitleBarWidget(QWidget):
       - User / Settings / Min / Max / Close buttons
     """
 
-    _TITLE_BAR_HEIGHT = 30  # px — matches VS Code compact title bar
+    _TITLE_BAR_HEIGHT = 38  # px — matches Nav - Application Menu height
 
     def __init__(self, parent_window: QWidget) -> None:
         super().__init__(parent_window)
@@ -103,18 +103,19 @@ class TitleBarWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 0, 0, 0)
+        layout.setContentsMargins(12, 0, 0, 0)
         layout.setSpacing(0)
 
         # --- App icon ---
         self._icon_label = QLabel()
         self._icon_label.setObjectName("titleBarIcon")
-        self._icon_label.setFixedSize(20, 20)
-        self._icon_label.setScaledContents(True)
+        self._icon_label.setFixedSize(22, 22)
+        self._icon_label.setScaledContents(False)
+        self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._icon_label.setPixmap(QIcon("assets/sql_icon.svg").pixmap(QSize(16, 16)))
         self._icon_label.setCursor(Qt.CursorShape.ArrowCursor)
         layout.addWidget(self._icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addSpacing(4)
+        layout.addSpacing(6)
 
         # --- Placeholder for menu bar (inserted later) ---
         self._menu_placeholder = QWidget()
@@ -187,7 +188,7 @@ class TitleBarWidget(QWidget):
     def embed_menu_bar(self, menu_bar) -> None:
         """Re-parent the existing QMenuBar into the title bar layout."""
         menu_bar.setParent(self)
-        menu_bar.setFixedHeight(self._TITLE_BAR_HEIGHT)
+        menu_bar.setFixedHeight(26)
         menu_bar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         layout = self.layout()
         idx = layout.indexOf(self._menu_placeholder)
