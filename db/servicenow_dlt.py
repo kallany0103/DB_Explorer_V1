@@ -282,7 +282,7 @@ def sync_servicenow_table(
     _create_servicenow_views(db_path, table_name, cols)
 
     if progress_callback:
-        progress_callback(f"Synced '{table_name}' into DuckDB.")
+        progress_callback(f"Synced '{table_name}' into local cache.")
 
     return db_path
 
