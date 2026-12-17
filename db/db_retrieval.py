@@ -2,6 +2,7 @@
 import os
 import json
 import sqlite3 as sqlite
+from db.db_bootstrap import DEFAULT_CONNECTION_TYPES
 from db.db_connections import (
     DB_FILE,
     PooledPostgresConnection,
@@ -10,6 +11,17 @@ from db.db_connections import (
 )
 from db.type_utils import normalize_type  # noqa: F401 – re-exported for backward compatibility
 from workers.signals import tracker
+
+_CONNECTION_TYPE_ORDER = {
+    code.upper(): idx for idx, (code, _) in enumerate(DEFAULT_CONNECTION_TYPES)
+}
+
+
+def _connection_type_sort_key(row: tuple) -> tuple[int, str]:
+    """Return sort key ordering built-in connection types by DEFAULT_CONNECTION_TYPES."""
+    code = (row[1] or "").upper()
+    name = (row[2] or "").lower()
+    return (_CONNECTION_TYPE_ORDER.get(code, len(_CONNECTION_TYPE_ORDER)), name)
 
 def get_all_connections_from_db():
     """Returns a list of dicts with full hierarchical connection info from usf_connections table."""
@@ -67,7 +79,7 @@ def get_hierarchy_data():
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
         c.execute("SELECT id, code, name FROM usf_connection_types")
-        usf_connection_types = c.fetchall()
+        usf_connection_types = sorted(c.fetchall(), key=_connection_type_sort_key)
 
         data = []
         for connection_type_id, code, connection_type_name in usf_connection_types:
@@ -550,8 +562,8 @@ def get_connection_types():
     """Returns all available connection types."""
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.execute("SELECT id, code, name FROM usf_connection_types ORDER BY name")
-        rows = c.fetchall()
+        c.execute("SELECT id, code, name FROM usf_connection_types")
+        rows = sorted(c.fetchall(), key=_connection_type_sort_key)
         return [{"id": r[0], "code": r[1], "name": r[2]} for r in rows]
 
 def get_groups_by_type(type_id):
@@ -634,7 +646,7 @@ def get_saved_connections_for_uds() -> list[dict]:
             FROM usf_connections c
             JOIN usf_connection_groups g ON g.id = c.connection_group_id
             JOIN usf_connection_types t ON t.id = g.connection_type_id
-            WHERE UPPER(t.code) != 'UDS'
+            WHERE UPPER(t.code) != 'UDP'
             ORDER BY t.name, c.name
         """)
         results = []
