@@ -40,8 +40,8 @@ from widgets.results_view.value_state import (
     editor_text_to_db_value,
     get_grid_null_text,
 )
-from workers import RunnableExportFromModel, ProcessSignals
-from workers.signals import emit_process_started
+from workers import RunnableExportRows, ProcessSignals
+from workers.signals import emit_process_started, retain_worker_signals
 from widgets.worksheet.query.query_preparation import (
     get_query_editor,
     is_oracle_connection,
@@ -69,6 +69,7 @@ class ResultsManager(QObject):
         self.tab_widget = main_window.tab_widget
         self.status = main_window.status
         self.thread_pool = main_window.thread_pool
+        self.export_thread_pool = getattr(main_window, "export_thread_pool", None) or self.thread_pool
         self.status_message_label = main_window.status_message_label
         self.cancel_action = main_window.cancel_action
         
@@ -502,7 +503,8 @@ class ResultsManager(QObject):
                     item = source_model.item(source_index.row(), source_index.column())
                     if item:
                         item.setData(new_text, Qt.ItemDataRole.EditRole)
-                        item.setData(display_cell_text(db_val, null_text=null_text), Qt.ItemDataRole.DisplayRole)
+                        if db_val is None:
+                            item.setData(null_text, Qt.ItemDataRole.DisplayRole)
                         edit_data = item.data(Qt.ItemDataRole.UserRole) or {}
                         edit_data["raw_val"] = db_val
                         edit_data["is_db_null"] = db_val is None
@@ -850,14 +852,27 @@ class ResultsManager(QObject):
            "_conn_id": conn_id
         }
 
+        from widgets.results_view.table_model import ResultsTableModel
+
+        is_proxy = isinstance(model, QSortFilterProxyModel)
+        source_model = model.sourceModel() if is_proxy else model
+        can_stream_snapshot = (
+            isinstance(source_model, ResultsTableModel)
+            and (not is_proxy or (not model.filterRegularExpression().pattern() and model.sortColumn() < 0))
+        )
+
+        export_snapshot = source_model.snapshot_for_export() if can_stream_snapshot else None
+        headers, data = ([], []) if export_snapshot is not None else row_crud.extract_model_rows(model)
+
         signals = ProcessSignals()
         signals.started.connect(self.handle_process_started)
         signals.finished.connect(self.handle_process_finished)
         signals.error.connect(self.handle_process_error)
+        retain_worker_signals(self, signals)
         emit_process_started(signals, short_id, initial_data)
 
-        self.thread_pool.start(
-          RunnableExportFromModel(short_id, model, options, signals)
+        self.export_thread_pool.start(
+          RunnableExportRows(short_id, headers, data, options, signals, export_snapshot=export_snapshot)
         )
      
     def _initialize_processes_model(self, tab_content):
