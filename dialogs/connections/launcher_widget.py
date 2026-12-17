@@ -113,13 +113,13 @@ class LauncherWidget(QWidget):
     cancelled = Signal()
 
     ENGINE_DEFS = [
-        ("ORACLE", "Oracle", "Service name, SID, TNS, or wallet", "assets/oracle.svg"),
-        ("POSTGRES", "PostgreSQL", "Host, port, database, and credentials", "assets/postgresql.svg"),
-        ("SQLITE", "SQLite", "A local SQLite database file", "assets/sqlite.svg"),
-        ("SERVICENOW", "ServiceNow", "Instance URL and API credentials", "assets/servicenow.svg"),
-        ("CSV", "CSV", "A local directory of CSV files", "assets/csv.svg"),
-        ("EXCEL", "Excel", "Query .xlsx workbooks or directories", "assets/excel.svg"),
-        ("UDS", "Unified Data Source", "Federate multiple databases and files", "assets/unified_data_source.svg"),
+        ("CSV", "CSV DataStores", "A local directory of CSV files", "assets/csv.svg"),
+        ("EXCEL", "Excel DataStores", "Query .xlsx workbooks or directories", "assets/excel.svg"),
+        ("SERVICENOW", "ServiceNow PODs", "Instance URL and API credentials", "assets/servicenow.svg"),
+        ("ORACLE", "Oracle Databases", "Service name, SID, TNS, or wallet", "assets/oracle.svg"),
+        ("POSTGRES", "PostgreSQL Databases", "Host, port, database, and credentials", "assets/postgresql.svg"),
+        ("SQLITE", "SQLite Databases", "A local SQLite database file", "assets/sqlite.svg"),
+        ("UDP", "Unified Data Plane", "Federate multiple databases and files", "assets/unified_data_source.svg"),
     ]
 
     def __init__(self, parent: QWidget | None = None) -> None:
