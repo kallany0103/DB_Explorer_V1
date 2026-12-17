@@ -12,7 +12,7 @@ from ui.messages_style import format_elapsed_time_hms
 from widgets.results_view.dbms_output import append_dbms_output
 from widgets.results_view.explain import ExplainVisualizer
 from widgets.results_view.perf_metrics import perf_elapsed_ms, perf_record, perf_take, perf_now
-from widgets.results_view.table_model import ResultsTableModel
+from widgets.results_view.table_model import FastResultsProxyModel, ResultsTableModel
 from widgets.results_view.value_state import (
     get_grid_null_text,
     get_grid_datetime_format,
@@ -425,26 +425,33 @@ def handle_query_result(
         )
 
         proxy_model = output_state.get("cached_proxy_model")
-        if proxy_model is None:
-            proxy_model = QSortFilterProxyModel(table_view)
+        if not isinstance(proxy_model, FastResultsProxyModel):
+            proxy_model = FastResultsProxyModel(table_view)
             proxy_model.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
             proxy_model.setFilterKeyColumn(-1)
             output_state["cached_proxy_model"] = proxy_model
 
+        old_source = proxy_model.sourceModel()
         proxy_model.setSourceModel(model)
+        if old_source is not None and old_source is not model:
+            if hasattr(old_source, "release_data"):
+                try:
+                    old_source.release_data()
+                except Exception:
+                    pass
+            try:
+                old_source.setParent(None)
+                old_source.deleteLater()
+            except Exception:
+                pass
         table_view.setModel(proxy_model)
         _adjust_results_column_widths(table_view)
         manager.attach_selection_summary_listener(table_view, target_tab)
         # Double-click opens Cell Value Inspector; in-cell editing is triggered via F2/Enter.
         table_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         search_box = target_tab.findChild(QLineEdit, "table_search_box")
-        if search_box:
-            if search_box.text():
-                model.load_all()
-                proxy_model.setFilterFixedString(search_box.text())
-            search_box.textChanged.connect(
-                lambda text, m=model: m.load_all() if text and m.canFetchMore() else None
-            )
+        if search_box and search_box.text():
+            proxy_model.setFilterFixedString(search_box.text())
 
         table_view.setProperty("output_state", output_state)
         manager.sync_row_action_state(target_tab)
@@ -571,7 +578,7 @@ def handle_query_result(
                     f"Line {err_line}, Column {err_pos}</a>: {prefix}<span style='color: #b91c1c;'>{err_text}</span><br>"
                 )
             err_lines.append(
-                "<br><span style='color: #64748b; font-size: 8.5pt;'>💡 Click any line number above to jump directly to the code in your editor.</span></div>"
+                "<br><span style='color: #64748b; font-size: 8.5pt;'>Tip: Click any line number above to jump directly to the code in your editor.</span></div>"
             )
             message_view.setHtml("".join(err_lines))
             final_tab_index = 1
