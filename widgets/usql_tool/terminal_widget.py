@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from db import resource_path
 from db.duckdb_manager import DuckDBManager, _discover_excel_sheets
+from db.oracle_utils import uses_oracle_client
 from ui.components import CompactButton, ToastNotification
 from ui.icons import get_icon
 from widgets.psql_tool.constants import _APP_DATA_DIR, _HISTORY_FILE, _STYLE
@@ -149,6 +150,7 @@ def _build_databases_query(conn_data: dict[str, Any]) -> str:
 def _build_uds_init_sql(conn_data: dict[str, Any]) -> str:
     """Build startup SQL to attach all configured UDS sources."""
     data_sources = _get_uds_data_sources(conn_data)
+    oracle_ext = DuckDBManager.resolve_uds_oracle_extension(data_sources)
 
     lines: list[str] = []
     for ds in data_sources:
@@ -203,7 +205,7 @@ def _build_uds_init_sql(conn_data: dict[str, Any]) -> str:
             if db_path and os.path.exists(db_path):
                 lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False))
         else:
-            lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False))
+            lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False, oracle_ext=oracle_ext))
 
     return "\n".join([".bail off", ".mode trash", *lines, ".mode box", ".timer on"])
 
@@ -392,7 +394,11 @@ class USQLToolWidget(QWidget):
         proc_env = os.environ.copy()
         for ds in _get_uds_data_sources(self._conn):
             stype = (ds.get("source_type") or ds.get("db_type") or "").upper()
-            if stype in ("ORACLE", "ORACLE_DB") and (ds.get("sync_mode") or "live").lower() != "cached":
+            if (
+                stype in ("ORACLE", "ORACLE_DB")
+                and (ds.get("sync_mode") or "live").lower() != "cached"
+                and uses_oracle_client(ds)
+            ):
                 DuckDBManager.apply_oracle_client_env(ds, env=proc_env)
 
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -422,7 +428,7 @@ class USQLToolWidget(QWidget):
                 self._proc.stdin.flush()
 
             self._completion_engine = CompletionEngine()
-            _conn_uds = {**self._conn, "code": "UDS"}
+            _conn_uds = {**self._conn, "code": "UDP"}
             self._completion_engine.refresh(_conn_uds)
             self._term.set_engine(self._completion_engine, _conn_uds)
         except Exception as e:
@@ -530,7 +536,7 @@ class USQLToolWidget(QWidget):
         if not self._running or self._proc is None or self._proc.stdin is None:
             base_cmd = stripped.split()[0].lower() if stripped else ""
             self._term.append_output(f"{cmd.rstrip(chr(10))}\n")
-            if base_cmd in ("usql", "uds"):
+            if base_cmd in ("usql", "udp"):
                 self._reconnect()
             else:
                 self._term.append_output(
