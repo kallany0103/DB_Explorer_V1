@@ -10,7 +10,11 @@ import logging
 import time
 from typing import List, Optional
 
-from db.db_connections import get_pooled_oracle_connection, get_pooled_postgres_connection
+from db.db_connections import (
+    get_pooled_oracle_connection,
+    get_pooled_postgres_connection,
+    return_pooled_postgres_connection,
+)
 from db.optimizer.variants import QueryVariant
 
 logger = logging.getLogger(__name__)
@@ -121,6 +125,9 @@ def _benchmark_postgres(
     except Exception as e:
         logger.debug("PostgreSQL benchmark run failed: %s", e)
         return False
+    finally:
+        if conn is not None:
+            return_pooled_postgres_connection(conn_data, conn=conn)
 
 
 def _benchmark_oracle(
@@ -158,6 +165,12 @@ def _benchmark_oracle(
     except Exception as e:
         logger.debug("Oracle benchmark run failed: %s", e)
         return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _apply_simulated_benchmark(variants: List[QueryVariant]) -> None:
