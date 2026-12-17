@@ -769,10 +769,13 @@ def uses_oracle_client(conn_data: dict[str, Any] | None, opts: dict[str, Any] | 
     """Return True if *conn_data* is configured to connect via an Oracle Client."""
     merged_opts = opts or {}
     conn = conn_data or {}
-    use_client = bool(merged_opts.get("use_oracle_client") or conn.get("use_oracle_client"))
+    if "use_oracle_client" in merged_opts and merged_opts.get("use_oracle_client") is not None:
+        return bool(merged_opts.get("use_oracle_client"))
+    if "use_oracle_client" in conn and conn.get("use_oracle_client") is not None:
+        return bool(conn.get("use_oracle_client"))
     legacy_mode = str(merged_opts.get("driver_mode") or conn.get("driver_mode") or "").strip().lower()
     client_dir = str(merged_opts.get("oracle_client_dir") or conn.get("oracle_client_dir") or "").strip()
-    return use_client or "thick" in legacy_mode or bool(client_dir)
+    return "thick" in legacy_mode or bool(client_dir)
 
 
 def _isolated_oracle_test_worker(conn_data: dict[str, Any]) -> tuple[bool, str]:
@@ -796,11 +799,15 @@ def _isolated_oracle_test_worker(conn_data: dict[str, Any]) -> tuple[bool, str]:
 
     dsn = conn_data.get("dsn")
     if not dsn:
-        host = conn_data.get("host", "localhost")
-        port = conn_data.get("port") or DEFAULT_ORACLE_PORT
-        db_name = conn_data.get("database") or conn_data.get("service_name", "")
-        db_type = conn_data.get("oracle_db_type") or conn_data.get("database_type", "service_name")
-        dsn = build_oracle_dsn(host, port, db_name, db_type=db_type)
+        conn_mode = str(conn_data.get("connection_mode") or conn_data.get("conn_mode") or "").strip().lower()
+        if conn_mode == "tns":
+            dsn = conn_data.get("tns_alias") or conn_data.get("database") or conn_data.get("service_name") or ""
+        else:
+            host = conn_data.get("host", "localhost")
+            port = conn_data.get("port") or DEFAULT_ORACLE_PORT
+            db_name = conn_data.get("database") or conn_data.get("service_name", "")
+            db_type = conn_data.get("oracle_db_type") or conn_data.get("database_type", "service_name")
+            dsn = build_oracle_dsn(host, port, db_name, db_type=db_type)
 
     kwargs: dict[str, Any] = {
         "user": conn_data.get("user", ""),
