@@ -430,7 +430,9 @@ def _resolve_uds_oracle_col_map(conn, conn_data, query):
             if cached is None:
                 qual = f'"{alias}"."{s_name}"."{t_name}"'
                 try:
-                    rows = DuckDBManager.describe_uds_table(conn, ds, s_name, t_name, qual)
+                    rows = DuckDBManager.describe_uds_oracle_table(ds, s_name, t_name)
+                    if not rows:
+                        rows = DuckDBManager.describe_uds_table(conn, ds, s_name, t_name, qual)
                     cached = {
                         str(r[0]).upper(): (str(r[1] or ""), bool(r[2]), bool(r[3]))
                         for r in (rows or [])
@@ -526,7 +528,7 @@ def resolve_column_specs(code, conn, conn_data, query, description):
         specs = _resolve_oracle_column_specs(conn, query, description)
     elif code_upper == "SERVICENOW":
         specs = _resolve_servicenow_column_specs(conn_data, query, description)
-    elif code_upper == "UDS":
+    elif code_upper in ("UDP", "UDS"):
         specs = _resolve_duckdb_column_specs(description, conn=conn, conn_data=conn_data, query=query)
     elif code_upper in ("CSV", "EXCEL"):
         specs = _resolve_duckdb_column_specs(description)
