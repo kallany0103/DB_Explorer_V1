@@ -73,8 +73,8 @@ class ExplorerMenuBuilder:
             act.triggered.connect(lambda: self.manager.connection_dialogs.add_servicenow_connection(item))
             menu.addAction(act)
             
-        elif code == 'UDS':
-            act = action(self.manager,"New Unified Data Source","mdi.database-plus")
+        elif code == 'UDP':
+            act = action(self.manager,"New UDP","mdi.database-plus")
             act.triggered.connect(lambda:self.manager.connection_dialogs.add_uds_connection(item))
             menu.addAction(act)
         
@@ -184,7 +184,7 @@ class ExplorerMenuBuilder:
         # Terminal submenu — show only enabled terminal tools (not for UDS)
         psql_on = is_feature_enabled(self.manager, "terminal_psql")
         sqlplus_on = is_feature_enabled(self.manager, "terminal_sqlplus")
-        if code != "UDS" and (psql_on or sqlplus_on):
+        if code != "UDP" and (psql_on or sqlplus_on):
             term_sub = submenu(menu, "Terminal", "mdi.console")
 
             if psql_on:
@@ -210,14 +210,14 @@ class ExplorerMenuBuilder:
      
         # connection_item, parent_item, grandparent_item, code resolved at method top
         
-        if code == "UDS":
+        if code == "UDP":
             act = action(self.manager, "Add Data Source", "mdi.database-plus")
             act.triggered.connect(
                 lambda _, it=connection_item: self.manager.connection_dialogs.add_data_source(it)
             )
             menu.addAction(act)    
             
-            act = action(self.manager,"Edit Unified Data Source","mdi.pencil-outline")
+            act = action(self.manager,"Edit UDP","mdi.pencil-outline")
             act.triggered.connect(lambda: self.manager.connection_dialogs.edit_uds_connection(item))
             menu.addAction(act)
 
@@ -234,7 +234,7 @@ class ExplorerMenuBuilder:
 
             menu.addSeparator()
 
-            act = action(self.manager,"Delete Unified Data Source","mdi.delete-outline",shortcut="Alt+Shift+D")
+            act = action(self.manager,"Delete UDP","mdi.delete-outline",shortcut="Alt+Shift+D")
             act.triggered.connect(lambda: self.manager.delete_connection(item))
             menu.addAction(act)
 
