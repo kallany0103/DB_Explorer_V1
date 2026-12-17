@@ -1,14 +1,12 @@
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton, QStackedWidget, QProgressDialog
-from PySide6.QtCore import QObject, QRunnable, Signal, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
 from workers.connection_workers import ImportConnectionsWorker
 from widgets.worksheet.editor_actions import FindReplaceDialog
 import re
 import os
 import json
 from db.db_retrieval import get_hierarchy_data
-from db.db_modifications import add_connection
-from db.db_connections import DB_FILE, get_downloads_dir
-import sqlite3
+from db.db_connections import get_downloads_dir
 from ui.feature_flags import is_feature_enabled
     
 
