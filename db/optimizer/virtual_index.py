@@ -15,7 +15,11 @@ import uuid
 import sqlglot
 from sqlglot import exp
 
-from db.db_connections import get_pooled_oracle_connection, get_pooled_postgres_connection
+from db.db_connections import (
+    get_pooled_oracle_connection,
+    get_pooled_postgres_connection,
+    return_pooled_postgres_connection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +186,9 @@ def _simulate_postgres(
             except Exception:
                 pass
         return None
+    finally:
+        if conn is not None:
+            return_pooled_postgres_connection(conn_data, conn=conn)
 
 
 def _simulate_oracle(
@@ -270,6 +277,12 @@ def _simulate_oracle(
     except Exception as e:
         logger.debug("Oracle virtual index simulation error: %s", e)
         return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _simulate_offline(
