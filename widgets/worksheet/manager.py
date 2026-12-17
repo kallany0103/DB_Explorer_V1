@@ -25,6 +25,7 @@ from widgets.worksheet.query.query_preparation import (
     get_tab_connection_data,
 )
 from workers import RunnableTransactionQuery, QuerySignals
+from workers.task_runner import run_task
 from widgets.worksheet.editor_actions import (
     format_sql_text as format_sql_text_action,
     clear_query_text as clear_query_text_action,
@@ -389,21 +390,42 @@ class WorksheetManager(QWidget):
             execute_query_action(self, conn_data, query, output_mode, preserve_pagination)
             return
 
-        # Manual transaction mode: start a session if one isn't already open
+        # Manual transaction mode: start a session off the GUI thread if one isn't already open
         session = self.tab_transactions.get(current_tab)
         if session is None or not session.is_open:
             conn_data_resolved = conn_data or self._get_current_tab_conn_data(current_tab)
             if not conn_data_resolved:
                 self.show_info("Please select a connection.")
                 return
-            try:
-                session = TransactionSession(conn_data_resolved)
-                session.open()
-                self.tab_transactions[current_tab] = session
-                self._update_transaction_button_states()
-            except Exception as exc:
-                self.show_info(f"Could not start transaction:\n{exc}")
+            if self.running_queries.get(current_tab):
                 return
+            new_session = TransactionSession(conn_data_resolved)
+            self.status_message_label.setText("Opening transaction...")
+
+            def _on_txn_opened(_res, tab=current_tab, sess=new_session, cdata=conn_data, q=query):
+                try:
+                    if tab.parent() is None and self.tab_widget.indexOf(tab) == -1:
+                        sess.close()
+                        return
+                except RuntimeError:
+                    sess.close()
+                    return
+                self.tab_transactions[tab] = sess
+                self._update_transaction_button_states()
+                self._execute_in_transaction(tab, cdata, q)
+
+            def _on_txn_error(err_msg):
+                self.status_message_label.setText("Ready")
+                self.show_info(f"Could not start transaction:\n{err_msg}")
+
+            run_task(
+                new_session.open,
+                on_success=_on_txn_opened,
+                on_error=_on_txn_error,
+                thread_pool=self.thread_pool,
+                parent=self,
+            )
+            return
         self._execute_in_transaction(current_tab, conn_data, query)
 
     # Transaction management
@@ -487,34 +509,56 @@ class WorksheetManager(QWidget):
         self._update_transaction_button_states()
 
     def commit_transaction(self) -> None:
-        """Commit the open transaction on the current tab."""
+        """Commit the open transaction on the current tab without blocking the GUI thread."""
         tab = self.tab_widget.currentWidget()
         session = self.tab_transactions.pop(tab, None) if tab else None
         if session is None:
             self.show_info("No open transaction to commit.")
             return
-        try:
-            session.commit()
+        self._update_transaction_button_states()
+        self.status_message_label.setText("Committing transaction...")
+
+        def _on_done(_res):
             logger.debug("WorksheetManager: transaction committed on tab %s", tab)
-        except Exception as exc:
-            self.show_info(f"Commit failed:\n{exc}")
-        finally:
-            self._update_transaction_button_states()
+            self.status_message_label.setText("Ready")
+
+        def _on_err(err_msg):
+            self.status_message_label.setText("Ready")
+            self.show_info(f"Commit failed:\n{err_msg}")
+
+        run_task(
+            session.commit,
+            on_success=_on_done,
+            on_error=_on_err,
+            thread_pool=self.thread_pool,
+            parent=self,
+        )
 
     def rollback_transaction(self) -> None:
-        """Roll back the open transaction on the current tab."""
+        """Roll back the open transaction on the current tab without blocking the GUI thread."""
         tab = self.tab_widget.currentWidget()
         session = self.tab_transactions.pop(tab, None) if tab else None
         if session is None:
             self.show_info("No open transaction to roll back.")
             return
-        try:
-            session.rollback()
+        self._update_transaction_button_states()
+        self.status_message_label.setText("Rolling back transaction...")
+
+        def _on_done(_res):
             logger.debug("WorksheetManager: transaction rolled back on tab %s", tab)
-        except Exception as exc:
-            self.show_info(f"Rollback failed:\n{exc}")
-        finally:
-            self._update_transaction_button_states()
+            self.status_message_label.setText("Ready")
+
+        def _on_err(err_msg):
+            self.status_message_label.setText("Ready")
+            self.show_info(f"Rollback failed:\n{err_msg}")
+
+        run_task(
+            session.rollback,
+            on_success=_on_done,
+            on_error=_on_err,
+            thread_pool=self.thread_pool,
+            parent=self,
+        )
 
     def _update_transaction_button_states(self) -> None:
         """Update toolbar button states to reflect the current tab's transaction state."""
