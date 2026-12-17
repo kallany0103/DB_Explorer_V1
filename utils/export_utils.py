@@ -7,7 +7,20 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
+from PySide6.QtCore import Qt
 import xlsxwriter
+
+
+def extract_model_headers(model: Any, columns: Iterable[int] | None = None) -> list[str]:
+    """Extract raw column headers from a Qt table model, falling back to DisplayRole."""
+    col_indices = range(model.columnCount()) if columns is None else columns
+    headers: list[str] = []
+    for col in col_indices:
+        raw = model.headerData(col, Qt.Orientation.Horizontal, Qt.ItemDataRole.UserRole)
+        if raw is None:
+            raw = model.headerData(col, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole)
+        headers.append("" if raw is None else str(raw))
+    return headers
 
 
 def _coerce_excel_value(value: Any) -> Any:
