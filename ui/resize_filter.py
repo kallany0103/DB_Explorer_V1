@@ -61,11 +61,6 @@ class ResizeFilter(QObject):
         if getattr(win, "_is_maximized", False):
             return Qt.Edges()
 
-        # Read title bar height; default to 30 px if unavailable
-        title_bar_h: int = getattr(
-            getattr(win, "_title_bar", None), "_TITLE_BAR_HEIGHT", 30
-        )
-
         pos = win.mapFromGlobal(global_pos)
         px, py = pos.x(), pos.y()
         w, h = win.width(), win.height()
@@ -84,10 +79,14 @@ class ResizeFilter(QObject):
 
         # Check straight edges using the strict border threshold
         edges = Qt.Edges()
-        if px < b:     edges |= Qt.Edge.LeftEdge
-        if px > w - b: edges |= Qt.Edge.RightEdge
-        if py < b:     edges |= Qt.Edge.TopEdge
-        if py > h - b: edges |= Qt.Edge.BottomEdge
+        if px < b:
+            edges |= Qt.Edge.LeftEdge
+        if px > w - b:
+            edges |= Qt.Edge.RightEdge
+        if py < b:
+            edges |= Qt.Edge.TopEdge
+        if py > h - b:
+            edges |= Qt.Edge.BottomEdge
         return edges
 
     # ------------------------------------------------------------------
