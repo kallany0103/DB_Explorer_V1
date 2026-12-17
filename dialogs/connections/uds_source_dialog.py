@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -66,14 +67,14 @@ def _fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[
                     SELECT table_schema, table_name
                     FROM information_schema.tables
                     WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-                      AND table_type = 'BASE TABLE'
+                      AND table_type IN ('BASE TABLE', 'VIEW')
                     ORDER BY table_schema, table_name
                 """)
             else:
                 cur.execute("""
                     SELECT table_schema, table_name
                     FROM information_schema.tables
-                    WHERE table_type = 'BASE TABLE'
+                    WHERE table_type IN ('BASE TABLE', 'VIEW')
                     ORDER BY table_schema, table_name
                 """)
             for sch, tbl in cur.fetchall():
@@ -1847,6 +1848,24 @@ class UDSSourceDialog(QDialog):
             linked = self._selected_saved_conn
             conn_keys = ("host", "port", "database", "user", "password", "db_path", "instance_url")
             unchanged = all(str(raw.get(k) or "") == str(linked.get(k) or "") for k in conn_keys)
+            if unchanged and stype == "ORACLE":
+                raw_mode = str(raw.get("connection_mode") or "direct").lower()
+                lnk_mode = str(linked.get("connection_mode") or linked.get("conn_mode") or "direct").lower()
+                raw_tns_dir = str(raw.get("tns_admin") or "")
+                lnk_tns_dir = str(linked.get("tns_admin") or linked.get("config_dir") or "")
+                raw_client = bool(raw.get("use_oracle_client"))
+                lnk_client = bool(linked.get("use_oracle_client")) or str(linked.get("driver_mode") or "").lower() == "thick"
+                raw_db_type = str(raw.get("database_type") or "service_name").lower()
+                lnk_db_type = str(linked.get("database_type") or linked.get("oracle_db_type") or "service_name").lower()
+                unchanged = (
+                    raw_mode == lnk_mode
+                    and str(raw.get("tns_alias") or "") == str(linked.get("tns_alias") or "")
+                    and raw_tns_dir == lnk_tns_dir
+                    and raw_client == lnk_client
+                    and str(raw.get("oracle_client_dir") or "") == str(linked.get("oracle_client_dir") or "")
+                    and raw_db_type == lnk_db_type
+                    and str(raw.get("role") or "Normal") == str(linked.get("role") or "Normal")
+                )
             if unchanged:
                 linked_id = linked.get("id")
         merged_cfg: dict[str, Any] = {}
