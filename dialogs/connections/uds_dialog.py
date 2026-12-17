@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 import db
 from dialogs.connections.uds_source_dialog import UDSSourceDialog
 from ui.components import ConfirmDialog, PrimaryButton, SecondaryButton
+from ui.icons import get_icon
 
 
 def _format_source_mode(src: dict[str, Any]) -> str:
@@ -74,7 +75,7 @@ class UDSConnectionDialog(QDialog):
         self._initial_snapshot: tuple[str, str, str] | None = None
         self._import_checkboxes: list[tuple[QCheckBox, dict[str, Any]]] = []
 
-        self.setWindowTitle("Edit Unified Data Source" if self.is_editing else "New Unified Data Source")
+        self.setWindowTitle("Edit UDP" if self.is_editing else "New UDP")
         self.setMinimumSize(820, 520)
         self.resize(880, 540)
         self.setWindowFlags(
@@ -437,33 +438,38 @@ class UDSConnectionDialog(QDialog):
             row_layout.setContentsMargins(6, 5, 4, 5)
             row_layout.setSpacing(8)
 
+            icon_lbl = QLabel()
+            icon_lbl.setObjectName("udsSourceIcon")
+            icon_lbl.setFixedSize(20, 20)
             icon_rel = self._ICON_MAP.get(stype)
             if icon_rel:
                 icon_path = db.resource_path(icon_rel)
                 if os.path.exists(icon_path):
-                    icon_lbl = QLabel()
                     icon_lbl.setPixmap(QIcon(icon_path).pixmap(18, 18))
-                    icon_lbl.setFixedSize(20, 20)
-                    row_layout.addWidget(icon_lbl)
+            row_layout.addWidget(icon_lbl)
 
             text_col = QVBoxLayout()
             text_col.setContentsMargins(0, 0, 0, 0)
             text_col.setSpacing(1)
             title_lbl = QLabel(f"{dname} <span style='color:#6b7280;'>({alias})</span>")
+            title_lbl.setObjectName("udsSourceTitle")
             title_lbl.setStyleSheet("QLabel { font-size: 9pt; color: #111827; }")
             sub_lbl = QLabel(f"{stype.title()} · {sync}")
+            sub_lbl.setObjectName("udsSourceSubtitle")
             sub_lbl.setStyleSheet("QLabel { font-size: 8pt; color: #6b7280; }")
             text_col.addWidget(title_lbl)
             text_col.addWidget(sub_lbl)
             row_layout.addLayout(text_col, 1)
 
-            remove_btn = QPushButton("✕")
+            remove_btn = QPushButton()
+            remove_btn.setIcon(get_icon("mdi.close", color="#9ca3af"))
+            remove_btn.setIconSize(QSize(14, 14))
             remove_btn.setFixedSize(22, 22)
             remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             remove_btn.setToolTip(f"Remove '{dname}'")
             remove_btn.setStyleSheet(
-                "QPushButton { border: none; background: transparent; color: #9ca3af; font-size: 10pt; border-radius: 4px; }"
-                "QPushButton:hover { color: #dc2626; background: #fee2e2; }"
+                "QPushButton { border: none; background: transparent; border-radius: 4px; }"
+                "QPushButton:hover { background: #fee2e2; }"
             )
             remove_btn.clicked.connect(lambda _checked=False, r=row_idx: self._on_remove_source_at(r))
             row_layout.addWidget(remove_btn)
@@ -546,15 +552,26 @@ class UDSConnectionDialog(QDialog):
         src["short_name"] = alias
         src["source_type"] = stype
         self.editor_banner.setText(f"Configure Source: {dname}")
+        sync = _format_source_mode(src)
         item = self.sources_list.item(self._editing_row)
         if item:
+            item.setToolTip(f"{dname} ({alias}) — {stype.title()} · {sync}")
             row_widget = self.sources_list.itemWidget(item)
             if row_widget:
-                labels = row_widget.findChildren(QLabel)
-                sync = _format_source_mode(src)
-                if len(labels) >= 2:
-                    labels[-2].setText(f"{dname} <span style='color:#6b7280;'>({alias})</span>")
-                    labels[-1].setText(f"{stype.title()} · {sync}")
+                icon_lbl = row_widget.findChild(QLabel, "udsSourceIcon")
+                if icon_lbl:
+                    icon_rel = self._ICON_MAP.get(stype.upper())
+                    icon_path = db.resource_path(icon_rel) if icon_rel else ""
+                    if icon_path and os.path.exists(icon_path):
+                        icon_lbl.setPixmap(QIcon(icon_path).pixmap(18, 18))
+                    else:
+                        icon_lbl.clear()
+                title_lbl = row_widget.findChild(QLabel, "udsSourceTitle")
+                if title_lbl:
+                    title_lbl.setText(f"{dname} <span style='color:#6b7280;'>({alias})</span>")
+                sub_lbl = row_widget.findChild(QLabel, "udsSourceSubtitle")
+                if sub_lbl:
+                    sub_lbl.setText(f"{stype.title()} · {sync}")
 
     def _on_source_submitted(self, payload: dict[str, Any]) -> None:
         if self._editing_row is None:
@@ -684,7 +701,7 @@ class UDSConnectionDialog(QDialog):
         confirmed = ConfirmDialog.confirm(
             parent=self,
             title="Remove Data Source",
-            message=f"Do you want to remove '{dname}' from this Unified Data Source?",
+            message=f"Do you want to remove '{dname}' from this UDP?",
             confirm_text="Remove",
             cancel_text="Cancel",
             kind="danger",
