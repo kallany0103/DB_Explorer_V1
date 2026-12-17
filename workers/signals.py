@@ -1,5 +1,7 @@
 # signals.py
 
+from typing import Any
+
 from PySide6.QtCore import QObject, Signal
 
 class ProcessSignals(QObject):
@@ -89,6 +91,35 @@ class AppTransactionTracker:
 
 
 tracker = AppTransactionTracker()
+
+
+def retain_worker_signals(owner: Any, signals: QObject) -> None:
+    """Keep *signals* alive on the GUI thread until finished or error is delivered."""
+    if owner is None or signals is None:
+        return
+
+    if isinstance(owner, QObject):
+        try:
+            if signals.parent() is None and signals.thread() == owner.thread():
+                signals.setParent(owner)
+        except RuntimeError:
+            pass
+
+    active = getattr(owner, "__dict__", {}).get("_active_worker_signals")
+    if not isinstance(active, set):
+        active = set()
+        setattr(owner, "_active_worker_signals", active)
+    active.add(signals)
+
+    def _release(*_args: Any) -> None:
+        active.discard(signals)
+        try:
+            signals.deleteLater()
+        except RuntimeError:
+            pass
+
+    signals.finished.connect(_release)
+    signals.error.connect(_release)
 
 
 def emit_process_started(signals, process_id, data):
