@@ -935,21 +935,19 @@ class ToastNotification(QWidget):
         msg_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         msg_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
-        close_btn = QPushButton("✕")
+        close_btn = QPushButton()
+        close_btn.setIcon(get_icon("mdi.close", color="#94a3b8"))
+        close_btn.setIconSize(QSize(12, 12))
         close_btn.setFixedSize(18, 18)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setStyleSheet("""
             QPushButton {
                 border: none;
                 background: transparent;
-                color: #94a3b8;
-                font-size: 11px;
-                font-weight: bold;
                 padding: 0;
                 margin: 0;
             }
             QPushButton:hover {
-                color: #1e293b;
                 background: #e2e8f0;
                 border-radius: 9px;
             }
