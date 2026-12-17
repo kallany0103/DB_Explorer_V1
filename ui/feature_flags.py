@@ -85,9 +85,9 @@ FEATURE_CATALOG: tuple[FeatureSpec, ...] = (
     # Data Federation & Connectors
     FeatureSpec(
         key="unified_data_source",
-        name="Unified Data Source (UDS)",
+        name="Unified Data Plane",
         category="Data Federation & Connectors",
-        description="Create Unified Data Sources, virtual views, and cross-source federated queries.",
+        description="Create UDP workspaces, virtual views, and cross-source federated queries.",
     ),
     FeatureSpec(
         key="connector_oracle",
@@ -127,6 +127,7 @@ CONNECTION_TYPE_TO_FEATURE: dict[str, str] = {
     "SERVICENOW": "connector_servicenow",
     "CSV": "connector_csv",
     "UDS": "unified_data_source",
+    "UDP": "unified_data_source",
 }
 
 # Child features that only apply to a single database connector.
