@@ -583,6 +583,9 @@ class PreferencesDialog(QDialog):
 
         row_layout.addWidget(text_box, stretch=1)
 
+        if isinstance(control, QSpinBox):
+            control.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
         if control_width is not None and not isinstance(control, ToggleSwitch):
             control.setMaximumWidth(control_width)
             control.setMinimumWidth(min(140, control_width))
