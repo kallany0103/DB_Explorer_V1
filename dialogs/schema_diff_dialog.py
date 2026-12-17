@@ -150,7 +150,7 @@ class SchemaDiffDialog(QDialog):
         sel_layout.addLayout(src_box)
 
         # VS Label
-        vs_label = QLabel("⚡ VS ⚡", self)
+        vs_label = QLabel("VS", self)
         vs_label.setStyleSheet("font-size: 16px; font-weight: bold; color: #0284c7;")
         vs_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sel_layout.addWidget(vs_label)
