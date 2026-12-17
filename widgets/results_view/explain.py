@@ -300,7 +300,7 @@ class ExplainVisualizer(QWidget):
         index_name = plan_node.get("Index Name")
         
         # Build node description exactly like pgAdmin
-        operation_text = f"➞ {node_type}"
+        operation_text = str(node_type)
         
         if index_name:
             operation_text += f" using {index_name}"
