@@ -1,7 +1,7 @@
 import os
 import sqlite3 as sqlite
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QStandardItem, QColor, QFontMetrics
+from PySide6.QtGui import QStandardItem, QColor, QFontMetrics, QPainter
 from PySide6.QtWidgets import QHeaderView, QStyledItemDelegate, QStyle, QApplication
 from ui.icons import get_icon
 
@@ -29,10 +29,12 @@ class TypeColumnDelegate(QStyledItemDelegate):
             fm = QFontMetrics(option.font)
             text_width = fm.horizontalAdvance(item_text)
 
-            painter.setPen(dot_color)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(dot_color)
             dot_x = option.rect.left() + text_width + 10
-            dot_y = option.rect.top() + (option.rect.height() // 2) + (fm.ascent() // 2) - 1
-            painter.drawText(dot_x, dot_y, "●")
+            dot_y = option.rect.top() + (option.rect.height() - 6) // 2
+            painter.drawEllipse(dot_x, dot_y, 6, 6)
             painter.restore()
         else:
             super().paint(painter, option, index)
@@ -146,14 +148,7 @@ class SchemaLoader:
                 self.manager.pg_conn.close()
             except Exception:
                 pass
-
-        self.manager.pg_conn = db.get_pooled_postgres_connection(
-            conn_data,
-            application_name=f"Universal SQL Client (Object Explorer) - {conn_data.get('database', 'postgres')}",
-            use_pool=False,
-        )
-        if self.manager.pg_conn:
-            self.manager.pg_conn.autocommit = True
+        self.manager.pg_conn = None
 
         schemas_root = QStandardItem("Schemas")
         schemas_root.setEditable(False)
@@ -209,6 +204,83 @@ class SchemaLoader:
         if not skip_restore:
             self.manager._restore_schema_tree_expansion_state(conn_data.get("id"))
 
+    def _create_uds_object_row(
+        self,
+        t_name: str,
+        t_type: str,
+        sch_name: str,
+        alias: str,
+        qual: str,
+        conn_data: dict,
+        ds_data: dict,
+        is_csv_src: bool = False,
+        is_flat_file_src: bool = False,
+    ) -> list[QStandardItem]:
+        """Build a [name_item, type_item] row for a UDS table or view."""
+        table_item = QStandardItem(t_name)
+        table_item.setEditable(False)
+        self.manager._set_tree_item_icon(
+            table_item,
+            level="TABLE" if is_flat_file_src else ("VIEW" if t_type == "VIEW" else "TABLE"),
+        )
+        table_item.setData({
+            "db_type": "udp",
+            "type": "table",
+            "table_name": t_name,
+            "schema_name": sch_name,
+            "alias": alias,
+            "qualified_name": qual,
+            "table_type": t_type,
+            "conn_data": conn_data,
+            "ds_data": ds_data,
+        }, Qt.ItemDataRole.UserRole)
+        table_item.appendRow(_create_loading_item(self.manager))
+        type_item = QStandardItem("CSV" if is_csv_src else t_type.capitalize())
+        type_item.setEditable(False)
+        return [table_item, type_item]
+
+    def _append_uds_grouped_objects(
+        self,
+        parent_item: QStandardItem,
+        rows_spec: list[tuple[str, str, str, str]],
+        sch_name: str,
+        alias: str,
+        conn_data: dict,
+        ds_data: dict,
+    ) -> None:
+        """Append Tables and Views group folders under parent_item for Postgres/Oracle UDS."""
+        tables_rows = [spec for spec in rows_spec if spec[1] != "VIEW"]
+        views_rows = [spec for spec in rows_spec if spec[1] == "VIEW"]
+        groups = (
+            ("Tables", "GROUP_TABLES", "No tables", tables_rows),
+            ("Views", "GROUP_VIEWS", "No views", views_rows),
+        )
+        for group_name, icon_level, empty_label, items in groups:
+            group_item = QStandardItem(group_name)
+            group_item.setEditable(False)
+            self.manager._set_tree_item_icon(group_item, level=icon_level)
+            group_item.setData({
+                "db_type": "udp",
+                "type": "uds_group",
+                "group_name": group_name,
+                "schema_name": sch_name,
+                "alias": alias,
+                "conn_data": conn_data,
+                "ds_data": ds_data,
+            }, Qt.ItemDataRole.UserRole)
+            if items:
+                for obj_name, obj_type, obj_sch, qual in items:
+                    group_item.appendRow(
+                        self._create_uds_object_row(
+                            obj_name, obj_type, obj_sch, alias, qual, conn_data, ds_data
+                        )
+                    )
+            else:
+                group_item.appendRow(_create_empty_item(empty_label))
+            group_type_item = QStandardItem("Group")
+            group_type_item.setEditable(False)
+            parent_item.appendRow([group_item, group_type_item])
+
     def _populate_uds_ds_item(self, ds_item, ds_type_item, conn_data, entry, collapse_main):
         """Populate a single UDS data source row and its schema/table children."""
         ds_data = entry.get("ds_data", {})
@@ -219,6 +291,7 @@ class SchemaLoader:
         alias = ds_data.get("alias") or ds_data.get("short_name") or ds_data.get("source_name") or "source"
         ds_name = ds_data.get("display_name") or ds_data.get("name") or alias
         source_type = (ds_data.get("source_type") or "POSTGRES").upper()
+        is_pg_or_oracle = source_type in ("POSTGRES", "ORACLE", "ORACLE_DB")
         mode_label = ds_data.get("mode_label") or ("Cached" if (ds_data.get("sync_mode") or "live") == "cached" else "Live")
 
         ds_item.setText(f"{ds_name}  ({alias})")
@@ -259,7 +332,7 @@ class SchemaLoader:
                 sch_item.setEditable(False)
                 self.manager._set_tree_item_icon(sch_item, level="SCHEMA")
                 sch_item.setData({
-                    "db_type": "uds",
+                    "db_type": "udp",
                     "type": "schema",
                     "schema_name": sch_name,
                     "alias": alias,
@@ -267,30 +340,53 @@ class SchemaLoader:
                     "ds_data": ds_data,
                 }, Qt.ItemDataRole.UserRole)
 
-                for t in tbls:
-                    t_name = t.get("name")
-                    t_type = (t.get("type") or "TABLE").upper()
-                    table_item = QStandardItem(t_name)
-                    table_item.setEditable(False)
-                    self.manager._set_tree_item_icon(table_item, level="VIEW" if t_type == "VIEW" else "TABLE")
-                    table_item.setData({
-                        "db_type": "uds",
-                        "type": "table",
-                        "table_name": t_name,
-                        "schema_name": sch_name,
-                        "alias": alias,
-                        "qualified_name": f"{alias}.{sch_name}.{t_name}",
-                        "conn_data": conn_data,
-                        "ds_data": ds_data,
-                    }, Qt.ItemDataRole.UserRole)
-                    table_item.appendRow(_create_loading_item(self.manager))
-                    type_item = QStandardItem(t_type.capitalize())
-                    type_item.setEditable(False)
-                    sch_item.appendRow([table_item, type_item])
+                if is_pg_or_oracle:
+                    rows_spec = [
+                        (
+                            t.get("name"),
+                            (t.get("type") or "TABLE").upper(),
+                            sch_name,
+                            f"{alias}.{sch_name}.{t.get('name')}",
+                        )
+                        for t in tbls
+                    ]
+                    self._append_uds_grouped_objects(
+                        sch_item, rows_spec, sch_name, alias, conn_data, ds_data
+                    )
+                else:
+                    for t in tbls:
+                        t_name = t.get("name")
+                        t_type = (t.get("type") or "TABLE").upper()
+                        sch_item.appendRow(
+                            self._create_uds_object_row(
+                                t_name,
+                                t_type,
+                                sch_name,
+                                alias,
+                                f"{alias}.{sch_name}.{t_name}",
+                                conn_data,
+                                ds_data,
+                            )
+                        )
 
                 sch_type_item = QStandardItem("Schema")
                 sch_type_item.setEditable(False)
                 ds_item.appendRow([sch_item, sch_type_item])
+        elif is_pg_or_oracle:
+            rows_spec = [
+                (
+                    ft.get("table_name"),
+                    (ft.get("table_type") or "TABLE").upper(),
+                    ft.get("schema_name", "main"),
+                    f"{alias}.{ft.get('table_name')}"
+                    if ft.get("schema_name", "main") == "main" and source_type in ("ORACLE", "ORACLE_DB")
+                    else f"{alias}.{ft.get('schema_name', 'main')}.{ft.get('table_name')}",
+                )
+                for ft in foreign_tables
+            ]
+            self._append_uds_grouped_objects(
+                ds_item, rows_spec, "main", alias, conn_data, ds_data
+            )
         else:
             for ft in foreign_tables:
                 ft_name = ft.get("table_name")
@@ -298,32 +394,25 @@ class SchemaLoader:
                 t_type = (ft.get("table_type") or "TABLE").upper()
                 is_csv_src = source_type in ("CSV", "FILE", "FLAT_FILE")
                 is_flat_file_src = is_csv_src or source_type in ("EXCEL", "XLSX")
-                table_item = QStandardItem(ft_name)
-                table_item.setEditable(False)
-                self.manager._set_tree_item_icon(
-                    table_item,
-                    level="TABLE" if is_flat_file_src else ("VIEW" if t_type == "VIEW" else "TABLE"),
-                )
                 qual = (
                     f"{alias}.{ft_name}"
                     if is_flat_file_src
                     or (ft_schema == "main" and source_type in ("SQLITE", "SERVICENOW", "ORACLE", "ORACLE_DB"))
                     else f"{alias}.{ft_schema}.{ft_name}"
                 )
-                table_item.setData({
-                    "db_type": "uds",
-                    "type": "table",
-                    "table_name": ft_name,
-                    "schema_name": ft_schema,
-                    "alias": alias,
-                    "qualified_name": qual,
-                    "conn_data": conn_data,
-                    "ds_data": ds_data,
-                }, Qt.ItemDataRole.UserRole)
-                table_item.appendRow(_create_loading_item(self.manager))
-                type_item = QStandardItem("CSV" if is_csv_src else t_type.capitalize())
-                type_item.setEditable(False)
-                ds_item.appendRow([table_item, type_item])
+                ds_item.appendRow(
+                    self._create_uds_object_row(
+                        ft_name,
+                        t_type,
+                        ft_schema,
+                        alias,
+                        qual,
+                        conn_data,
+                        ds_data,
+                        is_csv_src=is_csv_src,
+                        is_flat_file_src=is_flat_file_src,
+                    )
+                )
 
         ds_type_item.setText(mode_label)
         ds_type_item.setData(is_healthy, Qt.ItemDataRole.UserRole + 3)
