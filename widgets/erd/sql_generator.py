@@ -102,12 +102,54 @@ class SQLPreviewDialog(QDialog):
             }
             QScrollBar:vertical {
                 background: #181825;
-                width: 8px;
-                border-radius: 4px;
+                width: 12px;
+                margin: 14px 0px 14px 0px;
+                border: none;
             }
             QScrollBar::handle:vertical {
                 background: #45475a;
-                border-radius: 4px;
+                min-height: 36px;
+                margin: 2px 3px;
+                border-radius: 3px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #585b70;
+            }
+            QScrollBar::handle:vertical:pressed {
+                background: #6c7086;
+            }
+            QScrollBar::sub-line:vertical {
+                subcontrol-origin: margin;
+                subcontrol-position: top;
+                height: 14px;
+                width: 12px;
+                background: #181825;
+                border: none;
+            }
+            QScrollBar::add-line:vertical {
+                subcontrol-origin: margin;
+                subcontrol-position: bottom;
+                height: 14px;
+                width: 12px;
+                background: #181825;
+                border: none;
+            }
+            QScrollBar::sub-line:vertical:hover,
+            QScrollBar::add-line:vertical:hover {
+                background: #313244;
+            }
+            QScrollBar::up-arrow:vertical {
+                image: url(assets/scrollbar-up.svg);
+                width: 10px;
+                height: 10px;
+            }
+            QScrollBar::down-arrow:vertical {
+                image: url(assets/scrollbar-down.svg);
+                width: 10px;
+                height: 10px;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: none;
             }
         """)
         body.addWidget(self.text_edit)
