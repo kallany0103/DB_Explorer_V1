@@ -69,7 +69,7 @@ class OracleDataSourceDialog(QDialog):
         header_title = QLabel("Configure Oracle Data Source" if not is_editing else "Edit Oracle Data Source")
         header_title.setObjectName("dialogTitle")
 
-        header_subtitle = QLabel("Configure Oracle connection details and choose tables to import into Unified Data Source.")
+        header_subtitle = QLabel("Configure Oracle connection details and choose tables to import into UDP.")
         header_subtitle.setObjectName("dialogSubtitle")
 
         # Tabs
@@ -132,7 +132,7 @@ class OracleDataSourceDialog(QDialog):
         tables_layout.setContentsMargins(16, 16, 16, 16)
         tables_layout.setSpacing(10)
 
-        info_label = QLabel("Choose remote Oracle tables to import as foreign tables into Unified Data Source.")
+        info_label = QLabel("Choose remote Oracle tables to import as foreign tables into UDP.")
         info_label.setObjectName("tabInfoLabel")
         tables_layout.addWidget(info_label)
 
