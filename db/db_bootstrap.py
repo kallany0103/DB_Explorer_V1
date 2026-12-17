@@ -5,14 +5,14 @@ import sqlite3 as sqlite
 from db.db_connections import DB_FILE
 
 DEFAULT_CONNECTION_TYPES = (
-    ("ORACLE_FA", "Oracle Fusion Applications"),
+    ("CSV", "CSV DataStores"),
+    ("EXCEL", "Excel DataStores"),
+    ("ORACLE_FA", "Oracle Fusion Cloud Applications PODs"),
+    ("SERVICENOW", "ServiceNow PODs"),
     ("ORACLE_DB", "Oracle Databases"),
     ("POSTGRES", "PostgreSQL Databases"),
     ("SQLITE", "SQLite Databases"),
-    ("SERVICENOW", "ServiceNow"),
-    ("UDS", "Unified Data Sources"),
-    ("CSV", "CSV DataStore"),
-    ("EXCEL", "Excel DataStore"),
+    ("UDP", "Unified Data Plane"),
 )
 
 SCHEMA_STATEMENTS = (
@@ -139,6 +139,25 @@ def ensure_hierarchy_db():
             for statement in SCHEMA_STATEMENTS:
                 conn.execute(statement)
 
+            conn.execute(
+                """
+                UPDATE usf_connection_types
+                SET code = 'UDP', name = 'Unified Data Plane'
+                WHERE code = 'UDS'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM usf_connection_types WHERE code = 'UDP'
+                  )
+                """
+            )
+            conn.executemany(
+                """
+                UPDATE usf_connection_types
+                SET name = ?
+                WHERE code = ?
+                  AND name != ?
+                """,
+                [(name, code, name) for code, name in DEFAULT_CONNECTION_TYPES],
+            )
             conn.executemany(
                 "INSERT OR IGNORE INTO usf_connection_types (code, name) VALUES (?, ?)",
                 DEFAULT_CONNECTION_TYPES,
