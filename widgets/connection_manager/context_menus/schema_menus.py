@@ -27,6 +27,11 @@ from widgets.connection_manager.context_menus.scrollable_menu import (
 from widgets.connection_manager.context_menus.mview_menus import MaterializedViewMenuBuilder
 from widgets.connection_manager.context_menus.trigger_menus import TriggerMenuBuilder
 open_usql_tool = import_feature_symbol("terminal_psql", "widgets.usql_tool.terminal_widget", "open_usql_tool")
+CreateUnifiedViewDialog = import_feature_symbol(
+    "unified_data_source",
+    "dialogs.create_unified_view_dialog",
+    "CreateUnifiedViewDialog",
+)
 
 class SchemaMenuBuilder:
     """Builds context menus for the Schema Tree."""
@@ -87,6 +92,8 @@ class SchemaMenuBuilder:
             self._data_source_menu(menu, item, item_data, index)
         elif node_type == "unified_views_root":
             self._unified_views_root_menu(menu, item, item_data, index)
+        elif node_type == "uds_group":
+            return
         elif node_type in ("schema_group", "oracle_schema_group") or (item_data.get("group_name") and not table_name):
             self._schema_group_menu(menu, item, item_data, index)
         elif is_triggers_group:
@@ -374,8 +381,8 @@ class SchemaMenuBuilder:
         label        = "View" if is_view else "Table"
         db_type_lower = str(db_type or "").lower()
         is_servicenow = db_type_lower == "servicenow"
-        is_uds = db_type_lower == "uds"
-        hide_pg_style_actions = db_type_lower in ("csv", "excel", "servicenow", "uds")
+        is_uds = db_type_lower == "udp"
+        hide_pg_style_actions = db_type_lower in ("csv", "excel", "servicenow", "udp")
 
         view_sub = self._create_view_data_submenu(menu, item_data, display_name, is_servicenow or is_uds)
         query_act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
@@ -653,7 +660,7 @@ class SchemaMenuBuilder:
 
 
     def _schema_node_menu(self, menu, item, item_data, db_type, schema_name, index):
-        if db_type == "uds":
+        if db_type == "udp":
             self._add_query_tool_action(menu, item_data)
             menu.addSeparator()
             act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
@@ -1177,4 +1184,25 @@ class SchemaMenuBuilder:
     # Unified Views Root (UDS)
 
     def _unified_views_root_menu(self, menu, item, item_data, index):
+        if is_feature_enabled(self.manager, "unified_data_source") and CreateUnifiedViewDialog is not None:
+            act = action(self.manager, "Create Unified View", "mdi.view-grid-plus-outline")
+            act.triggered.connect(partial(self._open_create_unified_view, item_data, index))
+            menu.addAction(act)
         self._add_refresh_actions(menu, index)
+
+    def _open_create_unified_view(self, item_data, index):
+        if CreateUnifiedViewDialog is None:
+            return
+        conn_data = (item_data or {}).get("conn_data") or {}
+        conn_id = conn_data.get("id")
+        schema_cache = getattr(self.manager, "_uds_schema_cache", {})
+        cached_data = schema_cache.get(conn_id) if conn_id is not None else None
+        if not cached_data:
+            cached_data = getattr(self.manager, "last_uds_schema_data", None)
+        dlg = CreateUnifiedViewDialog(
+            conn_data=conn_data,
+            parent=self.manager,
+            cached_schema_data=cached_data,
+        )
+        if dlg.exec():
+            self.manager.refresh_schema_tree_item(index, False)
