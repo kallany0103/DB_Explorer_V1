@@ -3,7 +3,7 @@ import os
 import threading
 import sqlite3 as sqlite
 import db
-from db.db_connections import create_servicenow_connection, get_pooled_oracle_connection
+from db.db_connections import get_pooled_oracle_connection
 
 try:
     import psycopg2
@@ -77,7 +77,7 @@ def _fetch_db_words(conn_data):
             conn.close()
             return [], tables, {}, table_columns
 
-        elif code in ("POSTGRES", "POSTGRESQL", "UDS"):
+        elif code in ("POSTGRES", "POSTGRESQL"):
             if psycopg2 is None:
                 return [], [], {}, {}
             pg_conn = db.get_pooled_postgres_connection(
@@ -87,27 +87,35 @@ def _fetch_db_words(conn_data):
             )
             if not pg_conn:
                 return [], [], {}, {}
-            cur = pg_conn.cursor()
-            cur.execute(
-                "SELECT nspname FROM pg_namespace "
-                "WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('information_schema', 'pg_toast') "
-                "ORDER BY nspname"
-            )
-            schemas = [r[0] for r in cur.fetchall()]
-            cur.execute(
-                "SELECT table_schema, table_name FROM information_schema.tables "
-                "WHERE table_schema NOT IN ('pg_catalog','information_schema', 'pg_toast') "
-                "ORDER BY table_schema, table_name"
-            )
-            tbl_rows = cur.fetchall()
-            cur.execute(
-                "SELECT table_schema, table_name, column_name "
-                "FROM information_schema.columns "
-                "WHERE table_schema NOT IN ('pg_catalog','information_schema', 'pg_toast') "
-                "ORDER BY table_schema, table_name, ordinal_position"
-            )
-            col_rows = cur.fetchall()
-            db.return_pooled_postgres_connection(conn_data, conn=pg_conn)
+            cur = None
+            try:
+                cur = pg_conn.cursor()
+                cur.execute(
+                    "SELECT nspname FROM pg_namespace "
+                    "WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('information_schema', 'pg_toast') "
+                    "ORDER BY nspname"
+                )
+                schemas = [r[0] for r in cur.fetchall()]
+                cur.execute(
+                    "SELECT table_schema, table_name FROM information_schema.tables "
+                    "WHERE table_schema NOT IN ('pg_catalog','information_schema', 'pg_toast') "
+                    "ORDER BY table_schema, table_name"
+                )
+                tbl_rows = cur.fetchall()
+                cur.execute(
+                    "SELECT table_schema, table_name, column_name "
+                    "FROM information_schema.columns "
+                    "WHERE table_schema NOT IN ('pg_catalog','information_schema', 'pg_toast') "
+                    "ORDER BY table_schema, table_name, ordinal_position"
+                )
+                col_rows = cur.fetchall()
+            finally:
+                if cur is not None:
+                    try:
+                        cur.close()
+                    except Exception:
+                        pass
+                db.return_pooled_postgres_connection(conn_data, conn=pg_conn)
 
             tables = list(set(r[1] for r in tbl_rows))
             schema_tables = {}
@@ -119,8 +127,14 @@ def _fetch_db_words(conn_data):
                 table_columns.setdefault(tbl.lower(), []).append(col)
                 table_columns.setdefault(f"{schema.lower()}.{tbl.lower()}", []).append(col)
 
-            # Enrich with client-side fallback tables for UDS data sources if present
-            if code == "UDS" and conn_data.get("id"):
+            return schemas, tables, schema_tables, table_columns
+
+        elif code == "UDP":
+            schemas = []
+            tables = []
+            schema_tables = {}
+            table_columns = {}
+            if conn_data.get("id"):
                 try:
                     data_sources = db.get_data_sources_by_connection(conn_data.get("id"))
                     for ds in data_sources:
@@ -307,7 +321,7 @@ def fetch_columns(conn_data, table_name):
             conn.close()
             return [r[1] for r in rows]
 
-        elif code in ("POSTGRES", "POSTGRESQL", "UDS"):
+        elif code in ("POSTGRES", "POSTGRESQL"):
             if psycopg2 is None:
                 return []
             pg_conn = db.get_pooled_postgres_connection(
@@ -317,24 +331,32 @@ def fetch_columns(conn_data, table_name):
             )
             if not pg_conn:
                 return []
-            cur = pg_conn.cursor()
-            clean_tbl = table_name.split(".")[-1]
-            if "." in table_name:
-                schema_part = table_name.split(".")[0]
-                cur.execute(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
-                    (schema_part, clean_tbl),
-                )
-            else:
-                cur.execute(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_name = %s ORDER BY ordinal_position",
-                    (clean_tbl,),
-                )
-            rows = cur.fetchall()
-            db.return_pooled_postgres_connection(conn_data, conn=pg_conn)
-            return [r[0] for r in rows]
+            cur = None
+            try:
+                cur = pg_conn.cursor()
+                clean_tbl = table_name.split(".")[-1]
+                if "." in table_name:
+                    schema_part = table_name.split(".")[0]
+                    cur.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+                        (schema_part, clean_tbl),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = %s ORDER BY ordinal_position",
+                        (clean_tbl,),
+                    )
+                rows = cur.fetchall()
+                return [r[0] for r in rows]
+            finally:
+                if cur is not None:
+                    try:
+                        cur.close()
+                    except Exception:
+                        pass
+                db.return_pooled_postgres_connection(conn_data, conn=pg_conn)
 
         elif code in ("EXCEL", "XLSX"):
             schema = db.get_excel_schema(conn_data)
@@ -415,6 +437,8 @@ class CompletionEngine:
     """
 
     def __init__(self):
+        self._lock = threading.RLock()
+        self._refresh_gen = 0
         self._base_list = list(SQL_KEYWORDS)
         self._active_list = self._base_list
         self._schema_names = []        # kept separate for dot-context detection
@@ -427,32 +451,40 @@ class CompletionEngine:
         Rebuild word list (keywords + schema names + table names) for conn_data.
         The DB query runs in a background thread to avoid blocking the UI.
         """
-        self._conn_data = conn_data
-        if not conn_data:
-            self._base_list = list(SQL_KEYWORDS)
-            self._active_list = self._base_list
-            self._schema_names = []
-            return
+        with self._lock:
+            self._refresh_gen += 1
+            gen = self._refresh_gen
+            self._conn_data = conn_data
+            if not conn_data:
+                self._base_list = list(SQL_KEYWORDS)
+                self._active_list = self._base_list
+                self._schema_names = []
+                self._schema_tables = {}
+                self._table_columns = {}
+                return
 
-        conn_id = conn_data.get("id")
-        if conn_id and conn_id in _db_word_cache:
-            schemas, tables, schema_tables, table_columns = _db_word_cache[conn_id]
-            self._schema_names = schemas
-            self._schema_tables = schema_tables
-            self._table_columns = table_columns
-            self._base_list = SQL_KEYWORDS + schemas + tables
-            self._active_list = self._base_list
-            return
+            conn_id = conn_data.get("id")
+            if conn_id and conn_id in _db_word_cache:
+                schemas, tables, schema_tables, table_columns = _db_word_cache[conn_id]
+                self._schema_names = schemas
+                self._schema_tables = schema_tables
+                self._table_columns = table_columns
+                self._base_list = SQL_KEYWORDS + schemas + tables
+                self._active_list = self._base_list
+                return
 
         def _bg():
             schemas, tables, schema_tables, table_columns = _fetch_db_words(conn_data)
-            if conn_id:
-                _db_word_cache[conn_id] = (schemas, tables, schema_tables, table_columns)
-            self._schema_names = schemas
-            self._schema_tables = schema_tables
-            self._table_columns = table_columns
-            self._base_list = SQL_KEYWORDS + schemas + tables
-            self._active_list = self._base_list
+            with self._lock:
+                if conn_id:
+                    _db_word_cache[conn_id] = (schemas, tables, schema_tables, table_columns)
+                if gen != self._refresh_gen:
+                    return
+                self._schema_names = schemas
+                self._schema_tables = schema_tables
+                self._table_columns = table_columns
+                self._base_list = SQL_KEYWORDS + schemas + tables
+                self._active_list = self._base_list
 
         threading.Thread(target=_bg, daemon=True).start()
 
@@ -464,7 +496,9 @@ class CompletionEngine:
         if not prefix:
             return ""
         p = prefix.lower()
-        for word in self._active_list:
+        with self._lock:
+            active = list(self._active_list)
+        for word in active:
             if word.lower().startswith(p) and len(word) > len(prefix):
                 return word
         return ""
@@ -478,37 +512,45 @@ class CompletionEngine:
         if not word:
             return False
         wl = word.lower()
-        return any(s.lower() == wl for s in self._schema_names)
+        with self._lock:
+            names = list(self._schema_names)
+        return any(s.lower() == wl for s in names)
 
     def fetch_for_schema_dot(self, conn_data, schema_name):
         """
         Return pre-fetched tables for schema_name and activate them as the
         current completion list. Pure dict lookup — no DB call, no freeze.
         """
-        tables = self._schema_tables.get(schema_name.lower(), [])
-        if tables:
-            self._active_list = list(tables)
+        with self._lock:
+            tables = list(self._schema_tables.get(schema_name.lower(), []))
+            if tables:
+                self._active_list = list(tables)
         return tables
 
     def get_columns_for_table(self, conn_data, table_name):
         """
         Return pre-fetched columns for table_name, or fetch dynamically if missing.
         """
-        columns = self._table_columns.get(table_name.lower(), [])
+        with self._lock:
+            columns = list(self._table_columns.get(table_name.lower(), []))
         if not columns:
             columns = fetch_columns(conn_data, table_name)
             if columns:
-                self._table_columns[table_name.lower()] = columns
-        
+                with self._lock:
+                    self._table_columns[table_name.lower()] = columns
+
         if columns:
-            self._active_list = list(columns)
+            with self._lock:
+                self._active_list = list(columns)
         return columns
 
     def activate_dot_mode(self, columns):
         """Activate an arbitrary column list (fallback for non-cached tables)."""
         if columns:
-            self._active_list = list(columns)
+            with self._lock:
+                self._active_list = list(columns)
 
     def reset_active_list(self):
         """Return to keyword + schema + table completion."""
-        self._active_list = self._base_list
+        with self._lock:
+            self._active_list = self._base_list

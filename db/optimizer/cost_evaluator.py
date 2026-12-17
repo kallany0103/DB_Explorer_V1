@@ -10,7 +10,11 @@ import logging
 from typing import List, Optional
 import uuid
 
-from db.db_connections import get_pooled_oracle_connection, get_pooled_postgres_connection
+from db.db_connections import (
+    get_pooled_oracle_connection,
+    get_pooled_postgres_connection,
+    return_pooled_postgres_connection,
+)
 from db.optimizer.plan_models import (
     create_synthetic_plan,
     parse_oracle_plan_rows,
@@ -113,6 +117,9 @@ def _evaluate_postgres_costs(variants: List[QueryVariant], conn_data: dict) -> b
     except Exception as e:
         logger.debug("PostgreSQL explain evaluation encountered an issue: %s", e)
         return False
+    finally:
+        if conn is not None:
+            return_pooled_postgres_connection(conn_data, conn=conn)
 
 
 def _evaluate_oracle_costs(variants: List[QueryVariant], conn_data: dict) -> bool:
@@ -185,6 +192,12 @@ def _evaluate_oracle_costs(variants: List[QueryVariant], conn_data: dict) -> boo
     except Exception as e:
         logger.debug("Oracle cost evaluation encountered an issue: %s", e)
         return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _apply_heuristic_cost_estimates(variants: List[QueryVariant]) -> None:

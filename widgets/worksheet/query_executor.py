@@ -34,6 +34,7 @@ from widgets.worksheet.query.query_view_state import show_error_view
 from widgets.results_view.dbms_output import append_dbms_output
 from widgets.results_view.perf_metrics import perf_elapsed_ms, perf_mark, perf_now, perf_record
 from workers import RunnableQuery, QuerySignals
+from workers.signals import retain_worker_signals
 
 
 def start_query_worker(manager, current_tab, conn_data, query, output_mode="current", output_tab_index=None):
@@ -47,7 +48,16 @@ def start_query_worker(manager, current_tab, conn_data, query, output_mode="curr
     signals.finished.connect(manager._on_query_finished_signal)
     signals.error.connect(manager._on_query_error_signal)
     if hasattr(signals, "dbms_chunk"):
-        signals.dbms_chunk.connect(lambda chunk: append_dbms_output(current_tab, chunk))
+        def _on_dbms_chunk(chunk, tab=current_tab, sig=signals):
+            if _is_stale_query_signal(manager, sig, tab):
+                return
+            try:
+                append_dbms_output(tab, chunk)
+            except RuntimeError:
+                pass
+
+        signals.dbms_chunk.connect(_on_dbms_chunk)
+    retain_worker_signals(current_tab, signals)
     return runnable
 
 
@@ -492,7 +502,7 @@ def handle_query_error(manager, current_tab, output_tab_index, conn_data, query,
                 f"Line {err_line}, Column {err_pos}</a>: {prefix}<span style='color: #b91c1c;'>{err_text}</span><br>"
             )
         err_lines.append(
-            "<br><span style='color: #64748b; font-size: 8.5pt;'>💡 Click any line number above to jump directly to the code in your editor.</span></div>"
+            "<br><span style='color: #64748b; font-size: 8.5pt;'>Tip: Click any line number above to jump directly to the code in your editor.</span></div>"
         )
         msg_view = current_tab.findChild(QWidget, "message_view")
         if msg_view and hasattr(msg_view, "setHtml"):
@@ -503,10 +513,9 @@ def handle_query_error(manager, current_tab, output_tab_index, conn_data, query,
     set_global_status(manager, "Error occurred")
     manager.results_manager.stop_spinner(current_tab, success=False)
 
+    clear_running_query(manager, current_tab)
     show_error_popup(error_message, parent=current_tab)
     manager._refresh_editor_layout_for_tab(current_tab)
-
-    clear_running_query(manager, current_tab)
 
 
 def handle_query_timeout(manager, tab, runnable):

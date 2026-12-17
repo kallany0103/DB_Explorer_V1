@@ -155,17 +155,4 @@ class ReleaseNotesDialog(QDialog):
                 font-size: 8.5pt;
                 color: #64748b;
             }
-            QScrollBar:vertical {
-                background: #f1f5f9;
-                width: 8px;
-                border-radius: 4px;
-            }
-            QScrollBar::handle:vertical {
-                background: #cbd5e1;
-                border-radius: 4px;
-                min-height: 24px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #94a3b8;
-            }
         """)

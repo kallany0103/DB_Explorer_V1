@@ -33,6 +33,7 @@ from dialogs.connections.engine_forms import (
 from dialogs.connections.launcher_widget import LauncherWidget
 from ui.components import PrimaryButton, SecondaryButton
 from ui.feature_flags import is_connection_type_enabled
+from ui.icons import get_icon
 from workers.workers import WorkerThread
 
 
@@ -44,13 +45,13 @@ class UnifiedConnectionDialog(QDialog):
     """
 
     ENGINES = [
-        ("ORACLE", "Oracle", "assets/oracle.svg", "ORACLE_DB"),
-        ("POSTGRES", "PostgreSQL", "assets/postgresql.svg", "POSTGRES"),
-        ("SQLITE", "SQLite", "assets/sqlite.svg", "SQLITE"),
-        ("SERVICENOW", "ServiceNow", "assets/servicenow.svg", "SERVICENOW"),
-        ("CSV", "CSV", "assets/csv.svg", "CSV"),
-        ("EXCEL", "Excel", "assets/excel.svg", "EXCEL"),
-        ("UDS", "Unified Data Source", "assets/unified_data_source.svg", "UDS"),
+        ("CSV", "CSV DataStores", "assets/csv.svg", "CSV"),
+        ("EXCEL", "Excel DataStores", "assets/excel.svg", "EXCEL"),
+        ("SERVICENOW", "ServiceNow PODs", "assets/servicenow.svg", "SERVICENOW"),
+        ("ORACLE", "Oracle Databases", "assets/oracle.svg", "ORACLE_DB"),
+        ("POSTGRES", "PostgreSQL Databases", "assets/postgresql.svg", "POSTGRES"),
+        ("SQLITE", "SQLite Databases", "assets/sqlite.svg", "SQLITE"),
+        ("UDP", "Unified Data Plane", "assets/unified_data_source.svg", "UDP"),
     ]
 
     def __init__(
@@ -220,8 +221,10 @@ class UnifiedConnectionDialog(QDialog):
         sidebar_layout.setContentsMargins(12, 16, 12, 16)
         sidebar_layout.setSpacing(6)
 
-        # Back Button: ← All engines
-        self.sidebar_back_btn = QPushButton("← All engines")
+        # Back Button: All engines
+        self.sidebar_back_btn = QPushButton("All engines")
+        self.sidebar_back_btn.setIcon(get_icon("mdi.arrow-left", color="#475569"))
+        self.sidebar_back_btn.setIconSize(QSize(14, 14))
         self.sidebar_back_btn.setObjectName("configSidebarBackBtn")
         self.sidebar_back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.sidebar_back_btn.clicked.connect(self._on_back_to_launcher)
@@ -277,7 +280,7 @@ class UnifiedConnectionDialog(QDialog):
             "SERVICENOW": ServiceNowEngineForm(),
             "CSV": CSVEngineForm(),
             "EXCEL": ExcelEngineForm(),
-            "UDS": UDSEngineForm(),
+            "UDP": UDSEngineForm(),
         }
 
         # Wire type context into forms

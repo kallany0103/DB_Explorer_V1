@@ -1,5 +1,4 @@
 import os
-import re
 import json
 import sqlite3 as sqlite
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -63,13 +62,22 @@ class PostgresSchemaWorker(QRunnable):
         super().__init__()
         self.conn_data = conn_data
         self.signals = SchemaWorkerSignals()
+        self._canceled = False
+
+    def cancel(self):
+        self._canceled = True
 
     def run(self):
+        if self._canceled:
+            return
         conn = None
+        cursor = None
         try:
             app_name = f"Universal SQL Client (Schema) - {self.conn_data.get('database', 'postgres')}"
             conn = db.get_pooled_postgres_connection(self.conn_data, application_name=app_name, use_pool=True)
-            
+
+            if self._canceled:
+                return
             if not conn:
                 # The connection failed, the error was already logged by the pool
                 try:
@@ -86,16 +94,24 @@ class PostgresSchemaWorker(QRunnable):
                 "ORDER BY nspname;"
             )
             schemas = [row[0] for row in cursor.fetchall()]
+            if self._canceled:
+                return
             try:
                 self.signals.finished.emit({"conn_data": self.conn_data, "schemas": schemas})
             except RuntimeError:
                 pass
         except Exception as exc:
-            try:
-                self.signals.error.emit(str(exc))
-            except RuntimeError:
-                pass
+            if not self._canceled:
+                try:
+                    self.signals.error.emit(str(exc))
+                except RuntimeError:
+                    pass
         finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
             if conn:
                 try:
                     db.return_pooled_postgres_connection(self.conn_data, conn=conn)
@@ -504,13 +520,7 @@ def _build_uds_ds_entry(ds: dict, catalog: dict, status_info: dict) -> dict:
     else:
         if alias in catalog:
             schemas_map = {
-                sch: [
-                    t for t in tbls
-                    if not (
-                        (source_type == "POSTGRES" or source_type.startswith("ORACLE"))
-                        and (t.get("type") or "").upper() == "VIEW"
-                    )
-                ]
+                sch: list(tbls)
                 for sch, tbls in catalog[alias].items()
                 if not (hide_sys and sch in sys_schemas)
             }
@@ -553,6 +563,55 @@ def _build_uds_ds_entry(ds: dict, catalog: dict, status_info: dict) -> dict:
     return {"ds_data": ds, "schemas": schemas_map, "foreign_tables": foreign_tables}
 
 
+def _fetch_live_pg_objects(ds: dict) -> list[tuple[str, str, str]]:
+    """Fetch (schema, name, 'TABLE'|'VIEW') directly from a PostgreSQL UDS source."""
+    pg_conn = db.get_pooled_postgres_connection(ds, use_pool=False)
+    if not pg_conn:
+        return []
+    try:
+        cur = pg_conn.cursor()
+        cur.execute(
+            "SELECT table_schema::text, table_name::text, table_type::text "
+            "FROM information_schema.tables "
+            "WHERE table_type IN ('BASE TABLE', 'VIEW') "
+            "ORDER BY table_schema, table_name"
+        )
+        return [
+            (str(s), str(t), "VIEW" if str(tt).upper() == "VIEW" else "TABLE")
+            for s, t, tt in cur.fetchall()
+            if s and t
+        ]
+    finally:
+        try:
+            pg_conn.close()
+        except Exception:
+            pass
+
+
+def _resolve_selected_view_keys(ds: dict, source_type: str) -> set[tuple[str, str]]:
+    """Return {(schema_lower, name_lower)} for views in a live Postgres/Oracle UDS source."""
+    try:
+        if source_type == "POSTGRES":
+            return {
+                (sch.lower(), name.lower())
+                for sch, name, obj_type in _fetch_live_pg_objects(ds)
+                if obj_type == "VIEW"
+            }
+        if source_type in ("ORACLE", "ORACLE_DB"):
+            from db.duckdb_manager import DuckDBManager
+
+            ora_objs = DuckDBManager.list_uds_oracle_objects(ds, hide_sys=False)
+            return {
+                (sch.lower(), obj["name"].lower())
+                for sch, tbls in ora_objs.items()
+                for obj in tbls
+                if (obj.get("type") or "").upper() == "VIEW"
+            }
+    except Exception:
+        pass
+    return set()
+
+
 def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
     """Connect and introspect a single UDS data source (live or cached)."""
     from db.duckdb_manager import DuckDBManager
@@ -567,6 +626,15 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
     if sync_mode != "cached" and selected and source_type in ("POSTGRES", "ORACLE", "ORACLE_DB", "SQLITE"):
         schemas_map: dict[str, list[dict[str, str]]] = {}
         foreign_tables: list[dict[str, str]] = []
+        needs_type_lookup = any(
+            isinstance(item, dict) and not (item.get("type") or item.get("table_type"))
+            for item in selected
+        )
+        view_keys = (
+            _resolve_selected_view_keys(ds, source_type)
+            if needs_type_lookup and source_type in ("POSTGRES", "ORACLE", "ORACLE_DB")
+            else set()
+        )
         for item in selected:
             if not isinstance(item, dict):
                 continue
@@ -579,8 +647,15 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
             tbl_name = item.get("table") or item.get("name") or item.get("table_name") or ""
             if not tbl_name:
                 continue
-            schemas_map.setdefault(sch_name, []).append({"name": tbl_name, "type": "TABLE"})
-            foreign_tables.append({"table_name": tbl_name, "schema_name": sch_name, "table_type": "TABLE"})
+            explicit_type = item.get("type") or item.get("table_type")
+            if explicit_type:
+                t_type = str(explicit_type).upper()
+            elif (sch_name.lower(), tbl_name.lower()) in view_keys:
+                t_type = "VIEW"
+            else:
+                t_type = "TABLE"
+            schemas_map.setdefault(sch_name, []).append({"name": tbl_name, "type": t_type})
+            foreign_tables.append({"table_name": tbl_name, "schema_name": sch_name, "table_type": t_type})
         ok, msg, _ms = db.test_data_source_connection(ds)
         ds["is_healthy"] = bool(ok)
         ds["health_error"] = None if ok else msg
@@ -619,18 +694,30 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
         catalog = DuckDBManager.list_uds_catalog(session_conn, hide_system=False)
         if source_type == "POSTGRES" and alias in catalog:
             try:
-                esc_alias = DuckDBManager._escape_sql_literal(alias)
-                pg_base = session_conn.execute(
-                    f"SELECT table_schema, table_name FROM postgres_query('{esc_alias}', "
-                    "'SELECT table_schema, table_name FROM information_schema.tables "
-                    "WHERE table_type = ''BASE TABLE''')"
-                ).fetchall()
-                if pg_base:
-                    allowed_base = {(str(s), str(t)) for s, t in pg_base}
-                    catalog[alias] = {
-                        sch: [t for t in tbls if (sch, t["name"]) in allowed_base]
-                        for sch, tbls in catalog[alias].items()
+                pg_objs = _fetch_live_pg_objects(ds)
+                if pg_objs:
+                    pg_types = {(s, t): tt for s, t, tt in pg_objs}
+                    updated_catalog: dict[str, list[dict[str, str]]] = {}
+                    for sch, tbls in catalog[alias].items():
+                        kept = []
+                        for t in tbls:
+                            key = (sch, t["name"])
+                            if key in pg_types:
+                                kept.append({"name": t["name"], "type": pg_types[key]})
+                        if kept:
+                            updated_catalog[sch] = kept
+                    existing_keys = {
+                        (sch, t["name"])
+                        for sch, tbls in updated_catalog.items()
+                        for t in tbls
                     }
+                    for (sch, tbl_name), obj_type in pg_types.items():
+                        if (sch, tbl_name) not in existing_keys:
+                            updated_catalog.setdefault(sch, []).append({
+                                "name": tbl_name,
+                                "type": obj_type,
+                            })
+                    catalog[alias] = updated_catalog
             except Exception:
                 pass
         st = statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
@@ -676,8 +763,14 @@ class UDSSchemaWorker(QRunnable):
         super().__init__()
         self.conn_data = conn_data
         self.signals = SchemaWorkerSignals()
+        self._canceled = False
+
+    def cancel(self):
+        self._canceled = True
 
     def run(self):
+        if self._canceled:
+            return
         uds_conn = None
         try:
             from db.duckdb_manager import DuckDBManager
@@ -693,9 +786,22 @@ class UDSSchemaWorker(QRunnable):
 
             if live_sources:
                 with ThreadPoolExecutor(max_workers=min(4, len(live_sources))) as pool:
-                    futures = {pool.submit(_load_single_uds_source_entry, self.conn_data, ds): id(ds) for ds in live_sources}
-                    for fut, ds_key in futures.items():
-                        entries_by_id[ds_key] = fut.result()
+                    futures = {pool.submit(_load_single_uds_source_entry, self.conn_data, ds): ds for ds in live_sources}
+                    for fut, ds in futures.items():
+                        if self._canceled:
+                            return
+                        try:
+                            entries_by_id[id(ds)] = fut.result(timeout=30)
+                        except Exception as ds_exc:
+                            ds_copy = dict(ds)
+                            ds_copy["is_healthy"] = False
+                            ds_copy["health_error"] = f"Timed out or failed: {ds_exc}"
+                            ds_copy["mode_label"] = "Error"
+                            entries_by_id[id(ds)] = {
+                                "ds_data": ds_copy,
+                                "schemas": {},
+                                "foreign_tables": [],
+                            }
 
             unified_views = []
             uds_db_path = DuckDBManager.get_uds_duckdb_path(conn_id) if conn_id else ""

@@ -550,9 +550,9 @@ class AIChatPanel(QWidget):
                 title = conv.get("title", f"Chat #{idx + 1}")
                 time_str = conv.get("timestamp", "")
                 is_current = (conv.get("id") == self.active_conversation_id)
-                prefix = "✓ " if is_current else ""
-                label = f"{prefix}[{time_str}] {title}" if time_str else f"{prefix}{title}"
-                action = menu.addAction(get_icon("msc.comment-discussion", color="#2563EB" if is_current else "#6B7280"), label)
+                label = f"[{time_str}] {title}" if time_str else title
+                icon = get_icon("msc.check", color="#2563EB") if is_current else get_icon("msc.comment-discussion", color="#6B7280")
+                action = menu.addAction(icon, label)
                 action.triggered.connect(lambda checked=False, c=conv: self._restore_conversation(c))
 
             menu.addSeparator()

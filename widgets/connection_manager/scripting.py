@@ -313,6 +313,8 @@ class ScriptGenerator:
             self.script_object_source(item_data, seq_name, "SEQUENCE")
             return
         conn_data = item_data.get('conn_data')
+        conn = None
+        cursor = None
         try:
             conn = db.get_pooled_postgres_connection(
                 conn_data,
@@ -330,9 +332,16 @@ class ScriptGenerator:
             res = cursor.fetchone()
             if res:
                 self.open_script_in_editor(item_data, res[0])
-            db.return_pooled_postgres_connection(conn_data, conn=conn)
         except Exception as e:
             ToastNotification.show_toast(self.manager, f"Failed to script sequence: {e}", kind="error")
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            if conn is not None:
+                db.return_pooled_postgres_connection(conn_data, conn=conn)
 
     def script_function_as_create(self, item_data, func_name):
         if not item_data:
@@ -343,6 +352,8 @@ class ScriptGenerator:
             self.script_object_source(item_data, func_name, obj_type)
             return
         conn_data = item_data.get('conn_data')
+        conn = None
+        cursor = None
         try:
             conn = db.get_pooled_postgres_connection(
                 conn_data,
@@ -369,9 +380,16 @@ class ScriptGenerator:
                 self.open_script_in_editor(item_data, sql + ";")
             else:
                 ToastNotification.show_toast(self.manager, "Could not find function definition.", kind="warning")
-            db.return_pooled_postgres_connection(conn_data, conn=conn)
         except Exception as e:
             ToastNotification.show_toast(self.manager, f"Failed to script function: {e}", kind="error")
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            if conn is not None:
+                db.return_pooled_postgres_connection(conn_data, conn=conn)
 
     def script_language_as_create(self, item_data, lan_name):
         sql = f"""-- Create Language Script

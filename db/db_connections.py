@@ -19,6 +19,7 @@ from db.connection_pool import (
     invalidate_uds_pool,
 )
 from utils.app_paths import get_user_data_dir
+from db.connection_lock import ThreadSafeConnectionProxy
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +66,6 @@ DB_FILE = user_data_path("databases/hierarchy.db")
 
 _failed_hosts = {}
 FAILED_HOST_COOLDOWN = 15 # seconds
-
-from db.connection_lock import ThreadSafeConnectionProxy
 
 # --- Database Connection Functions ---
 def create_sqlite_connection(path):
@@ -265,6 +264,9 @@ def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=N
 
         client_dir = conn_data.get("oracle_client_dir")
         if uses_oracle_client(conn_data):
+            tns_admin = conn_data.get("tns_admin") or conn_data.get("config_dir")
+            if tns_admin and not os.environ.get("TNS_ADMIN"):
+                os.environ["TNS_ADMIN"] = str(tns_admin)
             if not _init_oracle_thick_mode(client_dir):
                 err = get_last_thick_mode_error() or "Failed to load Oracle Client"
                 target = client_dir or "system default"
@@ -290,15 +292,19 @@ def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=N
             dsn = conn_data.get("dsn")
             if dsn and isinstance(dsn, str) and dsn.startswith("localhost:"):
                 dsn = "127.0.0.1:" + dsn[10:]
+            conn_mode = str(conn_data.get("connection_mode") or conn_data.get("conn_mode") or "").strip().lower()
             if not dsn:
-                host = conn_data.get("host")
-                port = conn_data.get("port") or 1521
-                service_name = conn_data.get("service_name") or conn_data.get("database")
-                db_type = conn_data.get("oracle_db_type") or "service_name"
-                from db.oracle_utils import build_oracle_dsn
-                dsn = build_oracle_dsn(host, port, service_name, db_type=db_type)
+                if conn_mode == "tns":
+                    dsn = conn_data.get("tns_alias") or conn_data.get("database") or conn_data.get("service_name") or ""
+                else:
+                    host = conn_data.get("host")
+                    port = conn_data.get("port") or 1521
+                    service_name = conn_data.get("service_name") or conn_data.get("database")
+                    db_type = conn_data.get("oracle_db_type") or conn_data.get("database_type") or "service_name"
+                    from db.oracle_utils import build_oracle_dsn
+                    dsn = build_oracle_dsn(host, port, service_name, db_type=db_type)
 
-            from db.oracle_utils import get_oracle_auth_mode
+            from db.oracle_utils import find_default_tns_admin_dir, get_oracle_auth_mode
             mode = get_oracle_auth_mode(conn_data.get("role"))
 
             connect_kwargs: dict[str, Any] = {
@@ -309,8 +315,11 @@ def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=N
             }
             if mode != _oracledb.AUTH_MODE_DEFAULT:
                 connect_kwargs["mode"] = mode
-            if conn_data.get("config_dir"):
-                connect_kwargs["config_dir"] = conn_data.get("config_dir")
+            config_dir = conn_data.get("config_dir") or conn_data.get("tns_admin")
+            if not config_dir and conn_mode == "tns":
+                config_dir = find_default_tns_admin_dir()
+            if config_dir and _oracledb.is_thin_mode():
+                connect_kwargs["config_dir"] = config_dir
 
             return _oracledb.connect(**connect_kwargs)
 

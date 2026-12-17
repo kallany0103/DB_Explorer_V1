@@ -344,7 +344,7 @@ class TreeHelpers:
             "ORACLE_DB":   "assets/oracle.svg",
             "ORACLE_FA":   "assets/oracle_fusion.svg",
             "SERVICENOW":  "assets/servicenow.svg",
-            "UDS":         "assets/unified_data_source.svg",
+            "UDP":         "assets/unified_data_source.svg",
             "CSV":         "assets/csv.svg",
             "FILE":        "assets/csv.svg",
             "FLAT_FILE":   "assets/csv.svg",

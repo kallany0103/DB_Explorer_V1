@@ -6,7 +6,7 @@ import uuid
 import db
 from ui.icons import get_icon
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QStandardItemModel, QStandardItem
+from PySide6.QtGui import QStandardItem
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -40,12 +40,17 @@ from dialogs.tools import (
     ExportDialog, 
     SearchObjectsDialog,
 )
-from workers.signals import ProcessSignals, QuerySignals, emit_process_started
+from workers.signals import (
+    ProcessSignals,
+    QuerySignals,
+    emit_process_started,
+    retain_worker_signals,
+)
 from workers.workers import (
-    RunnableExportFromModel, 
-    RunnableQuery, 
-    RunnableSqliteBackup, 
-    RunnableSqliteRestore
+    RunnableExportRows,
+    RunnableQuery,
+    RunnableSqliteBackup,
+    RunnableSqliteRestore,
 )
 from workers.process_worker import ProcessWorker
 from workers.connection_workers import DataSourcePingWorker
@@ -112,10 +117,10 @@ class ConnectionActions:
         db_type = item_data.get('db_type')
         conn_data['code'] = (conn_data.get('code') or db_type or '').upper()
 
-        uds_qual = self._format_uds_qualified_name(item_data) if conn_data.get('code') == 'UDS' else None
+        uds_qual = self._format_uds_qualified_name(item_data) if conn_data.get('code') == 'UDP' else None
         if uds_qual:
             query = f'SELECT COUNT(*) FROM {uds_qual};'
-        elif db_type in ('postgres', 'uds') or conn_data.get('code') in ('POSTGRES', 'UDS'):
+        elif db_type in ('postgres', 'udp') or conn_data.get('code') in ('POSTGRES', 'UDP'):
             schema = item_data.get("schema_name", "public")
             schema_quoted = f'"{schema}"'
             # Handle Materialized Views separately if needed, but COUNT(*) is the same
@@ -142,6 +147,7 @@ class ConnectionActions:
             )
         )
         signals.error.connect(self.handle_count_error)
+        retain_worker_signals(self.manager, signals)
         self.manager.thread_pool.start(runnable)
 
     def handle_count_error(self, error_message):
@@ -193,13 +199,13 @@ class ConnectionActions:
                 break
 
         db_type = str(item_data.get("db_type") or conn_data.get("code") or "").lower()
-        if db_type == "uds" and item_data.get("qualified_name"):
+        if db_type == "udp" and item_data.get("qualified_name"):
             qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
             new_tab.table_name = qual
             query = f'SELECT * FROM {qual};'
         else:
             schema = item_data.get("schema_name")
-            if db_type in ("postgres", "postgresql", "uds") and not schema:
+            if db_type in ("postgres", "postgresql", "udp") and not schema:
                 schema = "public"
 
             if schema:
@@ -264,7 +270,7 @@ class ConnectionActions:
             QMessageBox.critical(
                 self.manager,
                 "Connection Test Error",
-                f"🔴 Error testing '{ds_name}':\n\n{err_msg}"
+                f"Error testing '{ds_name}':\n\n{err_msg}"
             )
 
         watchdog.timeout.connect(lambda: _on_ping_error("Connection test timed out after 15 seconds."))
@@ -304,7 +310,7 @@ class ConnectionActions:
                 QMessageBox.information(
                     self.manager,
                     "Connection Test Succeeded",
-                    f"🟢 Connection to Data Source '{ds_name}' succeeded!\n\nDetails: {msg}\nLatency: {latency} ms"
+                    f"Connection to Data Source '{ds_name}' succeeded!\n\nDetails: {msg}\nLatency: {latency} ms"
                 )
             else:
                 self.manager.status.showMessage(f"Connection to '{ds_name}' failed", 5000)
@@ -312,7 +318,7 @@ class ConnectionActions:
                 QMessageBox.critical(
                     self.manager,
                     "Connection Test Failed",
-                    f"🔴 Connection to Data Source '{ds_name}' failed!\n\nDetails: {msg}"
+                    f"Connection to Data Source '{ds_name}' failed!\n\nDetails: {msg}"
                 )
 
         worker.signals.finished.connect(_on_ping_finished)
@@ -482,7 +488,7 @@ class ConnectionActions:
             col_str = ",\n    ".join(cols) if cols != ["*"] else "*"
             query = f"SELECT\n    {col_str}\nFROM {table_name}\nLIMIT 1000;\n"
         else:
-            target = self._format_uds_qualified_name(item_data) if db_type == "uds" else None
+            target = self._format_uds_qualified_name(item_data) if db_type == "udp" else None
             query = f"SELECT *\nFROM {target or table_name}\nLIMIT 100;\n"
 
         new_tab = self.manager.add_tab()
@@ -505,7 +511,7 @@ class ConnectionActions:
             return
         code = ((item_data.get("conn_data") or {}).get("code") or item_data.get("db_type") or "").upper()
         limit_val = 1000 if code == "SERVICENOW" else 100
-        target = (self._format_uds_qualified_name(item_data) if code == "UDS" else None) or table_name
+        target = (self._format_uds_qualified_name(item_data) if code == "UDP" else None) or table_name
         query = f"SELECT *\nFROM {target}\nLIMIT {limit_val};\n"
         new_tab = self.manager.add_tab()
         conn_data = item_data.get("conn_data")
@@ -558,11 +564,11 @@ class ConnectionActions:
         conn_data['code'] = (conn_data.get('code') or item_data.get('db_type') or '').upper()
 
         code = conn_data.get('code')
-        if code == 'UDS' and item_data.get("qualified_name"):
+        if code == 'UDP' and item_data.get("qualified_name"):
             qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
             new_tab.table_name = qual
             query = f'SELECT * FROM {qual}'
-        elif code in ('POSTGRES', 'UDS'):
+        elif code in ('POSTGRES', 'UDP'):
             schema = item_data.get("schema_name", "public")
             schema_quoted = f'"{schema}"'
             new_tab.table_name = f'{schema_quoted}.{table_name}'
@@ -1958,7 +1964,7 @@ SERVER "{data["server"]}"
 
         code = conn_data.get('code')
 
-        if code == 'UDS' and item_data.get('qualified_name'):
+        if code == 'UDP' and item_data.get('qualified_name'):
             qual = ".".join(f'"{part}"' for part in str(item_data['qualified_name']).split("."))
             query = f'SELECT * FROM {qual}'
             object_name = str(item_data['qualified_name'])
@@ -1976,14 +1982,6 @@ SERVER "{data["server"]}"
 
         def on_data_fetched_for_export(_conn_data, _query, results, columns, _column_specs, row_count, _elapsed_time, _is_select_query):
             self.manager.status_message_label.setText("Data fetched. Starting export process")
-            model = QStandardItemModel()
-            model.setColumnCount(len(columns))
-            model.setRowCount(len(results))
-            model.setHorizontalHeaderLabels(columns)
-
-            for row_idx, row in enumerate(results):
-                for col_idx, cell in enumerate(row):
-                    model.setItem(row_idx, col_idx, QStandardItem(str(cell)))
 
             if export_options["delimiter"] == ',':
                 export_options["delimiter"] = None
@@ -2007,12 +2005,12 @@ SERVER "{data["server"]}"
             signals.started.connect(self.manager.handle_process_started)
             signals.finished.connect(self.manager.handle_process_finished)
             signals.error.connect(self.manager.handle_process_error)
+            retain_worker_signals(self.manager, signals)
+            emit_process_started(signals, short_id, initial_data)
 
             self.manager.thread_pool.start(
-                RunnableExportFromModel(short_id, model, export_options, signals)
+                RunnableExportRows(short_id, list(columns), list(results), export_options, signals)
             )
-
-            emit_process_started(signals, short_id, initial_data)
 
         self.manager.status_message_label.setText(f"Fetching data from {table_name} for export")
 
@@ -2025,6 +2023,7 @@ SERVER "{data["server"]}"
                 f"Failed to fetch data for export:\n{err}"
             )
         )
+        retain_worker_signals(self.manager, query_signals)
 
         self.manager.thread_pool.start(query_runnable)
 
@@ -2384,7 +2383,7 @@ SERVER "{data["server"]}"
             
             # Load schema if not loaded
             if schema_item.rowCount() == 1 and schema_item.child(0).text() == "Loading...":
-                self.manager.table_details_loader.load_tables_on_expand(schema_item.index())
+                self.manager.table_details_loader.load_tables_on_expand(schema_item.index(), sync=True)
                 
             # Navigate to "Tables" group
             tables_group = None
@@ -2398,7 +2397,7 @@ SERVER "{data["server"]}"
             tree.expand(tables_group.index())
             
             if tables_group.rowCount() == 1 and tables_group.child(0).text() == "Loading...":
-                self.manager.table_details_loader.load_tables_on_expand(tables_group.index())
+                self.manager.table_details_loader.load_tables_on_expand(tables_group.index(), sync=True)
                 
             # Navigate to the Table item
             table_item = None
@@ -2413,7 +2412,7 @@ SERVER "{data["server"]}"
             
             # Expand table node if not loaded
             if table_item.rowCount() == 1 and table_item.child(0).text() == "Loading...":
-                self.manager.table_details_loader.load_tables_on_expand(table_item.index())
+                self.manager.table_details_loader.load_tables_on_expand(table_item.index(), sync=True)
                 
             # Navigate to "Triggers" group folder
             triggers_group = None
@@ -2474,7 +2473,7 @@ SERVER "{data["server"]}"
 
         # Check if we need to load children (if they are still "Loading...")
         if schema_item.rowCount() == 1 and schema_item.child(0).text() == "Loading...":
-            self.manager.table_details_loader.load_tables_on_expand(schema_item.index())
+            self.manager.table_details_loader.load_tables_on_expand(schema_item.index(), sync=True)
 
         # Find the group node
         group_node = None
@@ -2492,7 +2491,7 @@ SERVER "{data["server"]}"
         
         # Check if group needs loading
         if group_node.rowCount() == 1 and group_node.child(0).text() == "Loading...":
-            self.manager.table_details_loader.load_tables_on_expand(group_node.index())
+            self.manager.table_details_loader.load_tables_on_expand(group_node.index(), sync=True)
 
         # 4. Find the object itself
         target_name = name
@@ -2602,6 +2601,7 @@ SERVER "{data["server"]}"
                 signals.started.connect(self.manager.main_window.handle_process_started)
                 signals.finished.connect(self.manager.main_window.handle_process_finished)
                 signals.error.connect(self.manager.main_window.handle_process_error)
+                retain_worker_signals(self.manager.main_window, signals)
                 
                 worker = RunnableSqliteBackup(process_id, db_path, options["filename"], signals)
                 
@@ -2704,6 +2704,7 @@ SERVER "{data["server"]}"
                 signals.started.connect(self.manager.main_window.handle_process_started)
                 signals.finished.connect(self.manager.main_window.handle_process_finished)
                 signals.error.connect(self.manager.main_window.handle_process_error)
+                retain_worker_signals(self.manager.main_window, signals)
                 
                 worker = RunnableSqliteRestore(process_id, options["filename"], db_path, signals)
                 

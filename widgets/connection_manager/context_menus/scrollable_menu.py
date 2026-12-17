@@ -150,27 +150,6 @@ def create_scrollable_action_widget(
             border: none;
             background: transparent;
         }
-        QScrollBar:vertical {
-            border: none;
-            background: transparent;
-            width: 6px;
-            margin: 2px 2px 2px 0px;
-        }
-        QScrollBar::handle:vertical {
-            background: #CBD5E1;
-            min-height: 24px;
-            border-radius: 3px;
-        }
-        QScrollBar::handle:vertical:hover {
-            background: #94A3B8;
-        }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-            height: 0px;
-            background: none;
-        }
-        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-            background: none;
-        }
     """)
 
     container = QWidget()

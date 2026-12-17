@@ -1,4 +1,10 @@
-from workers.workers import RunnableExport, RunnableExportFromModel, RunnableQuery, RunnableTransactionQuery
+from workers.workers import (
+    RunnableExport,
+    RunnableExportFromModel,
+    RunnableExportRows,
+    RunnableQuery,
+    RunnableTransactionQuery,
+)
 from workers.connection_workers import (
     CsvSchemaWorker,
     ExcelSchemaWorker,
@@ -10,12 +16,13 @@ from workers.connection_workers import (
     UDSSchemaWorker,
     UDSDataSourceSchemaWorker,
 )
-from workers.signals import ProcessSignals, QuerySignals
+from workers.signals import ProcessSignals, QuerySignals, retain_worker_signals
 from workers.task_runner import FunctionRunnable, TaskSignals, run_task
 
 __all__ = [
     "RunnableExport",
     "RunnableExportFromModel",
+    "RunnableExportRows",
     "RunnableQuery",
     "RunnableTransactionQuery",
     "CsvSchemaWorker",
@@ -29,6 +36,7 @@ __all__ = [
     "UDSDataSourceSchemaWorker",
     "ProcessSignals",
     "QuerySignals",
+    "retain_worker_signals",
     "FunctionRunnable",
     "TaskSignals",
     "run_task",

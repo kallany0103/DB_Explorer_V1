@@ -20,23 +20,60 @@ QSplitter::handle { background: #E4E8ED; border: none; }
 /* ── Global Scrollbars ─────────────────────────────────────── */
 QScrollBar:vertical {
     background: transparent;
-    width: 8px;
-    margin: 0px;
-    border-radius: 4px;
+    width: 12px;
+    margin: 14px 0px 14px 0px;
+    border: none;
+}
+QScrollBar:vertical:hover {
+    background: #f8fafc;
 }
 QScrollBar::handle:vertical {
     background: #cbd5e1;
-    min-height: 25px;
-    border-radius: 4px;
+    min-height: 36px;
+    margin: 2px 3px;
+    border-radius: 3px;
 }
 QScrollBar::handle:vertical:hover {
     background: #94a3b8;
 }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-    width: 0px;
-    background: none;
+QScrollBar::handle:vertical:pressed {
+    background: #64748b;
+}
+QScrollBar::sub-line:vertical {
+    subcontrol-origin: margin;
+    subcontrol-position: top;
+    height: 14px;
+    width: 12px;
+    background: transparent;
     border: none;
+    border-radius: 3px;
+}
+QScrollBar::add-line:vertical {
+    subcontrol-origin: margin;
+    subcontrol-position: bottom;
+    height: 14px;
+    width: 12px;
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+}
+QScrollBar::sub-line:vertical:hover,
+QScrollBar::add-line:vertical:hover {
+    background: #f1f5f9;
+}
+QScrollBar::sub-line:vertical:pressed,
+QScrollBar::add-line:vertical:pressed {
+    background: #e2e8f0;
+}
+QScrollBar::up-arrow:vertical {
+    image: url(assets/scrollbar-up.svg);
+    width: 10px;
+    height: 10px;
+}
+QScrollBar::down-arrow:vertical {
+    image: url(assets/scrollbar-down.svg);
+    width: 10px;
+    height: 10px;
 }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
     background: none;
@@ -44,23 +81,60 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
 
 QScrollBar:horizontal {
     background: transparent;
-    height: 8px;
-    margin: 0px;
-    border-radius: 4px;
+    height: 12px;
+    margin: 0px 14px 0px 14px;
+    border: none;
+}
+QScrollBar:horizontal:hover {
+    background: #f8fafc;
 }
 QScrollBar::handle:horizontal {
     background: #cbd5e1;
-    min-width: 25px;
-    border-radius: 4px;
+    min-width: 36px;
+    margin: 3px 2px;
+    border-radius: 3px;
 }
 QScrollBar::handle:horizontal:hover {
     background: #94a3b8;
 }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
-    height: 0px;
-    width: 0px;
-    background: none;
+QScrollBar::handle:horizontal:pressed {
+    background: #64748b;
+}
+QScrollBar::sub-line:horizontal {
+    subcontrol-origin: margin;
+    subcontrol-position: left;
+    width: 14px;
+    height: 12px;
+    background: transparent;
     border: none;
+    border-radius: 3px;
+}
+QScrollBar::add-line:horizontal {
+    subcontrol-origin: margin;
+    subcontrol-position: right;
+    width: 14px;
+    height: 12px;
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+}
+QScrollBar::sub-line:horizontal:hover,
+QScrollBar::add-line:horizontal:hover {
+    background: #f1f5f9;
+}
+QScrollBar::sub-line:horizontal:pressed,
+QScrollBar::add-line:horizontal:pressed {
+    background: #e2e8f0;
+}
+QScrollBar::left-arrow:horizontal {
+    image: url(assets/scrollbar-left.svg);
+    width: 10px;
+    height: 10px;
+}
+QScrollBar::right-arrow:horizontal {
+    image: url(assets/scrollbar-right.svg);
+    width: 10px;
+    height: 10px;
 }
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     background: none;
@@ -847,7 +921,7 @@ QTabBar::close-button:pressed {
     font-size: 13px;
 }
 #connectionTree::item {
-    height: 32px;
+    height: 28px;
     padding: 0px 8px 0px 0px;
     border-radius: 6px;
 }
@@ -868,7 +942,7 @@ QTabBar::close-button:pressed {
     font-size: 13px;
 }
 #schemaTree::item {
-    height: 32px;
+    height: 28px;
     padding: 0px 8px 0px 0px;
     border-radius: 6px;
 }
@@ -1761,44 +1835,6 @@ QDialog#standaloneConnDialog QRadioButton::indicator:checked {
     image: url(assets/radio-checked.svg);
 }
 
-QDialog#unifiedConnDialog QScrollBar:vertical,
-QDialog#standaloneConnDialog QScrollBar:vertical,
-QDialog#baseConnectionDialog QScrollBar:vertical {
-    border: none;
-    background: transparent;
-    width: 6px;
-    margin: 0px;
-}
-QDialog#unifiedConnDialog QScrollBar::handle:vertical,
-QDialog#standaloneConnDialog QScrollBar::handle:vertical,
-QDialog#baseConnectionDialog QScrollBar::handle:vertical {
-    background: #CBD5E1;
-    min-height: 24px;
-    border-radius: 3px;
-}
-QDialog#unifiedConnDialog QScrollBar::handle:vertical:hover,
-QDialog#standaloneConnDialog QScrollBar::handle:vertical:hover,
-QDialog#baseConnectionDialog QScrollBar::handle:vertical:hover {
-    background: #94A3B8;
-}
-QDialog#unifiedConnDialog QScrollBar::add-line:vertical,
-QDialog#unifiedConnDialog QScrollBar::sub-line:vertical,
-QDialog#standaloneConnDialog QScrollBar::add-line:vertical,
-QDialog#standaloneConnDialog QScrollBar::sub-line:vertical,
-QDialog#baseConnectionDialog QScrollBar::add-line:vertical,
-QDialog#baseConnectionDialog QScrollBar::sub-line:vertical {
-    height: 0px;
-    border: none;
-}
-QDialog#unifiedConnDialog QScrollBar::add-page:vertical,
-QDialog#unifiedConnDialog QScrollBar::sub-page:vertical,
-QDialog#standaloneConnDialog QScrollBar::add-page:vertical,
-QDialog#standaloneConnDialog QScrollBar::sub-page:vertical,
-QDialog#baseConnectionDialog QScrollBar::add-page:vertical,
-QDialog#baseConnectionDialog QScrollBar::sub-page:vertical {
-    background: transparent;
-}
-
 QDialog QScrollArea#dialogScrollArea {
     background: transparent;
     border: none;
@@ -2165,30 +2201,6 @@ QDialog#preferencesDialog QLabel#settingsApplyFeedbackLabel {
     font-weight: 500;
     background: transparent;
     padding-right: 6px;
-}
-
-QDialog#preferencesDialog QScrollBar:vertical {
-    border: none;
-    background: transparent;
-    width: 6px;
-    margin: 2px 0px;
-}
-QDialog#preferencesDialog QScrollBar::handle:vertical {
-    background: #CBD5E1;
-    min-height: 24px;
-    border-radius: 3px;
-}
-QDialog#preferencesDialog QScrollBar::handle:vertical:hover {
-    background: #94A3B8;
-}
-QDialog#preferencesDialog QScrollBar::add-line:vertical,
-QDialog#preferencesDialog QScrollBar::sub-line:vertical {
-    height: 0px;
-    border: none;
-}
-QDialog#preferencesDialog QScrollBar::add-page:vertical,
-QDialog#preferencesDialog QScrollBar::sub-page:vertical {
-    background: transparent;
 }
 
 

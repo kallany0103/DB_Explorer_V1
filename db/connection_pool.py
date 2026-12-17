@@ -12,6 +12,7 @@ Benefits:
 - Automatic connection recycling and health checks
 """
 
+import os
 import threading
 import time
 import psycopg2
@@ -58,12 +59,14 @@ class PostgresConnectionPool:
         
         self._pool: list = []  # Available connections
         self._in_use: set = set()  # In-use connection ids
+        self._in_use_conns: Dict[int, Any] = {}  # Active conn refs to detect external .close() leaks
         self._creating: int = 0  # Connections currently being established outside the lock
         self._conn_params: Dict = {}  # Connection parameters
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._connection_counter = 0
         self._last_recycle = time.time()
+        self._last_failed_time = 0.0
         self._closed = False
         
     def initialize(self, **conn_params):
@@ -85,17 +88,55 @@ class PostgresConnectionPool:
     
     def _create_connection(self):
         """Create a new database connection."""
-        if time.time() - getattr(self, '_last_failed_time', 0) < 15:
+        if time.time() - getattr(self, '_last_failed_time', 0) < 3:
             return None
-            
-        try:
-            conn = psycopg2.connect(
-                **self._conn_params,
-                connect_timeout=self.connection_timeout
+
+        params = dict(self._conn_params)
+        dsn = params.pop("dsn", None)
+        host_str = str(params.get("host") or dsn or "").lower()
+        is_cloud = any(
+            cloud in host_str
+            for cloud in (
+                "aivencloud.com",
+                "elephantsql.com",
+                "amazonaws.com",
+                "heroku.com",
+                "cloud.google.com",
+                "supabase.com",
+                "supabase.io",
             )
-            self._last_failed_time = 0 # reset on success
+        )
+        if is_cloud and "sslmode" not in params:
+            params["sslmode"] = "require"
+
+        try:
+            if dsn:
+                app_name = params.get("application_name") or "Universal_SQL_Client"
+                conn = psycopg2.connect(
+                    dsn,
+                    connect_timeout=self.connection_timeout,
+                    application_name=str(app_name).replace(" ", "_"),
+                )
+            else:
+                conn = psycopg2.connect(
+                    **params,
+                    connect_timeout=self.connection_timeout,
+                )
+            self._last_failed_time = 0.0
             return conn
         except OperationalError as e:
+            if not dsn and "sslmode" not in params:
+                try:
+                    ssl_params = dict(params)
+                    ssl_params["sslmode"] = "require"
+                    conn = psycopg2.connect(
+                        **ssl_params,
+                        connect_timeout=self.connection_timeout,
+                    )
+                    self._last_failed_time = 0.0
+                    return conn
+                except OperationalError:
+                    pass
             self._last_failed_time = time.time()
             logger.debug(f"Failed to create connection: {e}")
             return None
@@ -131,6 +172,26 @@ class PostgresConnectionPool:
         new_conn = self._create_connection()
         return new_conn
     
+    @staticmethod
+    def _close_connections_quietly(conns: list) -> None:
+        """Close retired/expired connections outside the pool lock."""
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _evict_closed_in_use(self) -> None:
+        """Drop entries from _in_use if a caller closed the connection directly."""
+        dead_ids = [
+            cid
+            for cid, c in list(self._in_use_conns.items())
+            if getattr(c, "closed", 0) != 0
+        ]
+        for cid in dead_ids:
+            self._in_use.discard(cid)
+            self._in_use_conns.pop(cid, None)
+
     def get_connection(self, timeout: float = 10):
         """
         Get a connection from the pool.
@@ -145,18 +206,21 @@ class PostgresConnectionPool:
 
         while True:
             should_create = False
+            stale_to_close: list = []
             with self._cond:
                 if self._closed:
                     raise RuntimeError("Connection pool is closed")
                 if not self._conn_params:
                     raise RuntimeError("Pool not initialized")
 
+                self._evict_closed_in_use()
+
                 current_time = time.time()
                 if current_time - self._last_recycle > self.recycle_interval:
-                    self._recycle_all_connections()
                     self._last_recycle = current_time
+                    stale_to_close.extend(self._drain_pool_for_recycle())
 
-                self._cleanup_idle_connections()
+                stale_to_close.extend(self._pop_idle_connections())
 
                 # Try to get an available connection from the pool
                 while self._pool:
@@ -167,13 +231,15 @@ class PostgresConnectionPool:
                                 conn.rollback()
                         except Exception:
                             pass
-                        self._in_use.add(id(conn))  # use id(conn) as the tracking key
+                        cid = id(conn)
+                        self._in_use.add(cid)  # use id(conn) as the tracking key
+                        self._in_use_conns[cid] = conn
+                        if stale_to_close:
+                            self._close_connections_quietly(stale_to_close)
                         return conn
                     self._in_use.discard(id(conn))
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+                    self._in_use_conns.pop(id(conn), None)
+                    stale_to_close.append(conn)
 
                 # Reserve a slot under lock, then connect outside lock so concurrent
                 # callers never stall on another thread's TCP/TLS handshake.
@@ -185,8 +251,18 @@ class PostgresConnectionPool:
                     if remaining <= 0:
                         elapsed = timeout - remaining
                         logger.error(f"Timeout waiting for connection (waited {elapsed:.2f}s)")
+                        if stale_to_close:
+                            self._close_connections_quietly(stale_to_close)
                         return None
+                    if stale_to_close:
+                        # Close outside the wait? Avoid holding lock while closing if possible;
+                        # closing dead sockets is fast, so close before waiting.
+                        self._close_connections_quietly(stale_to_close)
+                        stale_to_close = []
                     self._cond.wait(timeout=remaining)
+
+            if stale_to_close:
+                self._close_connections_quietly(stale_to_close)
 
             if should_create:
                 conn = None
@@ -206,7 +282,9 @@ class PostgresConnectionPool:
                                 conn = None
                             self._cond.notify_all()
                         elif conn:
-                            self._in_use.add(id(conn))  # use id(conn) as the tracking key
+                            cid = id(conn)
+                            self._in_use.add(cid)  # use id(conn) as the tracking key
+                            self._in_use_conns[cid] = conn
                         else:
                             self._cond.notify_all()
                 if closed_during_create:
@@ -220,6 +298,8 @@ class PostgresConnectionPool:
         Args:
             conn: The connection to return
         """
+        if conn is None:
+            return
         if self._closed:
             try:
                 conn.close()
@@ -232,6 +312,7 @@ class PostgresConnectionPool:
             
             # Remove from in-use set
             self._in_use.discard(conn_id)
+            self._in_use_conns.pop(conn_id, None)
             
             # Return to pool if still alive
             if self._is_connection_alive(conn):
@@ -256,43 +337,36 @@ class PostgresConnectionPool:
                     pass
             self._cond.notify_all()
     
-    def _cleanup_idle_connections(self):
-        """Remove idle connections that have exceeded timeout."""
+    def _pop_idle_connections(self) -> list:
+        """Pop and return idle connections that have exceeded timeout."""
         current_time = time.time()
         remaining_pool = []
+        expired = []
         
         for conn, created_time, conn_id in self._pool:
             if current_time - created_time > self.idle_timeout:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                expired.append(conn)
             else:
                 remaining_pool.append((conn, created_time, conn_id))
         
         self._pool = remaining_pool
+        return expired
+
+    def _cleanup_idle_connections(self):
+        """Remove idle connections that have exceeded timeout."""
+        self._close_connections_quietly(self._pop_idle_connections())
     
-    def _recycle_all_connections(self):
-        """Recycle all connections in the pool."""
-        logger.debug(f"Recycling all connections (interval: {self.recycle_interval}s)")
-        
-        for conn, created_time, conn_id in self._pool:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        
+    def _drain_pool_for_recycle(self) -> list:
+        """Drain idle pooled connections for recycling without blocking under the lock."""
+        logger.debug(f"Recycling idle connections (interval: {self.recycle_interval}s)")
+        drained = [conn for conn, _, _ in self._pool]
         self._pool = []
-        
-        # Recreate minimum connections
-        for _ in range(self.min_connections):
-            try:
-                conn = self._create_connection()
-                if conn:
-                    self._pool.append((conn, time.time(), self._connection_counter))
-                    self._connection_counter += 1
-            except Exception as e:
-                logger.warning(f"Failed to recycle connection: {e}")
+        return drained
+
+    def _recycle_all_connections(self):
+        """Recycle all idle connections in the pool without holding the lock during connect."""
+        drained = self._drain_pool_for_recycle()
+        self._close_connections_quietly(drained)
     
     def get_status(self) -> Dict:
         """Get pool status information."""
@@ -319,6 +393,7 @@ class PostgresConnectionPool:
             
             self._pool = []
             self._in_use = set()
+            self._in_use_conns.clear()
             self._cond.notify_all()
             logger.info("Connection pool closed")
 
@@ -380,6 +455,10 @@ def get_or_create_pool(conn_params: Dict,
                 pool_conn_params['application_name'] = conn_params['application_name']
             if 'sslmode' in conn_params:
                 pool_conn_params['sslmode'] = conn_params['sslmode']
+            elif conn_params.get('ssl_mode'):
+                pool_conn_params['sslmode'] = str(conn_params['ssl_mode']).lower()
+            if conn_params.get('dsn'):
+                pool_conn_params['dsn'] = conn_params['dsn']
             
             pool.initialize(**pool_conn_params)
             _connection_pools[pool_key] = pool
@@ -516,6 +595,9 @@ def get_or_create_oracle_pool(conn_params: Dict,
 
             client_dir = conn_params.get("oracle_client_dir")
             if uses_oracle_client(conn_params):
+                tns_admin = conn_params.get("tns_admin") or conn_params.get("config_dir")
+                if tns_admin and not os.environ.get("TNS_ADMIN"):
+                    os.environ["TNS_ADMIN"] = str(tns_admin)
                 if not init_oracle_thick_mode(client_dir):
                     err = get_last_thick_mode_error() or "Failed to load Oracle Client"
                     target = client_dir or "system default"
@@ -529,15 +611,19 @@ def get_or_create_oracle_pool(conn_params: Dict,
             if dsn and isinstance(dsn, str) and dsn.startswith("localhost:"):
                 dsn = "127.0.0.1:" + dsn[10:]
 
+            conn_mode = str(conn_params.get("connection_mode") or conn_params.get("conn_mode") or "").strip().lower()
             if not dsn:
-                host = conn_params.get("host")
-                port = conn_params.get("port") or 1521
-                service_name = conn_params.get("service_name") or conn_params.get("database")
-                db_type = conn_params.get("oracle_db_type") or "service_name"
-                from db.oracle_utils import build_oracle_dsn
-                dsn = build_oracle_dsn(host, port, service_name, db_type=db_type)
+                if conn_mode == "tns":
+                    dsn = conn_params.get("tns_alias") or conn_params.get("database") or conn_params.get("service_name") or ""
+                else:
+                    host = conn_params.get("host")
+                    port = conn_params.get("port") or 1521
+                    service_name = conn_params.get("service_name") or conn_params.get("database")
+                    db_type = conn_params.get("oracle_db_type") or conn_params.get("database_type") or "service_name"
+                    from db.oracle_utils import build_oracle_dsn
+                    dsn = build_oracle_dsn(host, port, service_name, db_type=db_type)
 
-            from db.oracle_utils import get_oracle_auth_mode
+            from db.oracle_utils import find_default_tns_admin_dir, get_oracle_auth_mode
             mode = get_oracle_auth_mode(conn_params.get("role"))
 
             pool_kwargs: Dict[str, Any] = {
@@ -551,8 +637,11 @@ def get_or_create_oracle_pool(conn_params: Dict,
             }
             if mode != _oracledb.AUTH_MODE_DEFAULT:
                 pool_kwargs["mode"] = mode
-            if conn_params.get("config_dir"):
-                pool_kwargs["config_dir"] = conn_params.get("config_dir")
+            config_dir = conn_params.get("config_dir") or conn_params.get("tns_admin")
+            if not config_dir and conn_mode == "tns":
+                config_dir = find_default_tns_admin_dir()
+            if config_dir and _oracledb.is_thin_mode():
+                pool_kwargs["config_dir"] = config_dir
 
             pool = _oracledb.create_pool(**pool_kwargs)
             _oracle_connection_pools[pool_key] = pool
@@ -566,11 +655,24 @@ def get_or_create_oracle_pool(conn_params: Dict,
 
 _uds_session_pools: Dict[Any, Dict[str, Any]] = {}
 _uds_pools_lock = threading.RLock()
+_uds_conn_locks: Dict[Any, threading.RLock] = {}
+
+
+def _get_uds_conn_lock(conn_id: Any) -> threading.RLock:
+    with _uds_pools_lock:
+        lock = _uds_conn_locks.get(conn_id)
+        if lock is None:
+            lock = threading.RLock()
+            _uds_conn_locks[conn_id] = lock
+        return lock
 
 
 def _uds_source_signature(ds: Dict[str, Any]) -> Tuple[Any, ...]:
     """Return a hashable signature of a UDS data source's connection config."""
+    from db.oracle_utils import uses_oracle_client
+
     opts = ds.get("options") if isinstance(ds.get("options"), dict) else ds.get("options_json") or ""
+    use_client = uses_oracle_client(ds)
     return (
         (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper(),
         (ds.get("sync_mode") or "live").lower(),
@@ -581,6 +683,12 @@ def _uds_source_signature(ds: Dict[str, Any]) -> Tuple[Any, ...]:
         ds.get("user") or ds.get("username") or "",
         ds.get("password") or "",
         ds.get("db_path") or ds.get("file_path") or "",
+        (ds.get("connection_mode") or ds.get("conn_mode") or "").lower(),
+        ds.get("tns_alias") or "",
+        ds.get("tns_admin") or ds.get("config_dir") or "",
+        use_client,
+        (ds.get("oracle_client_dir") or "") if use_client else "",
+        (ds.get("database_type") or ds.get("oracle_db_type") or "").lower(),
         ds.get("read_only"),
         str(opts),
     )
@@ -594,8 +702,16 @@ class PooledUDSConnection:
         self._conn_id = conn_id
         self._sn_aliases = sn_aliases
         self._closed = False
+        self._active_cursor: Any = None
 
     def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        # DuckDBPyConnection.cursor() yields an independent thread-safe handle
+        # sharing the same attached catalogs without serializing across tabs.
+        raw_conn = getattr(self._proxy, "_conn", None)
+        if raw_conn is not None and hasattr(raw_conn, "cursor"):
+            cur = raw_conn.cursor(*args, **kwargs)
+            self._active_cursor = cur
+            return cur
         return self._proxy.cursor(*args, **kwargs)
 
     def execute(self, *args: Any, **kwargs: Any) -> Any:
@@ -610,14 +726,34 @@ class PooledUDSConnection:
     def rollback(self) -> None:
         self._proxy.rollback()
 
+    def interrupt(self) -> None:
+        cur = self._active_cursor
+        if cur is not None and hasattr(cur, "interrupt"):
+            try:
+                cur.interrupt()
+                return
+            except Exception:
+                pass
+        if hasattr(self._proxy, "interrupt"):
+            self._proxy.interrupt()
+
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        self._active_cursor = None
         # Detach ServiceNow DuckDB files on return so dlt syncs never hit Windows file locks.
         for alias in self._sn_aliases:
             try:
-                self._proxy.execute(f'DETACH IF EXISTS "{alias}"')
+                raw_conn = getattr(self._proxy, "_conn", None)
+                if raw_conn is not None and hasattr(raw_conn, "cursor"):
+                    cur = raw_conn.cursor()
+                    try:
+                        cur.execute(f'DETACH IF EXISTS "{alias}"')
+                    finally:
+                        cur.close()
+                else:
+                    self._proxy.execute(f'DETACH IF EXISTS "{alias}"')
             except Exception:
                 pass
 
@@ -671,14 +807,23 @@ def get_pooled_uds_session(
     if not conn_id:
         return DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
 
-    with _uds_pools_lock:
-        entry = _uds_session_pools.get(conn_id)
+    needed_oracle_ext = DuckDBManager.resolve_uds_oracle_extension(data_sources)
+    conn_lock = _get_uds_conn_lock(conn_id)
+
+    with conn_lock:
+        with _uds_pools_lock:
+            entry = _uds_session_pools.get(conn_id)
         if entry is not None:
             healthy = True
             try:
                 entry["proxy"].execute("SELECT 1").fetchone()
             except Exception:
                 healthy = False
+
+            if healthy and needed_oracle_ext is not None:
+                cur_ext = entry.get("oracle_ext")
+                if cur_ext is not None and cur_ext != needed_oracle_ext:
+                    healthy = False
 
             if healthy:
                 for ds in data_sources:
@@ -690,7 +835,8 @@ def get_pooled_uds_session(
                         break
 
             if not healthy:
-                _uds_session_pools.pop(conn_id, None)
+                with _uds_pools_lock:
+                    _uds_session_pools.pop(conn_id, None)
                 try:
                     entry["proxy"].close()
                 except Exception:
@@ -713,22 +859,26 @@ def get_pooled_uds_session(
                         sn_aliases.append(alias)
                 elif statuses.get(alias, {}).get("ok"):
                     mounted[alias] = _uds_source_signature(ds)
-            entry = {"proxy": proxy, "mounted": mounted}
-            _uds_session_pools[conn_id] = entry
+            entry = {"proxy": proxy, "mounted": mounted, "oracle_ext": needed_oracle_ext}
+            with _uds_pools_lock:
+                _uds_session_pools[conn_id] = entry
         else:
             proxy = entry["proxy"]
+            session_ext = entry.get("oracle_ext") or needed_oracle_ext
+            if entry.get("oracle_ext") is None and needed_oracle_ext is not None:
+                entry["oracle_ext"] = needed_oracle_ext
             for ds in data_sources:
                 alias = DuckDBManager.sanitize_alias(
                     ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
                 )
                 st_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
                 if st_type == "SERVICENOW":
-                    st = DuckDBManager.mount_uds_source(proxy, ds)
+                    st = DuckDBManager.mount_uds_source(proxy, ds, oracle_ext=session_ext)
                     statuses[alias] = st
                     if st.get("ok"):
                         sn_aliases.append(alias)
                 elif alias not in entry["mounted"]:
-                    st = DuckDBManager.mount_uds_source(proxy, ds)
+                    st = DuckDBManager.mount_uds_source(proxy, ds, oracle_ext=session_ext)
                     statuses[alias] = st
                     if st.get("ok"):
                         entry["mounted"][alias] = _uds_source_signature(ds)

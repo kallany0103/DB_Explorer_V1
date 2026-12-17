@@ -1,0 +1,222 @@
+/* Scoped stylesheet for CreateUnifiedViewDialog and its child panes */
+
+QDialog#createUnifiedViewDialog {
+    background-color: #f6f8fb;
+}
+
+QDialog#createUnifiedViewDialog QToolTip {
+    background-color: #ffffff;
+    color: #1f2937;
+    border: 1px solid #cbd5e1;
+    padding: 4px 6px;
+}
+
+QWidget#uvTrailingSpacer {
+    background: transparent;
+}
+
+QFrame#uvChipEven {
+    background-color: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+}
+
+QFrame#uvChipOdd {
+    background-color: #fff7ed;
+    border: 1px solid #fed7aa;
+    border-radius: 6px;
+}
+
+QLabel#uvChipLabelEven {
+    color: #1d4ed8;
+    border: none;
+    font-size: 8.5pt;
+    font-weight: 400;
+}
+
+QLabel#uvChipLabelOdd {
+    color: #c2410c;
+    border: none;
+    font-size: 8.5pt;
+    font-weight: 400;
+}
+
+QPushButton#uvChipCloseBtn {
+    border: none;
+    background: transparent;
+    padding: 0px;
+}
+
+QDialog#createUnifiedViewDialog QSplitter::handle {
+    background-color: transparent;
+    border: none;
+}
+
+QLabel#uvDialogTitle {
+    font-size: 15pt;
+    font-weight: 400;
+    color: #111827;
+}
+
+QLabel#uvDialogSubtitle {
+    font-size: 9pt;
+    font-weight: 400;
+    color: #6b7280;
+}
+
+QLabel#uvFieldLabel {
+    font-size: 8.5pt;
+    font-weight: 400;
+    color: #4b5563;
+}
+
+QLabel#uvPaneTitle {
+    font-size: 10pt;
+    font-weight: 400;
+    color: #111827;
+}
+
+QFrame#uvPaneCard {
+    background-color: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+}
+
+QLineEdit#uvInput, QComboBox#uvCombo {
+    min-height: 26px;
+    border: 1px solid #d1d5db;
+    border-radius: 5px;
+    padding: 2px 8px;
+    background-color: #ffffff;
+    color: #111827;
+    font-weight: 400;
+}
+
+QLineEdit#uvInput:focus, QComboBox#uvCombo:focus {
+    border: 1px solid #0078d4;
+}
+
+QFrame#uvModeToggle {
+    background-color: #eef1f5;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+}
+
+QPushButton#uvModeBtn {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 10px;
+    min-height: 20px;
+    color: #4b5563;
+    font-weight: 400;
+}
+
+QPushButton#uvModeBtn:checked {
+    background-color: #ffffff;
+    color: #111827;
+    border: 1px solid #d1d5db;
+}
+
+QPushButton#uvToolbarBtn {
+    background-color: #ffffff;
+    border: 1px solid #d1d5db;
+    border-radius: 5px;
+    padding: 4px 10px;
+    color: #1f2937;
+    font-weight: 400;
+}
+
+QPushButton#uvToolbarBtn:hover {
+    background-color: #f3f4f6;
+    border-color: #9ca3af;
+}
+
+QPushButton#uvPreviewBtn {
+    background-color: #16a34a;
+    border: 1px solid #15803d;
+    border-radius: 5px;
+    padding: 4px 12px;
+    color: #ffffff;
+    font-weight: 400;
+}
+
+QPushButton#uvPreviewBtn:hover {
+    background-color: #15803d;
+}
+
+QPushButton#uvPreviewBtn:disabled {
+    background-color: #9ca3af;
+    border-color: #9ca3af;
+}
+
+QPushButton#uvLinkBtn {
+    background-color: transparent;
+    border: none;
+    color: #0078d4;
+    padding: 2px 6px;
+    font-size: 8.5pt;
+    font-weight: 400;
+}
+
+QPushButton#uvLinkBtn:hover {
+    background-color: #eff6ff;
+    border-radius: 4px;
+}
+
+QPushButton#uvLinkBtn:disabled {
+    color: #9ca3af;
+}
+
+QPlainTextEdit#uvSqlEditor {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 9.5pt;
+    background-color: #f8fafc;
+    color: #1e293b;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 8px;
+}
+
+QTreeWidget#uvSourcesTree {
+    border: none;
+    background-color: #ffffff;
+    color: #111827;
+    font-weight: 400;
+}
+
+QTreeWidget#uvSourcesTree::item {
+    padding: 3px 4px;
+    border-radius: 4px;
+}
+
+QTreeWidget#uvSourcesTree::item:hover {
+    background-color: #f3f4f6;
+}
+
+QTreeWidget#uvSourcesTree::item:selected {
+    background-color: #e6f2fb;
+    color: #111827;
+}
+
+QTreeWidget#uvSourcesTree::branch {
+    background-color: transparent;
+}
+
+QTreeWidget#uvSourcesTree::branch:selected,
+QTreeWidget#uvSourcesTree::branch:selected:active,
+QTreeWidget#uvSourcesTree::branch:selected:!active {
+    background-color: #e6f2fb;
+}
+
+QFrame#uvStatusPill {
+    background-color: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+}
+
+QLabel#uvStatusPillText {
+    color: #1e40af;
+    font-size: 8.5pt;
+    font-weight: 400;
+}

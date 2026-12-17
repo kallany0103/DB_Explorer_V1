@@ -92,6 +92,11 @@ class MainWindow(QMainWindow):
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
 
         self.thread_pool = QThreadPool.globalInstance()
+        cpu_count = max(4, self.thread_pool.maxThreadCount())
+        self.schema_thread_pool = QThreadPool(self)
+        self.schema_thread_pool.setMaxThreadCount(min(8, cpu_count))
+        self.export_thread_pool = QThreadPool(self)
+        self.export_thread_pool.setMaxThreadCount(min(4, max(2, cpu_count // 2)))
         self._saved_tree_paths = []
         self._pre_max_geometry = None
         self._is_maximized: bool = False
@@ -1438,6 +1443,19 @@ class MainWindow(QMainWindow):
                     runner.cancel()
                 except Exception:
                     pass
+            for tab, session in list(getattr(self.worksheet_manager, "tab_transactions", {}).items()):
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
+            if hasattr(self.worksheet_manager, "tab_transactions"):
+                self.worksheet_manager.tab_transactions.clear()
+
+            if hasattr(self, "connection_manager") and hasattr(self.connection_manager, "cleanup"):
+                try:
+                    self.connection_manager.cleanup()
+                except Exception:
+                    pass
 
             # Cleanly stop tab background QThreads (Dashboard, ERD, AI) and auth worker
             for i in range(self.tab_widget.count()):
@@ -1463,11 +1481,17 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 print(f"Error closing CLI terminals: {e}")
 
-            # Wait briefly for any global QThreadPool workers to finish before exit
-            try:
-                self.thread_pool.waitForDone(1500)
-            except Exception:
-                pass
+            # Wait briefly for any global and dedicated QThreadPool workers to finish before exit
+            for pool in (
+                self.thread_pool,
+                getattr(self, "schema_thread_pool", None),
+                getattr(self, "export_thread_pool", None),
+            ):
+                if pool is not None:
+                    try:
+                        pool.waitForDone(1500)
+                    except Exception:
+                        pass
 
             event.accept()
         else:

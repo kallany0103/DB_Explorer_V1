@@ -49,7 +49,7 @@ class ConnectionManager(QWidget):
         self.tab_widget = main_window.tab_widget
         self.status = main_window.status
         self.status_message_label = main_window.status_message_label
-        self.thread_pool = main_window.thread_pool
+        self.thread_pool = getattr(main_window, "schema_thread_pool", None) or main_window.thread_pool
 
         self.tree_helpers = TreeHelpers(self)
 
@@ -328,7 +328,7 @@ class ConnectionManager(QWidget):
         if not conn_data and hasattr(self, "_uds_schema_cache") and conn_id in self._uds_schema_cache:
             conn_data = self._uds_schema_cache[conn_id].get("conn_data")
         if not conn_data:
-            conn_data = {"id": conn_id, "code": "UDS", "db_type": "uds"}
+            conn_data = {"id": conn_id, "code": "UDP", "db_type": "udp"}
 
         # Update only the matching node in Object Explorer (without rebuilding the whole tree)
         def _update_explorer_item(parent_item=None):
@@ -519,7 +519,7 @@ class ConnectionManager(QWidget):
             self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
             return
 
-        if node_type == 'schema' and item_data.get('db_type') == 'uds':
+        if node_type == 'schema' and item_data.get('db_type') == 'udp':
             ds_data = item_data.get('ds_data') or {}
             conn_id = ds_data.get('connection_id') or self._current_conn_id
             ds_id = ds_data.get('id')
@@ -647,7 +647,7 @@ class ConnectionManager(QWidget):
                         self._set_tree_item_icon(
                             connection_item,
                             level="CONNECTION",
-                            code="UDS" if (code == "UDS" or connection_data.get("db_type") == "uds") else code
+                            code="UDP" if (code == "UDP" or connection_data.get("db_type") == "udp") else code
                         )
 
                         conn_items.append(connection_item)
@@ -783,14 +783,14 @@ class ConnectionManager(QWidget):
         if hasattr(self.main_window, "results_manager"):
             self.main_window.results_manager.add_connection_notification(conn_name)
 
-        if "unified" in connection_type_name or "uds" in connection_type_name or db_type == "uds":
+        if "unified" in connection_type_name or "udp" in connection_type_name or db_type == "udp":
             self.active_postgres_conn = conn_data
             cached_uds = self._uds_schema_cache.get(new_conn_id) if new_conn_id else None
             if cached_uds is not None:
                 self.schema_loader.populate_uds_schema(cached_uds, skip_restore=skip_restore)
-                self.status.showMessage(f"Loaded Unified Data Sources for {conn_name} (cached).", 2000)
+                self.status.showMessage(f"Loaded UDP for {conn_name} (cached).", 2000)
                 return
-            self.status.showMessage(f"Loading Unified Data Sources for {conn_name}...", 3000)
+            self.status.showMessage(f"Loading UDP for {conn_name}...", 3000)
             worker = UDSSchemaWorker(conn_data)
             self._start_schema_load(item, worker, self.schema_loader.populate_uds_schema, skip_restore=skip_restore)
         elif ("postgres" in connection_type_name or db_type in ("postgres", "postgresql")) and (conn_data.get("host") or conn_data.get("dsn")):
@@ -845,6 +845,8 @@ class ConnectionManager(QWidget):
         loading_item.setEditable(False)
         self.schema_model.appendRow(loading_item)
         self._schema_spinner.start(loading_item)
+        self._apply_schema_header_style()
+        self.tree_helpers.update_schema_column_widths()
 
         def _remove_worker():
             if worker in self._active_schema_workers:
@@ -891,6 +893,8 @@ class ConnectionManager(QWidget):
             type_item = QStandardItem("Offline / Error")
             type_item.setEditable(False)
             self.schema_model.appendRow([err_item, type_item])
+            self._apply_schema_header_style()
+            self.tree_helpers.update_schema_column_widths()
             if hasattr(self, "schema_status_label"):
                 self.schema_status_label.setText("Disconnected")
             self.status.showMessage(f"Error loading schema: {message}", 5000)
@@ -1099,6 +1103,43 @@ class ConnectionManager(QWidget):
                 font-weight: 600;
             }
             """
+
+    def cleanup(self) -> None:
+        """Cancel active schema workers and wait briefly for background threads on shutdown."""
+        for worker in list(self._active_schema_workers):
+            if hasattr(worker, "_signal_guard"):
+                worker._signal_guard[0] = False
+            if hasattr(worker, "cancel"):
+                try:
+                    worker.cancel()
+                except Exception:
+                    pass
+            setattr(worker, "_canceled", True)
+        self._active_schema_workers.clear()
+        try:
+            self._spinner.stop()
+            self._schema_spinner.stop()
+        except Exception:
+            pass
+        uds_workers = list(getattr(self.table_details_loader, "_uds_workers", ()))
+        for w in uds_workers:
+            try:
+                if hasattr(w, "isRunning") and w.isRunning():
+                    w.quit()
+                    w.wait(1500)
+            except Exception:
+                pass
+        if getattr(self, "pg_conn", None) is not None:
+            try:
+                self.pg_conn.close()
+            except Exception:
+                pass
+            self.pg_conn = None
+        if self.thread_pool is not None and hasattr(self.thread_pool, "waitForDone"):
+            try:
+                self.thread_pool.waitForDone(1000)
+            except Exception:
+                pass
 
     def add_connection_flow(self):
         self.connection_dialogs.add_new_connection_flow()

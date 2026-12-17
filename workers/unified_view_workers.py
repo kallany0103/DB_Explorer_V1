@@ -1,0 +1,334 @@
+"""Background QRunnable workers and fast cache helpers for Unified Views."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from PySide6.QtCore import QObject, QRunnable, Signal
+
+import db
+from db.duckdb_manager import DuckDBManager
+
+
+def _format_sync_mode(ds: dict[str, Any]) -> str:
+    stype = (ds.get("source_type") or "POSTGRES").upper()
+    if stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE"):
+        return "File"
+    if stype in ("ORACLE", "ORACLE_DB", "SERVICENOW") and (ds.get("sync_mode") or "live").lower() == "cached":
+        return "Cached"
+    return "Live"
+
+
+def extract_sources_from_uds_cache(
+    conn_data: dict[str, Any],
+    cached_schema_data: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Build Sources Explorer payload directly from the UDP tree's already-loaded schema cache."""
+    sources_payload: list[dict[str, Any]] = []
+
+    if cached_schema_data and cached_schema_data.get("data_sources"):
+        for entry in cached_schema_data.get("data_sources", []):
+            ds = entry.get("ds_data") or {}
+            raw_name = ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+            alias = DuckDBManager.sanitize_alias(raw_name)
+            display_name = ds.get("display_name") or ds.get("name") or alias
+            stype = (ds.get("source_type") or "POSTGRES").upper()
+            mode = ds.get("mode_label") or _format_sync_mode(ds)
+            if mode == "Local File":
+                mode = "File"
+
+            schemas_map = entry.get("schemas") or {}
+            schemas_dict: dict[str, list[dict[str, Any]]] = {}
+            for sch_name, tbls in schemas_map.items():
+                schemas_dict[sch_name] = [
+                    {
+                        "name": t.get("name", ""),
+                        "type": (t.get("type") or "TABLE").upper(),
+                        "columns": [],
+                    }
+                    for t in (tbls or [])
+                    if t.get("name")
+                ]
+
+            if not schemas_dict and entry.get("foreign_tables"):
+                for ft in entry.get("foreign_tables", []):
+                    t_name = ft.get("table_name", "")
+                    if not t_name:
+                        continue
+                    sch_name = ft.get("schema_name") or "main"
+                    schemas_dict.setdefault(sch_name, []).append({
+                        "name": t_name,
+                        "type": (ft.get("table_type") or "TABLE").upper(),
+                        "columns": [],
+                    })
+
+            sources_payload.append({
+                "alias": alias,
+                "display_name": display_name,
+                "source_type": stype,
+                "sync_mode": mode,
+                "ok": bool(ds.get("is_healthy", True)),
+                "ds_data": ds,
+                "schemas": schemas_dict,
+            })
+        return sources_payload
+
+    # Fallback when opened without a preloaded tree cache: read only configured selected_tables.
+    conn_id = conn_data.get("id")
+    raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+    for ds in raw_sources:
+        raw_name = ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+        alias = DuckDBManager.sanitize_alias(raw_name)
+        stype = (ds.get("source_type") or "POSTGRES").upper()
+        schemas_dict = {}
+        for item in ds.get("selected_tables") or []:
+            if not isinstance(item, dict):
+                continue
+            tbl = item.get("table") or item.get("name") or item.get("table_name") or ""
+            if not tbl:
+                continue
+            sch = item.get("schema") or item.get("schema_name") or "main"
+            schemas_dict.setdefault(sch, []).append({
+                "name": tbl,
+                "type": (item.get("type") or item.get("table_type") or "TABLE").upper(),
+                "columns": [],
+            })
+        sources_payload.append({
+            "alias": alias,
+            "display_name": ds.get("display_name") or ds.get("name") or alias,
+            "source_type": stype,
+            "sync_mode": _format_sync_mode(ds),
+            "ok": True,
+            "ds_data": ds,
+            "schemas": schemas_dict,
+        })
+    return sources_payload
+
+
+class UnifiedViewWorkerSignals(QObject):
+    """Qt signals emitted by unified view background workers."""
+
+    finished = Signal(object)
+    error = Signal(str)
+
+
+class UnifiedViewTableColumnsWorker(QRunnable):
+    """Lazily fetches column metadata for a single table added to the canvas."""
+
+    def __init__(
+        self,
+        node_id: str,
+        conn_data: dict[str, Any],
+        ds_data: dict[str, Any],
+        source_alias: str,
+        schema_name: str,
+        table_name: str,
+    ) -> None:
+        super().__init__()
+        self.node_id = node_id
+        self.conn_data = dict(conn_data or {})
+        self.ds_data = dict(ds_data or {})
+        self.source_alias = source_alias
+        self.schema_name = schema_name
+        self.table_name = table_name
+        self.signals = UnifiedViewWorkerSignals()
+
+    def run(self) -> None:
+        try:
+            cols = self._fetch_columns()
+            self.signals.finished.emit({"node_id": self.node_id, "columns": cols})
+        except Exception as exc:
+            self.signals.error.emit(str(exc))
+
+    def _fetch_columns(self) -> list[dict[str, str]]:
+        stype = (self.ds_data.get("source_type") or self.ds_data.get("db_type") or "").upper()
+        sync_mode = (self.ds_data.get("sync_mode") or "live").lower()
+
+        if stype == "POSTGRES" and sync_mode != "cached":
+            pg_conn = None
+            try:
+                pg_conn = db.get_pooled_postgres_connection(self.ds_data)
+                if pg_conn:
+                    cur = pg_conn.cursor()
+                    cur.execute(
+                        "SELECT a.attname, format_type(a.atttypid, a.atttypmod) "
+                        "FROM pg_attribute a "
+                        "WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped "
+                        "ORDER BY a.attnum",
+                        (f'"{self.schema_name or "public"}"."{self.table_name}"',),
+                    )
+                    rows = cur.fetchall()
+                    cur.close()
+                    if rows:
+                        return [{"name": str(r[0]), "type": str(r[1])} for r in rows]
+            except Exception:
+                pass
+            finally:
+                if pg_conn is not None:
+                    try:
+                        db.return_pooled_postgres_connection(self.ds_data, conn=pg_conn)
+                    except Exception:
+                        pass
+
+        if stype in ("ORACLE", "ORACLE_DB") and sync_mode != "cached":
+            try:
+                ora_rows = DuckDBManager.describe_uds_oracle_table(
+                    self.ds_data, self.schema_name, self.table_name
+                )
+                if ora_rows:
+                    return [{"name": str(r[0]), "type": str(r[1])} for r in ora_rows]
+            except Exception:
+                pass
+
+        if stype == "SERVICENOW":
+            try:
+                from db.servicenow_metadata import fetch_servicenow_columns
+                sn_cols = fetch_servicenow_columns(self.ds_data, self.table_name)
+                if sn_cols:
+                    return [{"name": str(c["name"]), "type": str(c.get("type", "VARCHAR"))} for c in sn_cols]
+            except Exception:
+                pass
+
+        uds_conn = None
+        try:
+            from db.unified_view_builder import SourceTableNode
+
+            cfg = dict(self.conn_data)
+            if sync_mode != "cached":
+                cfg["storage_mode"] = "memory"
+            sources = [self.ds_data] if self.ds_data else None
+            uds_conn, _ = DuckDBManager.create_uds_session(cfg, data_sources=sources)
+            qual = SourceTableNode(
+                node_id="tmp",
+                source_alias=self.source_alias,
+                source_type=stype or "POSTGRES",
+                sync_mode=sync_mode,
+                schema_name=self.schema_name,
+                table_name=self.table_name,
+                table_alias="t",
+            ).qualified_name()
+            rows = DuckDBManager.describe_uds_table(
+                uds_conn, self.ds_data, self.schema_name, self.table_name, qual
+            )
+            return [{"name": str(r[0]), "type": str(r[1] or "ANY")} for r in rows]
+        finally:
+            if uds_conn is not None:
+                try:
+                    uds_conn.close()
+                except Exception:
+                    pass
+
+
+class UnifiedViewValidateWorker(QRunnable):
+    """Validates a unified view SELECT query and infers output columns."""
+
+    def __init__(self, conn_data: dict[str, Any], select_sql: str) -> None:
+        super().__init__()
+        self.conn_data = dict(conn_data or {})
+        self.select_sql = select_sql
+        self.signals = UnifiedViewWorkerSignals()
+
+    def run(self) -> None:
+        uds_conn = None
+        try:
+            conn_id = self.conn_data.get("id")
+            raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+            uds_conn, _ = DuckDBManager.create_uds_session(self.conn_data, data_sources=raw_sources)
+            columns = DuckDBManager.validate_unified_view_sql(uds_conn, self.select_sql)
+            self.signals.finished.emit({"columns": columns})
+        except Exception as exc:
+            self.signals.error.emit(str(exc))
+        finally:
+            if uds_conn is not None:
+                try:
+                    uds_conn.close()
+                except Exception:
+                    pass
+
+
+class UnifiedViewPreviewWorker(QRunnable):
+    """Executes a bounded preview query (LIMIT 50) for a unified view."""
+
+    def __init__(self, conn_data: dict[str, Any], select_sql: str, limit: int = 50) -> None:
+        super().__init__()
+        self.conn_data = dict(conn_data or {})
+        self.select_sql = select_sql
+        self.limit = max(1, min(int(limit), 500))
+        self.signals = UnifiedViewWorkerSignals()
+
+    def run(self) -> None:
+        uds_conn = None
+        try:
+            cleaned = (self.select_sql or "").strip().rstrip(";")
+            if not cleaned:
+                raise ValueError("SQL definition is empty.")
+            conn_id = self.conn_data.get("id")
+            raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+            uds_conn, _ = DuckDBManager.create_uds_session(self.conn_data, data_sources=raw_sources)
+
+            t0 = time.perf_counter()
+            cursor = uds_conn.execute(f"SELECT * FROM ({cleaned}) AS _uv_preview LIMIT {self.limit}")
+            columns = [desc[0] for desc in (cursor.description or [])]
+            rows = cursor.fetchall()
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            self.signals.finished.emit({
+                "columns": columns,
+                "rows": rows,
+                "elapsed_ms": elapsed_ms,
+            })
+        except Exception as exc:
+            self.signals.error.emit(str(exc))
+        finally:
+            if uds_conn is not None:
+                try:
+                    uds_conn.close()
+                except Exception:
+                    pass
+
+
+class UnifiedViewSaveWorker(QRunnable):
+    """Persists a CREATE OR REPLACE VIEW / TABLE in the UDP DuckDB workspace."""
+
+    def __init__(
+        self,
+        conn_data: dict[str, Any],
+        view_name: str,
+        schema_name: str,
+        select_sql: str,
+        is_cached: bool = False,
+    ) -> None:
+        super().__init__()
+        self.conn_data = dict(conn_data or {})
+        self.view_name = view_name
+        self.schema_name = schema_name
+        self.select_sql = select_sql
+        self.is_cached = is_cached
+        self.signals = UnifiedViewWorkerSignals()
+
+    def run(self) -> None:
+        uds_conn = None
+        try:
+            conn_id = self.conn_data.get("id")
+            raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+            uds_conn, _ = DuckDBManager.create_uds_session(self.conn_data, data_sources=raw_sources)
+            ddl = DuckDBManager.create_or_replace_unified_view(
+                uds_conn=uds_conn,
+                view_name=self.view_name,
+                schema_name=self.schema_name,
+                select_sql=self.select_sql,
+                is_cached=self.is_cached,
+            )
+            self.signals.finished.emit({
+                "view_name": self.view_name,
+                "schema_name": self.schema_name,
+                "ddl": ddl,
+            })
+        except Exception as exc:
+            self.signals.error.emit(str(exc))
+        finally:
+            if uds_conn is not None:
+                try:
+                    uds_conn.close()
+                except Exception:
+                    pass

@@ -17,6 +17,7 @@ from widgets.results_view.messages import create_message_view
 from widgets.results_view.notifications import create_notification_view
 from widgets.results_view.output_tabs import create_output_tabs_view
 from widgets.results_view.processes import create_processes_view
+from ui.icons import get_icon
 from ui.toolbars import NavigationHeader, ResultsInfoToolbar, ProcessFilterBar
 
 
@@ -121,9 +122,7 @@ def create_results_ui(manager, tab_content):
     if os.path.exists(info_icon_path):
         info_icon_label.setPixmap(QIcon(info_icon_path).pixmap(20, 20))
     else:
-        # Fallback if svg not found, maybe just a text or circle
-        info_icon_label.setText("ⓘ")
-        info_icon_label.setStyleSheet("font-weight: bold; font-size: 14pt; color: #555;")
+        info_icon_label.setPixmap(get_icon("mdi.information-outline", color="#555").pixmap(20, 20))
 
     placeholder_message = QLabel("No data output. Execute a query to get output.")
     placeholder_message.setStyleSheet("color: #555; font-size: 10pt;")

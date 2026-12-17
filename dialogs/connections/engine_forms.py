@@ -34,6 +34,7 @@ from db.db_retrieval import get_groups_by_type
 from db.duckdb_manager import DuckDBManager
 from ui.components import CompactButton, PasswordBox
 from ui.feature_flags import import_feature_symbol
+from ui.icons import get_icon
 
 build_oracle_dsn = import_feature_symbol("connector_oracle", "db.oracle_utils", "build_oracle_dsn")
 find_default_tns_admin_dir = import_feature_symbol("connector_oracle", "db.oracle_utils", "find_default_tns_admin_dir")
@@ -468,12 +469,12 @@ class OracleEngineForm(BaseEngineForm):
         tns_dir = self.tns_dir_input.text().strip()
         tns_file_exists = bool(tns_dir) and (_Path(tns_dir) / "tnsnames.ora").is_file()
         if tns_file_exists:
-            self.tns_file_status_lbl.setText("✔")
-            self.tns_file_status_lbl.setStyleSheet("color: #22c55e; font-size: 13px; font-weight: bold;")
+            self.tns_file_status_lbl.setPixmap(get_icon("mdi.check-circle", color="#22c55e").pixmap(14, 14))
+            self.tns_file_status_lbl.setStyleSheet("")
             self.tns_file_status_lbl.setToolTip(f"tnsnames.ora found in {tns_dir}")
         else:
-            self.tns_file_status_lbl.setText("✘")
-            self.tns_file_status_lbl.setStyleSheet("color: #ef4444; font-size: 13px; font-weight: bold;")
+            self.tns_file_status_lbl.setPixmap(get_icon("mdi.close-circle", color="#ef4444").pixmap(14, 14))
+            self.tns_file_status_lbl.setStyleSheet("")
             tip = f"tnsnames.ora not found in {tns_dir}" if tns_dir else "No TNS folder set"
             self.tns_file_status_lbl.setToolTip(tip)
         aliases = get_tns_names(tns_dir)
@@ -790,7 +791,7 @@ class OracleEngineForm(BaseEngineForm):
 
         sqlnet_path = get_client_sqlnet_path(client_dir)
         if sqlnet_path.is_file():
-            self.sqlnet_status_lbl.setText("✔ Configured")
+            self.sqlnet_status_lbl.setText("Configured")
             self.sqlnet_status_lbl.setStyleSheet(
                 "color: #16a34a; font-size: 8pt; font-weight: 500;"
             )
@@ -1354,8 +1355,8 @@ class ExcelEngineForm(BaseEngineForm):
 class UDSEngineForm(BaseEngineForm):
     """Configuration form for Unified Data Source (UDS) workspaces."""
 
-    code = "UDS"
-    title_text = "Unified Data Source"
+    code = "UDP"
+    title_text = "Unified Data Plane"
     subtitle_text = "Federate multiple databases and files in one workspace"
     icon_path = "assets/unified_data_source.svg"
 
@@ -1440,7 +1441,7 @@ class UDSEngineForm(BaseEngineForm):
             "UDSSourceDialog",
         )
         if uds_source_dlg_cls is None:
-            QMessageBox.warning(self, "Unavailable", "Unified Data Source support is disabled.")
+            QMessageBox.warning(self, "Unavailable", "UDP support is disabled.")
             return
         dialog = uds_source_dlg_cls(self, existing_sources=self._pending_sources)
         if dialog.exec() == QDialog.DialogCode.Accepted:

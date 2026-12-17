@@ -226,8 +226,10 @@ class ERDRelationshipDiamondItem(QGraphicsPolygonItem, ResizableItemMixin):
     def show_context_menu(self, screen_pos) -> None:
         menu = QMenu()
         apply_menu_style(menu)
-        label = "✓ Identifying" if self.is_identifying else "Identifying Relationship"
-        menu.addAction(label).triggered.connect(self._toggle_identifying)
+        ident_action = menu.addAction("Identifying Relationship")
+        ident_action.setCheckable(True)
+        ident_action.setChecked(self.is_identifying)
+        ident_action.triggered.connect(self._toggle_identifying)
         if self.size_mode == "manual":
             menu.addAction("Auto Size").triggered.connect(self._auto_size_from_menu)
         menu.addSeparator()

@@ -10,7 +10,6 @@ Supports:
 - Graceful offline fallback when no API key or offline mode is selected
 """
 
-import json
 from typing import Dict, Any, List, Optional
 import httpx
 
@@ -49,7 +48,7 @@ def explain_query_ai(
     is_local_ollama = "ollama" in provider.lower() or "localhost" in base_url or "127.0.0.1" in base_url
     if not api_key and not is_local_ollama:
         return (
-            "⚠️ **API Key Required**\n\n"
+            "**API Key Required**\n\n"
             "Please configure your API Key and provider in **Preferences → AI Assistant** "
             "(e.g. Groq, OpenAI, Google Gemini, Anthropic Claude, or local Ollama)."
         )
@@ -91,7 +90,7 @@ def explain_query_ai(
             )
     except Exception as e:
         error_msg = str(e)
-        return f"⚠️ **AI Service Error**: `{error_msg}`"
+        return f"**AI Service Error**: `{error_msg}`"
 
 
 def _call_openai_compatible(

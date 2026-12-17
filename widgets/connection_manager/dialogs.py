@@ -32,11 +32,6 @@ from dialogs.connections import (
     UDSSourceDialog,
     SchemaOverrideDialog,
     UnifiedConnectionDialog,
-    PostgresDataSourceDialog,
-	SQLiteDataSourceDialog,
-	OracleDataSourceDialog,
-	CSVDataSourceDialog,
-	ServiceNowDataSourceDialog,
 )
 from db.db_retrieval import get_connection_types
 
@@ -167,7 +162,7 @@ class ConnectionTypeSelectorDialog(QDialog):
                     code = "sqlite"
                 elif 'csv' in lookup:
                     code = "csv"
-                elif 'uds' in lookup or 'unified' in lookup:
+                elif 'udp' in lookup or 'unified' in lookup:
                     code = "unified_data_source"
                 else:
                     # Generic cleanup
@@ -438,6 +433,7 @@ class ConnectionDialogs:
                 ds_id,
                 new_data,
             )
+            self.manager.invalidate_uds_cache(conn_id)
             self.manager.refresh_all_comboboxes()
             self.manager.refresh_single_uds_data_source(conn_id, ds_id)
             self.manager.status.showMessage(f"Data Source '{new_data.get('name')}' updated.", 4000)
@@ -591,7 +587,7 @@ class ConnectionDialogs:
             QMessageBox.critical(
                 self.manager,
                 "Sync Schema Error",
-                f"🔴 Failed to synchronize foreign schema '{ds_name}':\n\n{err_msg}"
+                f"Failed to synchronize foreign schema '{ds_name}':\n\n{err_msg}"
             )
 
         watchdog.timeout.connect(lambda: _on_sync_error("Operation timed out. Please check your connection and try again."))
@@ -1067,7 +1063,7 @@ class ConnectionDialogs:
                 QMessageBox.critical(
                     self.manager,
                     "Error",
-                    f"Failed to save Unified Data Source:\n{e}"
+                    f"Failed to save UDP:\n{e}"
                 )
 
     def edit_connection(self, item):
@@ -1109,7 +1105,7 @@ class ConnectionDialogs:
                 grandparent_item = parent_item.parent() if parent_item else None
                 code = grandparent_item.data(Qt.ItemDataRole.UserRole) if grandparent_item else None
                 
-                if code in ('POSTGRES', 'UDS'):
+                if code in ('POSTGRES', 'UDP'):
                     db.invalidate_pool(new_data)
                 elif code in ('ORACLE_FA', 'ORACLE_DB'):
                     db.invalidate_oracle_pool(new_data)
@@ -1429,7 +1425,7 @@ class ConnectionDialogs:
                 QMessageBox.critical(
                     self.manager,
                     "Error",
-                    f"Failed to update Unified Data Source:\n{e}"
+                    f"Failed to update UDP:\n{e}"
                 )
 
     def edit_servicenow_connection(self, item):

@@ -271,7 +271,7 @@ _DB_ICON_MAP: dict[str, str] = {
     "ORACLE_DB": "assets/oracle.svg",
     "ORACLE_FA": "assets/oracle_fusion.svg",
     "SERVICENOW": "assets/servicenow.svg",
-    "UDS": "assets/unified_data_source.svg",
+    "UDP": "assets/unified_data_source.svg",
     "CSV": "assets/csv.svg",
     "EXCEL": "assets/excel.svg",
     "XLSX": "assets/excel.svg",
@@ -303,15 +303,15 @@ def get_database_icon(item_data: Any) -> QIcon:
                 code = "CSV"
             elif "EXCEL" in db_type or "XLSX" in db_type:
                 code = "EXCEL"
-            elif "UDS" in db_type:
-                code = "UDS"
+            elif "UDP" in db_type:
+                code = "UDP"
 
         if not code:
             node_type = str(item_data.get("type") or "").lower()
             if "oracle" in node_type or conn_data.get("service_name") or conn_data.get("oracle_db_type"):
                 code = "ORACLE"
-            elif "uds" in node_type or "unified" in node_type:
-                code = "UDS"
+            elif "udp" in node_type or "unified" in node_type:
+                code = "UDP"
             elif "postgres" in node_type or conn_data.get("database") or item_data.get("database"):
                 code = "POSTGRES"
             elif "servicenow" in node_type or item_data.get("instance_url") or conn_data.get("instance_url"):

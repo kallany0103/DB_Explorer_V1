@@ -88,16 +88,26 @@ class DetailsPanel(QFrame):
             is_active = state_val == "active"
             bg = "#dcfce7" if is_active else "#f1f5f9"
             fg = "#15803d" if is_active else "#64748b"
-            dot = "● " if is_active else "○ "
-            state_pill = QLabel(f"{dot}{state_val.capitalize()}")
+            state_pill = QFrame()
+            state_pill.setObjectName("statePill")
             state_pill.setStyleSheet(f"""
-                background-color: {bg};
-                color: {fg};
-                font-weight: 600;
-                font-size: 11px;
-                padding: 3px 8px;
-                border-radius: 4px;
+                QFrame#statePill {{
+                    background-color: {bg};
+                    border-radius: 4px;
+                }}
             """)
+            pill_lay = QHBoxLayout(state_pill)
+            pill_lay.setContentsMargins(7, 3, 8, 3)
+            pill_lay.setSpacing(5)
+            dot_icon = QLabel()
+            dot_icon.setPixmap(
+                get_icon("mdi.circle" if is_active else "mdi.circle-outline", color=fg).pixmap(8, 8)
+            )
+            dot_icon.setFixedSize(8, 8)
+            pill_lay.addWidget(dot_icon)
+            state_lbl = QLabel(state_val.capitalize())
+            state_lbl.setStyleSheet(f"QLabel {{ color: {fg}; font-size: 11px; background: transparent; }}")
+            pill_lay.addWidget(state_lbl)
             header_lay.addWidget(state_pill)
 
         # Subtitle: user @ db
@@ -324,52 +334,6 @@ class TableFrame(QFrame):
                 font-weight: 600; 
                 font-size: 11px; 
                 text-transform: uppercase; 
-            }
-            QScrollBar:vertical {
-                background: transparent;
-                width: 8px;
-                margin: 0px;
-                border-radius: 4px;
-            }
-            QScrollBar::handle:vertical {
-                background: #cbd5e1;
-                min-height: 25px;
-                border-radius: 4px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #94a3b8;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-                width: 0px;
-                background: none;
-                border: none;
-            }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-                background: none;
-            }
-            QScrollBar:horizontal {
-                background: #f8fafc;
-                height: 8px;
-                margin: 0px 4px 2px 4px;
-                border-radius: 3px;
-            }
-            QScrollBar::handle:horizontal {
-                background: #cbd5e1;
-                min-width: 25px;
-                border-radius: 3px;
-            }
-            QScrollBar::handle:horizontal:hover {
-                background: #94a3b8;
-            }
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
-                height: 0px;
-                width: 0px;
-                background: none;
-                border: none;
-            }
-            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
-                background: none;
             }
         """)
         

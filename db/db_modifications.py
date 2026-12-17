@@ -72,6 +72,10 @@ def _extract_config_json(data: dict) -> str:
         if key in data and data[key] is not None:
             cfg[key] = data[key]
 
+    if data.get("use_oracle_client") is False:
+        cfg.pop("driver_mode", None)
+        cfg["oracle_client_dir"] = ""
+
     return json.dumps(cfg)
 
 

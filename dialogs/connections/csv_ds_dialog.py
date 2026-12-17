@@ -30,7 +30,7 @@ class CSVDataSourceDialog(QDialog):
         # Header
         header_title = QLabel("CSV Data Source")
         header_title.setObjectName("dialogTitle")
-        header_subtitle = QLabel("Detect column headers and register CSV files in Unified Data Sources.")
+        header_subtitle = QLabel("Detect column headers and register CSV files in UDP.")
         header_subtitle.setObjectName("dialogSubtitle")
         main_layout.addWidget(header_title)
         main_layout.addWidget(header_subtitle)
@@ -275,9 +275,9 @@ class CSVDataSourceDialog(QDialog):
 
         is_connected, msg, latency = db.test_data_source_connection({"source_type": "CSV", "file_path": path})
         if is_connected:
-            QMessageBox.information(self, "Connection Test", f"🟢 CSV Data Source Accessible!\n\nDetails: {msg}")
+            QMessageBox.information(self, "Connection Test", f"CSV Data Source Accessible!\n\nDetails: {msg}")
         else:
-            QMessageBox.critical(self, "Connection Error", f"🔴 Could not access CSV path:\n{msg}")
+            QMessageBox.critical(self, "Connection Error", f"Could not access CSV path:\n{msg}")
 
     def _on_save(self):
         if not self.name_input.text().strip():

@@ -3,7 +3,6 @@ from db.db_connections import (
     create_postgres_connection,
     create_csv_connection,
     create_excel_connection,
-    create_servicenow_connection,
     get_pooled_oracle_connection
 )
 

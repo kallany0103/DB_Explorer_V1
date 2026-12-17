@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QMessageBox, QTabWidget, QTableView, QWidget
 from ui.icons import get_icon
 from ui.components import ToastNotification
-from utils.export_utils import write_csv_chunks, write_xlsx_chunks
+from utils.export_utils import extract_model_headers, write_csv_chunks, write_xlsx_chunks
 
 import db
 from db.db_connections import get_downloads_dir
@@ -163,19 +163,32 @@ def delete_selected_row(manager):
         ToastNotification.show_toast(manager.main_window, "\n".join(errors[:5]), kind="error")
 
 
-def _extract_model_rows(model):
+def extract_model_rows(model):
     """Extract (headers, rows) from a QAbstractItemModel without DataFrame overhead."""
-    source = model.sourceModel() if isinstance(model, QSortFilterProxyModel) else model
+    from widgets.results_view.table_model import ResultsTableModel
+
+    is_proxy = isinstance(model, QSortFilterProxyModel)
+    source = model.sourceModel() if is_proxy else model
+    headers = extract_model_headers(model)
+
+    if isinstance(source, ResultsTableModel):
+        has_proxy_filter = is_proxy and bool(model.filterRegularExpression().pattern())
+        has_proxy_sort = is_proxy and model.sortColumn() >= 0
+        if not has_proxy_filter and not has_proxy_sort:
+            return headers, source.iter_display_rows()
+
     if hasattr(source, "load_all") and hasattr(source, "canFetchMore") and source.canFetchMore():
         source.load_all()
     rows = model.rowCount()
     cols = model.columnCount()
-    headers = [model.headerData(c, Qt.Orientation.Horizontal) for c in range(cols)]
     data = [
         [model.data(model.index(r, c)) for c in range(cols)]
         for r in range(rows)
     ]
     return headers, data
+
+
+_extract_model_rows = extract_model_rows
 
 
 def _commit_cell_value_to_model(model, row: int, col: int, raw_value, null_text: str) -> None:
