@@ -90,7 +90,9 @@ class LoginDialog(QDialog):
         root.addStretch()
 
         # ── Skip link ─────────────────────────────────────────────────────────
-        skip_btn = QPushButton("Continue without login  →")
+        skip_btn = QPushButton("Continue without login")
+        skip_btn.setIcon(get_icon("mdi.arrow-right", color="#64748b"))
+        skip_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         skip_btn.setObjectName("loginSkipBtn")
         skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         skip_btn.clicked.connect(self._on_skip)
