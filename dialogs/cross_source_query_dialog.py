@@ -115,7 +115,7 @@ class CrossSourceQueryDialog(QDialog):
         header_text = QVBoxLayout()
         header_title = QLabel("Cross-Source Query Helper")
         header_title.setObjectName("dialogTitle")
-        header_subtitle = QLabel("Generate and execute multi-database JOIN queries across Unified Data Sources.")
+        header_subtitle = QLabel("Generate and execute multi-database JOIN queries across UDP.")
         header_subtitle.setObjectName("dialogSubtitle")
         header_text.addWidget(header_title)
         header_text.addWidget(header_subtitle)
