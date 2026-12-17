@@ -4,10 +4,12 @@ import time
 import logging
 import re
 import shutil
+import threading
+from typing import Any
 import sqlglot
 from sqlglot import expressions as sqlglot_exp
 import sqlparse
-from PySide6.QtCore import QRunnable, QThread, Qt, Signal
+from PySide6.QtCore import QRunnable, QThread, Signal
 import db
 from ui.feature_flags import import_feature_symbol
 from utils.export_utils import write_csv_chunks, write_xlsx_chunks
@@ -115,14 +117,14 @@ def _ensure_servicenow_tables_synced(
                 err_str = str(sync_err).strip()
                 first_line = err_str.split("\n")[0][:150]
                 logger.warning("ServiceNow auto-sync notice for %s: %s", tbl_name, first_line)
-                if force_resync:
-                    raise
                 if "500" in err_str or "snow_adc" in err_str:
                     inst = conn_data.get("instance_url", "")
                     raise ConnectionError(
                         f"ServiceNow instance {inst} is currently offline or hibernating. "
                         "Please wake up your instance at developer.servicenow.com."
                     ) from sync_err
+                if force_resync:
+                    raise
                 raise ConnectionError(
                     f"Failed to sync table '{tbl_name}' from ServiceNow: {first_line}"
                 ) from sync_err
@@ -279,6 +281,55 @@ def _resolve_uds_sources_for_query(conn_data: dict, query: str) -> list[dict] | 
     return [ds for ds in all_sources if _uds_alias(ds) in matched_aliases]
 
 
+def _rewrite_single_pg_uds_query(query: str, target_sources: list[dict] | None) -> str | None:
+    """Wrap a single-source live Postgres SELECT in postgres_query() for server-side execution."""
+    if not target_sources or len(target_sources) != 1:
+        return None
+    ds = target_sources[0]
+    source_type = (ds.get("source_type") or ds.get("db_type") or "").upper()
+    sync_mode = (ds.get("sync_mode") or "live").lower()
+    if source_type != "POSTGRES" or sync_mode == "cached":
+        return None
+
+    cleaned = strip_sql_comments(query or "").strip().rstrip(";")
+    if not cleaned:
+        return None
+    try:
+        parsed = sqlglot.parse(cleaned, read="duckdb")
+    except Exception:
+        return None
+    if len(parsed) != 1 or not isinstance(parsed[0], (sqlglot_exp.Select, sqlglot_exp.Union)):
+        return None
+
+    tree = parsed[0]
+    for fn in tree.find_all(sqlglot_exp.Anonymous):
+        fname = (fn.name or "").strip().lower()
+        if fname == "postgres_query" or fname.startswith(("duckdb_", "read_")):
+            return None
+
+    alias = _uds_alias(ds)
+    cte_names = {
+        strip_identifier_quotes(cte.alias_or_name).lower()
+        for cte in tree.find_all(sqlglot_exp.CTE)
+        if cte.alias_or_name
+    }
+    for tbl in tree.find_all(sqlglot_exp.Table):
+        name = strip_identifier_quotes(tbl.name or "").strip().lower()
+        if not name or name in cte_names:
+            continue
+        cat = strip_identifier_quotes(tbl.catalog or "").strip().lower()
+        sch = strip_identifier_quotes(tbl.db or "").strip().lower()
+        if cat == alias:
+            tbl.set("catalog", None)
+        elif not cat and sch == alias:
+            tbl.set("db", None)
+
+    pg_sql = tree.sql(dialect="postgres")
+    esc_alias = alias.replace("'", "''")
+    esc_pg_sql = pg_sql.replace("'", "''")
+    return f"SELECT * FROM postgres_query('{esc_alias}', '{esc_pg_sql}')"
+
+
 # 1. RunnableExport (For Large Data / Direct Export)
 class RunnableExport(QRunnable):
     def __init__(self, process_id, item_data, table_name, export_options, signals):
@@ -318,7 +369,7 @@ class RunnableExport(QRunnable):
                  _ensure_servicenow_tables_synced(conn_data, [self.table_name])
                  conn = db.create_servicenow_connection(conn_data)
                  query = f'SELECT * FROM "{self.table_name}"'
-            elif code == 'UDS':
+            elif code == 'UDP':
                  qual = self.item_data.get("qualified_name") or self.table_name
                  query = f'SELECT * FROM {qual}'
                  _sync_uds_servicenow_sources(conn_data, query)
@@ -384,57 +435,150 @@ class RunnableExport(QRunnable):
                 conn.close()
 
 
-# 2. RunnableExportFromModel 
+def _export_rows_to_file(
+    headers: list[str],
+    data: list[list[Any]],
+    export_options: dict,
+) -> int:
+    """Write tabular *headers* and *data* to CSV or XLSX according to *export_options*."""
+    file_path = export_options["filename"]
+    file_format = os.path.splitext(file_path)[1].lower()
+    include_header = bool(export_options.get("header", True))
 
-class RunnableExportFromModel(QRunnable):
-    # FIX: Changed arguments to accept 'model'
-    def __init__(self, process_id, model, export_options, signals):
+    if file_format == ".xlsx":
+        return write_xlsx_chunks(
+            file_path,
+            headers,
+            [data],
+            include_header=include_header,
+        )
+    delimiter = export_options.get("delimiter", ",") or ","
+    return write_csv_chunks(
+        file_path,
+        headers,
+        [data],
+        include_header=include_header,
+        delimiter=delimiter,
+        encoding=export_options.get("encoding", "utf-8"),
+        quotechar=export_options.get("quote", '"'),
+    )
+
+
+class RunnableExportRows(QRunnable):
+    """Export pre-extracted plain Python headers and rows without touching Qt GUI models."""
+
+    def __init__(self, process_id, headers, rows, export_options, signals, export_snapshot=None):
         super().__init__()
         self.process_id = process_id
-        self.model = model  # FIX: Assign model correctly
+        self.headers = list(headers or [])
+        self.rows = list(rows or [])
         self.export_options = export_options
         self.signals = signals
+        self.export_snapshot = export_snapshot
+
+    def _iter_snapshot_chunks(self, chunk_size: int = 10000):
+        from widgets.results_view.value_state import display_cell_text
+
+        snap = self.export_snapshot
+        raw_rows = snap["rows"]
+        visible_map = snap.get("visible_map")
+        overrides = snap.get("cell_overrides") or {}
+        null_text = snap.get("null_text", "NULL")
+        dt_format = snap.get("dt_format")
+        col_count = int(snap.get("col_count") or len(self.headers))
+        indices = visible_map if visible_map is not None else range(len(raw_rows))
+
+        batch: list[list[str]] = []
+        for actual_r in indices:
+            raw_row = raw_rows[actual_r]
+            row_len = len(raw_row)
+            formatted_row: list[str] = []
+            for c in range(col_count):
+                ov = overrides.get((actual_r, c)) if overrides else None
+                if ov and "display_text" in ov:
+                    formatted_row.append(str(ov["display_text"]))
+                else:
+                    val = raw_row[c] if c < row_len else None
+                    formatted_row.append(display_cell_text(val, null_text=null_text, dt_format=dt_format))
+            batch.append(formatted_row)
+            if len(batch) >= chunk_size:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
 
     def run(self):
         start_time = time.time()
         try:
-            # Check if model exists
+            if self.export_snapshot is not None:
+                file_path = self.export_options["filename"]
+                file_format = os.path.splitext(file_path)[1].lower()
+                include_header = bool(self.export_options.get("header", True))
+                headers = self.export_snapshot.get("headers") or self.headers
+                if file_format == ".xlsx":
+                    row_count = write_xlsx_chunks(
+                        file_path,
+                        headers,
+                        self._iter_snapshot_chunks(),
+                        include_header=include_header,
+                    )
+                else:
+                    delimiter = self.export_options.get("delimiter", ",") or ","
+                    row_count = write_csv_chunks(
+                        file_path,
+                        headers,
+                        self._iter_snapshot_chunks(),
+                        include_header=include_header,
+                        delimiter=delimiter,
+                        encoding=self.export_options.get("encoding", "utf-8"),
+                        quotechar=self.export_options.get("quote", '"'),
+                    )
+            else:
+                row_count = _export_rows_to_file(self.headers, self.rows, self.export_options)
+            time_taken = time.time() - start_time
+            file_path = self.export_options["filename"]
+            msg = f"Exported {row_count} rows to {os.path.basename(file_path)}"
+            emit_process_finished(self.signals, self.process_id, msg, time_taken, row_count)
+        except Exception as e:
+            emit_process_error(self.signals, self.process_id, str(e))
+
+
+# 2. RunnableExportFromModel 
+
+class RunnableExportFromModel(QRunnable):
+    """Export model contents by snapshotting rows on the caller (GUI) thread."""
+
+    def __init__(self, process_id, model, export_options, signals):
+        super().__init__()
+        self.process_id = process_id
+        self.model = model
+        self.export_options = export_options
+        self.signals = signals
+        self._snapshot_error: Exception | None = None
+        self._headers: list[str] = []
+        self._data: list[list[Any]] = []
+        if self.model is not None:
+            try:
+                from widgets.results_view.row_crud import extract_model_rows
+
+                self._headers, self._data = extract_model_rows(self.model)
+            except Exception as exc:
+                self._snapshot_error = exc
+
+    def run(self):
+        start_time = time.time()
+        try:
             if self.model is None:
                 raise ValueError("Model is None. Cannot export.")
-
-            rows, cols = self.model.rowCount(), self.model.columnCount()
-            headers = [self.model.headerData(c, Qt.Orientation.Horizontal) for c in range(cols)]
-            data = [
-                [self.model.data(self.model.index(r, c)) for c in range(cols)]
-                for r in range(rows)
-            ]
+            if self._snapshot_error is not None:
+                raise self._snapshot_error
 
             file_path = self.export_options['filename']
-            file_format = os.path.splitext(file_path)[1].lower()
-            include_header = bool(self.export_options.get('header', True))
-
-            if file_format == ".xlsx":
-                row_count = write_xlsx_chunks(
-                    file_path,
-                    headers,
-                    [data],
-                    include_header=include_header,
-                )
-            else:
-                delimiter = self.export_options.get('delimiter', ',') or ','
-                row_count = write_csv_chunks(
-                    file_path,
-                    headers,
-                    [data],
-                    include_header=include_header,
-                    delimiter=delimiter,
-                    encoding=self.export_options.get('encoding', 'utf-8'),
-                    quotechar=self.export_options.get('quote', '"'),
-                )
+            row_count = _export_rows_to_file(self._headers, self._data, self.export_options)
 
             time_taken = time.time() - start_time
             msg = f"Exported {row_count} rows to {os.path.basename(file_path)}"
-             
+
             emit_process_finished(self.signals, self.process_id, msg, time_taken, row_count)
 
         except Exception as e:
@@ -496,30 +640,51 @@ class RunnableQuery(QRunnable):
         self._is_cancelled = False
         self._conn = None
         self._child_process = None
+        self._conn_lock = threading.Lock()
 
     def cancel(self):
         self._is_cancelled = True
-        if self._child_process and self._child_process.is_alive():
+        with self._conn_lock:
+            proc = self._child_process
+            conn = self._conn
+        if proc and proc.is_alive():
             try:
-                self._child_process.terminate()
+                proc.terminate()
             except Exception:
                 pass
-        if self._conn:
+        if conn:
             try:
                 # Try to interrupt the database operation if possible
-                if hasattr(self._conn, "interrupt"): # SQLite
-                    self._conn.interrupt()
-                elif hasattr(self._conn, "cancel"): # Maybe some other drivers
-                    self._conn.cancel()
+                if hasattr(conn, "interrupt"): # SQLite / DuckDB
+                    conn.interrupt()
+                elif hasattr(conn, "cancel"): # psycopg2 / oracledb
+                    conn.cancel()
             except Exception:
                 pass
 
+    def _set_conn(self, conn, missing_msg: str):
+        if self._is_cancelled:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            return None
+        if not conn:
+            raise ConnectionError(missing_msg)
+        with self._conn_lock:
+            self._conn = conn
+        return conn
+
     def run(self):
-        self._conn = None
+        with self._conn_lock:
+            self._conn = None
         cursor = None
         start_time = time.time()
 
         try:
+            if self._is_cancelled:
+                return
             if not isinstance(self.conn_data, dict) or not self.conn_data:
                 raise ConnectionError("Incomplete connection information.")
 
@@ -548,43 +713,54 @@ class RunnableQuery(QRunnable):
             )
             # DB Execution
             if code == "CSV":
-                self._conn = db.create_csv_connection(self.conn_data)
-                if not self._conn:
-                    raise ConnectionError("Failed to connect to CSV data source")
+                if not self._set_conn(db.create_csv_connection(self.conn_data), "Failed to connect to CSV data source"):
+                    return
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
             elif code in ("EXCEL", "XLSX"):
-                self._conn = db.create_excel_connection(self.conn_data)
-                if not self._conn:
-                    raise ConnectionError("Failed to connect to Excel data source")
+                if not self._set_conn(db.create_excel_connection(self.conn_data), "Failed to connect to Excel data source"):
+                    return
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
-            elif code == "UDS":
+            elif code == "UDP":
                 _sync_uds_servicenow_sources(self.conn_data, self.query)
+                if self._is_cancelled:
+                    return
                 target_sources = _resolve_uds_sources_for_query(self.conn_data, self.query)
-                self._conn = db.create_uds_connection(self.conn_data, data_sources=target_sources)
-                if not self._conn:
-                    raise ConnectionError("Failed to connect to Unified Data Source workspace")
+                if not self._set_conn(
+                    db.create_uds_connection(self.conn_data, data_sources=target_sources),
+                    "Failed to connect to UDP workspace",
+                ):
+                    return
                 cursor = self._conn.cursor()
-                cursor.execute(self.query)
+                exec_query = _rewrite_single_pg_uds_query(self.query, target_sources)
+                if exec_query:
+                    try:
+                        cursor.execute(exec_query)
+                    except Exception:
+                        if self._is_cancelled:
+                            raise
+                        cursor.execute(self.query)
+                else:
+                    cursor.execute(self.query)
             elif code == "SERVICENOW":
                 _ensure_servicenow_tables_synced(
                     self.conn_data,
                     _extract_servicenow_table_names(self.query),
                     force_resync=bool(self.conn_data.get("force_servicenow_resync")),
                 )
-                self._conn = db.create_servicenow_connection(self.conn_data)
-                if not self._conn:
-                    raise ConnectionError("Failed to connect to ServiceNow data store")
+                if self._is_cancelled:
+                    return
+                if not self._set_conn(db.create_servicenow_connection(self.conn_data), "Failed to connect to ServiceNow data store"):
+                    return
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
             elif code == "SQLITE":
                 db_path = self.conn_data.get("db_path")
                 if not db_path:
                     raise ValueError("SQLite database path missing.")
-                self._conn = db.create_sqlite_connection(db_path)
-                if not self._conn:
-                    raise ConnectionError("Failed to connect to SQLite database")
+                if not self._set_conn(db.create_sqlite_connection(db_path), "Failed to connect to SQLite database"):
+                    return
                 
                 cursor = self._conn.cursor()
                 
@@ -598,22 +774,27 @@ class RunnableQuery(QRunnable):
                     statements = [self.query]
 
                 for stmt in statements:
+                    if self._is_cancelled:
+                        return
                     if stmt.strip():
                         cursor.execute(stmt)
             elif code == "POSTGRES":
                 # Label this connection as a worksheet session
                 db_name = self.conn_data.get("database", "postgres")
                 app_name = f"Universal SQL Client (Worksheet) - {db_name}"
-                self._conn = db.create_postgres_connection(self.conn_data, application_name=app_name, bypass_cooldown=True)
-
-                if not self._conn:
-                    raise ConnectionError("Failed to connect to PostgreSQL database")
+                if not self._set_conn(
+                    db.create_postgres_connection(self.conn_data, application_name=app_name, bypass_cooldown=True),
+                    "Failed to connect to PostgreSQL database",
+                ):
+                    return
                 cursor = self._conn.cursor()
                 cursor.execute(self.query)
             elif is_oracle:
-                self._conn = db.get_pooled_oracle_connection(conn_data=self.conn_data)
-                if not self._conn:
-                    raise ConnectionError("Failed to connect to Oracle database")
+                if not self._set_conn(
+                    db.get_pooled_oracle_connection(conn_data=self.conn_data),
+                    "Failed to connect to Oracle database",
+                ):
+                    return
                 cursor = self._conn.cursor()
 
                 from db.oracle_utils import is_oracle_explain_query, execute_oracle_explain
@@ -643,9 +824,8 @@ class RunnableQuery(QRunnable):
                     )
             else:
                 if self.conn_data.get("db_path"):
-                    self._conn = db.create_sqlite_connection(self.conn_data["db_path"])
-                    if not self._conn:
-                        raise ConnectionError("Failed to connect to SQLite database")
+                    if not self._set_conn(db.create_sqlite_connection(self.conn_data["db_path"]), "Failed to connect to SQLite database"):
+                        return
                     cursor = self._conn.cursor()
                     cursor.execute(self.query)
                 else:
@@ -783,18 +963,27 @@ class RunnableQuery(QRunnable):
                 emit_query_error(self.signals, conn_payload, self.query, 0, elapsed_time, str(e))
 
         finally:
-            if self._child_process:
+            with self._conn_lock:
+                proc = self._child_process
+                self._child_process = None
+                conn = self._conn
+                self._conn = None
+            if proc:
                 try:
-                    if self._child_process.is_alive():
-                        self._child_process.terminate()
+                    if proc.is_alive():
+                        proc.terminate()
                 except Exception:
                     pass
-                self._child_process = None
             if cursor:
-                cursor.close()
-            if self._conn:
-                self._conn.close()
-                self._conn = None
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 # 4. RunnableTransactionQuery (Manual transaction mode)
@@ -822,14 +1011,19 @@ class RunnableTransactionQuery(QRunnable):
         self._query = query
         self.signals = signals
         self._is_cancelled = False
+        self._conn_lock = threading.Lock()
 
     def cancel(self) -> None:
         self._is_cancelled = True
+        with self._conn_lock:
+            conn = self._conn
+        if conn is None:
+            return
         try:
-            if hasattr(self._conn, "cancel"):
-                self._conn.cancel()
-            elif hasattr(self._conn, "interrupt"):
-                self._conn.interrupt()
+            if hasattr(conn, "cancel"):
+                conn.cancel()
+            elif hasattr(conn, "interrupt"):
+                conn.interrupt()
         except Exception:
             pass
 
