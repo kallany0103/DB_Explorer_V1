@@ -16,10 +16,41 @@ def _quote_ident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
+def _detect_numeric_display_cols(
+    conn: duckdb.DuckDBPyConnection,
+    table_name: str,
+    raw_cols: List[str],
+    dict_cols: List[Dict[str, Any]],
+) -> set[str]:
+    """Return numeric column names whose display values are all valid numbers (not choice labels)."""
+    raw_set = set(raw_cols)
+    checks: List[Tuple[str, str]] = []
+    for c in dict_cols or []:
+        name = c.get("name")
+        if not name or f"{name}__display_value" not in raw_set:
+            continue
+        t = _map_to_duckdb_type(c.get("type", "STRING"))
+        if t in ("BIGINT", "DOUBLE"):
+            qd = _quote_ident(f"{name}__display_value")
+            checks.append((
+                name,
+                f"COUNT(*) FILTER (WHERE NULLIF(CAST({qd} AS VARCHAR), '') IS NOT NULL "
+                f"AND TRY_CAST(REPLACE(CAST({qd} AS VARCHAR), ',', '') AS {t}) IS NULL)",
+            ))
+    if not checks:
+        return set()
+    q_tbl = _quote_ident(table_name)
+    row = conn.execute(f"SELECT {', '.join(expr for _, expr in checks)} FROM _sn_raw.{q_tbl};").fetchone()
+    if not row:
+        return set()
+    return {name for (name, _), bad_count in zip(checks, row) if bad_count == 0}
+
+
 def _build_clean_view_sql(
     raw_cols: List[str],
     dict_cols: List[Dict[str, Any]],
     table_name: str,
+    cast_display_cols: Optional[set[str]] = None,
 ) -> Tuple[str, str]:
     """Build DuckDB CREATE OR REPLACE VIEW SQL for display and raw schemas."""
     raw_set = set(raw_cols)
@@ -48,6 +79,12 @@ def _build_clean_view_sql(
             seen.add(base)
             base_names.append(base)
 
+    type_by_name: Dict[str, str] = {
+        c["name"]: _map_to_duckdb_type(c.get("type", "STRING"))
+        for c in (dict_cols or [])
+        if c.get("name")
+    }
+
     display_exprs: List[str] = []
     raw_exprs: List[str] = []
     for base in base_names:
@@ -56,21 +93,43 @@ def _build_clean_view_sql(
         val_col = f"{base}__value"
         has_disp = disp_col in raw_set
         has_val = val_col in raw_set
+        target_type = type_by_name.get(base, "VARCHAR")
 
         if has_disp and has_val:
             qd, qv = _quote_ident(disp_col), _quote_ident(val_col)
-            display_exprs.append(
-                f"COALESCE(NULLIF(CAST({qd} AS VARCHAR), ''), CAST({qv} AS VARCHAR)) AS {q_base}"
-            )
-            raw_exprs.append(f"COALESCE(CAST({qv} AS VARCHAR), CAST({qd} AS VARCHAR)) AS {q_base}")
+            disp_str = f"COALESCE(NULLIF(CAST({qd} AS VARCHAR), ''), CAST({qv} AS VARCHAR))"
+            raw_str = f"COALESCE(CAST({qv} AS VARCHAR), CAST({qd} AS VARCHAR))"
         elif has_disp:
-            display_exprs.append(f"CAST({_quote_ident(disp_col)} AS VARCHAR) AS {q_base}")
-            raw_exprs.append(f"CAST({_quote_ident(disp_col)} AS VARCHAR) AS {q_base}")
+            qd = _quote_ident(disp_col)
+            disp_str = f"CAST({qd} AS VARCHAR)"
+            raw_str = f"CAST({qd} AS VARCHAR)"
         elif has_val:
-            display_exprs.append(f"CAST({_quote_ident(val_col)} AS VARCHAR) AS {q_base}")
-            raw_exprs.append(f"CAST({_quote_ident(val_col)} AS VARCHAR) AS {q_base}")
+            qv = _quote_ident(val_col)
+            disp_str = f"CAST({qv} AS VARCHAR)"
+            raw_str = f"CAST({qv} AS VARCHAR)"
+        else:
+            disp_str = f"CAST({q_base} AS VARCHAR)"
+            raw_str = f"CAST({q_base} AS VARCHAR)"
+
+        # In display views, cast temporal/boolean columns and non-choice numeric columns.
+        # Choice fields (e.g. state/priority with text labels) remain VARCHAR so labels aren't nulled.
+        can_cast_disp = (
+            target_type in ("TIMESTAMP", "BOOLEAN")
+            or (target_type != "VARCHAR" and (not has_disp or base in (cast_display_cols or ())))
+        )
+        if can_cast_disp:
+            disp_expr = f"REPLACE({disp_str}, ',', '')" if target_type in ("BIGINT", "DOUBLE") else disp_str
+            display_exprs.append(f"TRY_CAST(NULLIF({disp_expr}, '') AS {target_type}) AS {q_base}")
+        elif has_disp or has_val:
+            display_exprs.append(f"{disp_str} AS {q_base}")
         else:
             display_exprs.append(f"{q_base} AS {q_base}")
+
+        if target_type != "VARCHAR":
+            raw_exprs.append(f"TRY_CAST(NULLIF({raw_str}, '') AS {target_type}) AS {q_base}")
+        elif has_disp or has_val:
+            raw_exprs.append(f"{raw_str} AS {q_base}")
+        else:
             raw_exprs.append(f"{q_base} AS {q_base}")
 
     q_tbl = _quote_ident(table_name)
@@ -106,7 +165,8 @@ def _create_servicenow_views(
         ).fetchall()
         if raw_cols_rows:
             raw_cols = [r[0] for r in raw_cols_rows]
-            disp_sql, raw_sql = _build_clean_view_sql(raw_cols, dict_cols, table_name)
+            cast_disp = _detect_numeric_display_cols(conn, table_name, raw_cols, dict_cols)
+            disp_sql, raw_sql = _build_clean_view_sql(raw_cols, dict_cols, table_name, cast_display_cols=cast_disp)
             _drop_if_base_table(conn, "main", table_name)
             _drop_if_base_table(conn, "_sn_raw_vals", table_name)
             conn.execute(disp_sql)
