@@ -20,23 +20,6 @@ QScrollArea {
     background-color: #ffffff;
     border: none;
 }
-QScrollBar:vertical {
-    border: none;
-    background: #f8fafc;
-    width: 8px;
-    margin: 0px;
-}
-QScrollBar::handle:vertical {
-    background: #cbd5e1;
-    min-height: 20px;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #94a3b8;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
 """
 
 COPY_BUTTON_STYLE = """
