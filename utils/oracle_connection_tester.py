@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -23,36 +24,43 @@ def main() -> None:
         print(f"Error: Invalid JSON connection data: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    driver_mode = str(data.get("driver_mode", "")).lower()
-    client_dir = data.get("oracle_client_dir")
-
-    if "thick" in driver_mode or client_dir:
-        from db.oracle_utils import get_last_thick_mode_error, init_oracle_thick_mode
-
-        if not init_oracle_thick_mode(client_dir):
-            err = get_last_thick_mode_error() or "Unknown error initializing Oracle Instant Client"
-            target = client_dir or "system default"
-            print(
-                f'Oracle Thick Mode (Instant Client) failed to initialize with client directory "{target}":\n\n{err}'
-            )
-            sys.exit(2)
-
-    import oracledb
     from db.oracle_utils import (
         DEFAULT_ORACLE_PORT,
         build_oracle_dsn,
         diagnose_oracle_error,
         find_default_tns_admin_dir,
+        get_last_thick_mode_error,
         get_oracle_auth_mode,
+        init_oracle_thick_mode,
+        uses_oracle_client,
     )
+
+    client_dir = data.get("oracle_client_dir")
+    if uses_oracle_client(data):
+        tns_admin = data.get("tns_admin") or data.get("config_dir")
+        if tns_admin and not os.environ.get("TNS_ADMIN"):
+            os.environ["TNS_ADMIN"] = str(tns_admin)
+        if not init_oracle_thick_mode(client_dir):
+            err = get_last_thick_mode_error() or "Unknown error initializing Oracle Instant Client"
+            target = client_dir or "system default"
+            print(
+                f'Oracle Client failed to initialize with client directory "{target}":\n\n{err}'
+            )
+            sys.exit(2)
+
+    import oracledb
 
     dsn = data.get("dsn")
     if not dsn:
-        host = data.get("host", "localhost")
-        port = data.get("port") or DEFAULT_ORACLE_PORT
-        db_name = data.get("database") or data.get("service_name", "")
-        db_type = data.get("oracle_db_type") or data.get("database_type", "service_name")
-        dsn = build_oracle_dsn(host, port, db_name, db_type=db_type)
+        conn_mode = str(data.get("connection_mode") or data.get("conn_mode") or "").strip().lower()
+        if conn_mode == "tns":
+            dsn = data.get("tns_alias") or data.get("database") or data.get("service_name") or ""
+        else:
+            host = data.get("host", "localhost")
+            port = data.get("port") or DEFAULT_ORACLE_PORT
+            db_name = data.get("database") or data.get("service_name", "")
+            db_type = data.get("oracle_db_type") or data.get("database_type", "service_name")
+            dsn = build_oracle_dsn(host, port, db_name, db_type=db_type)
 
     kwargs = {
         "user": data.get("user", ""),
