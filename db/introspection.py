@@ -8,6 +8,7 @@ from typing import Any
 
 import db
 from db.connectors import is_oracle, is_postgres, normalize_connector_code
+from db.duckdb_manager import DuckDBManager, _discover_excel_sheets
 
 
 def _quote_sqlite_ident(name: str) -> str:
@@ -173,3 +174,89 @@ def build_update_sql(db_code: str, qualified_table_name: str, col_name: str, pk_
     col_expr = col_name if is_sn else f'"{col_name}"'
     pk_expr = pk_col if is_sn else f'"{pk_col}"'
     return f"UPDATE {qualified_table_name} SET {col_expr} = {ph1} WHERE {pk_expr} = {ph2}"
+
+
+def fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[str]]:
+    """Fetch {schema_name: [table_names]} in a single query per engine."""
+    stype = normalize_connector_code(source_payload.get("source_type") or source_payload.get("db_type") or "POSTGRES")
+    result: dict[str, list[str]] = {}
+
+    if is_postgres(stype):
+        conn = db.get_pooled_postgres_connection(source_payload, use_pool=False)
+        if not conn:
+            raise ConnectionError("Could not connect to PostgreSQL source.")
+        try:
+            hide_sys = bool((source_payload.get("options") or {}).get("hide_system_schemas", True))
+            cur = conn.cursor()
+            if hide_sys:
+                cur.execute("""
+                    SELECT table_schema, table_name
+                    FROM information_schema.tables
+                    WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                      AND table_type IN ('BASE TABLE', 'VIEW')
+                    ORDER BY table_schema, table_name
+                """)
+            else:
+                cur.execute("""
+                    SELECT table_schema, table_name
+                    FROM information_schema.tables
+                    WHERE table_type IN ('BASE TABLE', 'VIEW')
+                    ORDER BY table_schema, table_name
+                """)
+            for sch, tbl in cur.fetchall():
+                result.setdefault(sch, []).append(tbl)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    elif is_oracle(stype):
+        hide_sys = bool((source_payload.get("options") or {}).get("hide_system_schemas", True))
+        return DuckDBManager.list_uds_oracle_tables(source_payload, hide_sys=hide_sys)
+    elif stype == "SQLITE":
+        path = source_payload.get("db_path") or source_payload.get("file_path") or ""
+        tbls = db.get_sqlite_schema(path) or {}
+        if isinstance(tbls, dict) and tbls:
+            result["main"] = sorted(tbls.keys())
+    elif stype == "CSV":
+        tbls = db.get_csv_schema(source_payload) or {}
+        if isinstance(tbls, dict) and tbls:
+            result["main"] = sorted(tbls.keys())
+    elif stype == "EXCEL":
+        path = source_payload.get("db_path") or source_payload.get("file_path") or ""
+        sheets = _discover_excel_sheets(path)
+        if sheets:
+            result["main"] = sorted(v for v, _, _ in sheets)
+    elif stype == "SERVICENOW":
+        sn_tables: list[str] = []
+        if source_payload.get("instance_url"):
+            try:
+                from db.servicenow_metadata import fetch_servicenow_tables
+                raw_tables = fetch_servicenow_tables(source_payload)
+                sn_tables = [t[0] for t in raw_tables if t and t[0]]
+            except Exception:
+                sn_tables = []
+
+        if not sn_tables:
+            sn_id = source_payload.get("linked_connection_id") or source_payload.get("id")
+            if sn_id:
+                sn_path = DuckDBManager.get_servicenow_duckdb_path(sn_id)
+                if os.path.exists(sn_path):
+                    sn_conn = DuckDBManager.create_servicenow_session(sn_id, use_display_values=True)
+                    try:
+                        rows = sn_conn.execute(
+                            "SELECT table_name FROM information_schema.tables "
+                            "WHERE table_schema = 'main' AND table_name NOT LIKE '_dlt_%' "
+                            "ORDER BY table_name"
+                        ).fetchall()
+                        sn_tables = [r[0] for r in rows]
+                    finally:
+                        try:
+                            sn_conn.close()
+                        except Exception:
+                            pass
+
+        if sn_tables:
+            result["main"] = sorted(set(sn_tables), key=str.lower)
+
+    return result
