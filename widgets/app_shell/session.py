@@ -11,6 +11,7 @@ from ui.feature_flags import (
 )
 from utils.app_paths import get_settings_file_path
 from utils.session_schema import dumps_session, loads_session
+from settings.ai_providers import get_ai_api_key, save_ai_api_key
 from settings.user_settings import UserSettings, dumps_settings, loads_settings
 from widgets.worksheet.code_editor import CodeEditor
 
@@ -28,9 +29,10 @@ def _resolve_settings_file(main_window, session_file=None, settings_file=None) -
 
 
 def save_user_settings(main_window, settings_file=None) -> None:
-    """Persist permanent user preferences to settings/settings.json."""
+    """Persist permanent user preferences to settings/settings.json (API key in OS keyring)."""
     target = _resolve_settings_file(main_window, settings_file=settings_file)
     try:
+        save_ai_api_key(getattr(main_window, "ai_api_key", ""))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         raw = dumps_settings(UserSettings.from_main_window(main_window))
         with open(target, "wb") as f:
@@ -46,11 +48,21 @@ def restore_user_settings(main_window, settings_file=None, legacy_session_file=N
         if os.path.exists(target):
             with open(target, "rb") as f:
                 loads_settings(f.read()).apply_to(main_window)
+            legacy_key = (getattr(main_window, "ai_api_key", "") or "").strip()
+            if legacy_key:
+                save_ai_api_key(legacy_key)
+            else:
+                main_window.ai_api_key = get_ai_api_key()
             return
         if legacy_session_file and os.path.exists(legacy_session_file):
             with open(legacy_session_file, "rb") as f:
                 migrated = loads_settings(f.read())
             migrated.apply_to(main_window)
+            legacy_key = (getattr(main_window, "ai_api_key", "") or "").strip()
+            if legacy_key:
+                save_ai_api_key(legacy_key)
+            else:
+                main_window.ai_api_key = get_ai_api_key()
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             with open(target, "wb") as f:
                 f.write(dumps_settings(migrated))
