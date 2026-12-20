@@ -27,34 +27,24 @@ from PySide6.QtWidgets import (
 )
 
 import db
+from db.connectors import get_connector, get_connector_icon_path, is_oracle, normalize_connector_code
 from dialogs.connections.uds_source_dialog import UDSSourceDialog
 from ui.components import ConfirmDialog, PrimaryButton, SecondaryButton
 from ui.icons import get_icon
 
 
 def _format_source_mode(src: dict[str, Any]) -> str:
-    stype = (src.get("source_type") or "POSTGRES").upper()
-    if stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE"):
+    stype = normalize_connector_code(src.get("source_type") or "POSTGRES")
+    spec = get_connector(stype)
+    if spec and spec.is_file_based:
         return "Local File"
-    if stype in ("ORACLE", "ORACLE_DB", "SERVICENOW") and (src.get("sync_mode") or "live").lower() == "cached":
+    if (is_oracle(stype) or stype == "SERVICENOW") and (src.get("sync_mode") or "live").lower() == "cached":
         return "Cached"
     return "Live"
 
 
 class UDSConnectionDialog(QDialog):
     """Single split-pane dialog for creating or editing a Unified Data Source workspace."""
-
-    _ICON_MAP = {
-        "POSTGRES": "assets/postgresql.svg",
-        "ORACLE": "assets/oracle.svg",
-        "ORACLE_DB": "assets/oracle.svg",
-        "ORACLE_FA": "assets/oracle.svg",
-        "SQLITE": "assets/sqlite.svg",
-        "CSV": "assets/csv.svg",
-        "EXCEL": "assets/excel.svg",
-        "XLSX": "assets/excel.svg",
-        "SERVICENOW": "assets/servicenow.svg",
-    }
 
     def __init__(
         self,
@@ -441,7 +431,7 @@ class UDSConnectionDialog(QDialog):
             icon_lbl = QLabel()
             icon_lbl.setObjectName("udsSourceIcon")
             icon_lbl.setFixedSize(20, 20)
-            icon_rel = self._ICON_MAP.get(stype)
+            icon_rel = get_connector_icon_path(stype)
             if icon_rel:
                 icon_path = db.resource_path(icon_rel)
                 if os.path.exists(icon_path):
@@ -560,7 +550,7 @@ class UDSConnectionDialog(QDialog):
             if row_widget:
                 icon_lbl = row_widget.findChild(QLabel, "udsSourceIcon")
                 if icon_lbl:
-                    icon_rel = self._ICON_MAP.get(stype.upper())
+                    icon_rel = get_connector_icon_path(stype)
                     icon_path = db.resource_path(icon_rel) if icon_rel else ""
                     if icon_path and os.path.exists(icon_path):
                         icon_lbl.setPixmap(QIcon(icon_path).pixmap(18, 18))
