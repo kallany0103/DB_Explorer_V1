@@ -365,7 +365,8 @@ class CrossSourceQueryDialog(QDialog):
             try:
                 with sqlite3.connect(db_path) as s_conn:
                     s_cur = s_conn.cursor()
-                    s_cur.execute(f"PRAGMA table_info('{table_name}');")
+                    safe_tbl = str(table_name).replace('"', '""')
+                    s_cur.execute(f'PRAGMA table_info("{safe_tbl}");')
                     return [r[1] for r in s_cur.fetchall()]
             except Exception:
                 pass
