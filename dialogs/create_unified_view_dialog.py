@@ -243,11 +243,12 @@ class CreateUnifiedViewDialog(QDialog):
         c2 = self.step2_card.is_collapsed
         c3 = self.step3_card.is_collapsed
 
-        s1 = 0
+        full_step1 = (not c1) and c2 and c3
+        s1 = 1 if full_step1 else 0
         s2 = 0 if c2 else 1
         s3 = 0 if c3 else 1
-        # Keep Step 1 and collapsed cards pinned neatly at the top when Steps 2 & 3 are folded.
-        s_spacer = 1 if (c2 and c3) else 0
+        s_spacer = 1 if (c1 and c2 and c3) else 0
+        self.step1_card.set_full_height(full_step1)
 
         self.right_layout.setStretch(0, s1)
         self.right_layout.setStretch(1, s2)

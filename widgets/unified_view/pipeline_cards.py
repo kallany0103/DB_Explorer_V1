@@ -6,7 +6,7 @@ import os
 import uuid
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLayout,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
@@ -142,6 +143,65 @@ class _CollapsibleCard(QFrame):
         self.collapse_toggled.emit(collapsed)
 
 
+class _FlowLayout(QLayout):
+    """Minimal wrapping flow layout so table chips wrap instead of widening the splitter."""
+
+    def __init__(self, parent: QWidget | None = None, spacing: int = 6) -> None:
+        super().__init__(parent)
+        self._items: list[Any] = []
+        self._spacing = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item: Any) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> Any:
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int) -> Any:
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, max(width, 1), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        x = rect.x()
+        y = rect.y()
+        line_height = 0
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + self._spacing
+            if next_x - self._spacing > rect.right() and line_height > 0:
+                x = rect.x()
+                y = y + line_height + self._spacing
+                next_x = x + hint.width() + self._spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y()
+
+
 class TablesAndJoinsCard(_CollapsibleCard):
     """Step 1 card: selected source table chips and inline join condition rows."""
 
@@ -151,6 +211,7 @@ class TablesAndJoinsCard(_CollapsibleCard):
     def __init__(self, parent: QWidget | None = None) -> None:
         self.nodes: list[SourceTableNode] = []
         self.joins: list[JoinEdge] = []
+        self._full_height = False
         super().__init__("1. Tables & Joins", collapsed=False, parent=parent)
         self._build_card_body()
 
@@ -162,18 +223,42 @@ class TablesAndJoinsCard(_CollapsibleCard):
         self.header_actions.addWidget(self.add_join_btn)
 
         self.chips_container = QWidget()
-        self.chips_layout = QHBoxLayout(self.chips_container)
-        self.chips_layout.setContentsMargins(0, 0, 0, 0)
-        self.chips_layout.setSpacing(6)
+        self.chips_layout = _FlowLayout(self.chips_container, spacing=6)
         self.body_layout.addWidget(self.chips_container)
 
+        self.joins_scroll = QScrollArea()
+        self.joins_scroll.setObjectName("uvJoinsScroll")
+        self.joins_scroll.setWidgetResizable(True)
+        self.joins_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.joins_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.joins_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.joins_scroll.setVisible(False)
         self.joins_container = QWidget()
+        self.joins_container.setObjectName("uvJoinsContainer")
         self.joins_layout = QVBoxLayout(self.joins_container)
-        self.joins_layout.setContentsMargins(0, 0, 0, 0)
+        self.joins_layout.setContentsMargins(0, 0, 4, 0)
         self.joins_layout.setSpacing(6)
-        self.body_layout.addWidget(self.joins_container)
+        self.joins_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.joins_scroll.setWidget(self.joins_container)
+        self.body_layout.addWidget(self.joins_scroll, 1)
 
         self._refresh_ui()
+
+    def set_full_height(self, full: bool) -> None:
+        """Allow the joins list to expand when Steps 2 & 3 are collapsed."""
+        self._full_height = full
+        self._sync_joins_height()
+
+    def _sync_joins_height(self) -> None:
+        if not self.joins:
+            return
+        if self._full_height:
+            self.joins_scroll.setMinimumHeight(0)
+            self.joins_scroll.setMaximumHeight(16777215)
+        else:
+            total_h = len(self.joins) * 34 + max(0, len(self.joins) - 1) * 6
+            self.joins_scroll.setMinimumHeight(min(total_h, 38))
+            self.joins_scroll.setMaximumHeight(min(total_h, 120))
 
     def set_data(self, nodes: list[SourceTableNode], joins: list[JoinEdge]) -> None:
         """Replace state and rebuild chips and join rows."""
@@ -214,7 +299,7 @@ class TablesAndJoinsCard(_CollapsibleCard):
             hint = QLabel("Click Add on any table on the left to begin.")
             hint.setObjectName("uvFieldLabel")
             self.chips_layout.addWidget(hint)
-            self.chips_layout.addStretch()
+            self.joins_scroll.setVisible(False)
             return
 
         for idx, node in enumerate(self.nodes):
@@ -239,14 +324,18 @@ class TablesAndJoinsCard(_CollapsibleCard):
             c_lay.addWidget(lbl)
             c_lay.addWidget(rm_btn)
             self.chips_layout.addWidget(chip)
-        self.chips_layout.addStretch()
 
-        if can_join:
+        show_joins = can_join and bool(self.joins)
+        self.joins_scroll.setVisible(show_joins)
+        if show_joins:
             for edge in self.joins:
                 self.joins_layout.addWidget(self._build_join_row(edge))
+            self._sync_joins_height()
 
     def _build_join_row(self, edge: JoinEdge) -> QWidget:
         row_w = QWidget()
+        row_w.setObjectName("uvJoinRow")
+        row_w.setFixedHeight(34)
         lay = QHBoxLayout(row_w)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -260,8 +349,12 @@ class TablesAndJoinsCard(_CollapsibleCard):
 
         left_combo = QComboBox()
         left_combo.setObjectName("uvCombo")
+        left_combo.setMinimumWidth(0)
+        left_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         right_combo = QComboBox()
         right_combo.setObjectName("uvCombo")
+        right_combo.setMinimumWidth(0)
+        right_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for label, nid, cname in col_choices:
             left_combo.addItem(label, (nid, cname))
             right_combo.addItem(label, (nid, cname))
@@ -401,6 +494,7 @@ class ColumnsAndFiltersCard(_CollapsibleCard):
 
     def _build_card_body(self) -> None:
         self.table = QTableWidget(0, 6)
+        self.table.setObjectName("uvTable")
         self.table.setHorizontalHeaderLabels(["", "Column", "Source", "Type", "Rename As", "Filter"])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(30)
@@ -426,11 +520,13 @@ class ColumnsAndFiltersCard(_CollapsibleCard):
         self.body_layout.addWidget(self.table, 1)
 
         self.comp_scroll = QScrollArea()
+        self.comp_scroll.setObjectName("uvCompScroll")
         self.comp_scroll.setWidgetResizable(True)
         self.comp_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.comp_scroll.setMaximumHeight(92)
         self.comp_scroll.setVisible(False)
         self.comp_container = QWidget()
+        self.comp_container.setObjectName("uvCompContainer")
         self.comp_layout = QVBoxLayout(self.comp_container)
         self.comp_layout.setContentsMargins(0, 0, 4, 0)
         self.comp_layout.setSpacing(4)
@@ -539,6 +635,7 @@ class ColumnsAndFiltersCard(_CollapsibleCard):
         self.comp_scroll.setVisible(bool(self.computed_columns))
         for comp in self.computed_columns:
             row_w = QWidget()
+            row_w.setObjectName("uvCompRow")
             lay = QHBoxLayout(row_w)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(6)
@@ -685,6 +782,7 @@ class PreviewAndSqlCard(_CollapsibleCard):
         self.preview_status = QLabel("Add tables above and click Run Preview to inspect up to 50 rows.")
         self.preview_status.setObjectName("uvFieldLabel")
         self.preview_table = QTableWidget()
+        self.preview_table.setObjectName("uvTable")
         self.preview_table.setAlternatingRowColors(True)
         self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.preview_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -758,6 +856,10 @@ class PreviewAndSqlCard(_CollapsibleCard):
         for r_idx, row in enumerate(rows):
             for c_idx, val in enumerate(row):
                 self.preview_table.setItem(r_idx, c_idx, QTableWidgetItem("" if val is None else str(val)))
+        self.preview_table.resizeColumnsToContents()
+        for c_idx in range(len(columns)):
+            cur_w = self.preview_table.columnWidth(c_idx)
+            self.preview_table.setColumnWidth(c_idx, min(max(cur_w + 16, 80), 260))
         summary = f"{len(rows)} rows · {elapsed_ms} ms"
         self.preview_status.setText(f"Showing {summary}")
         self.summary_lbl.setText(summary)
