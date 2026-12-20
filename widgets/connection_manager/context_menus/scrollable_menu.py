@@ -63,18 +63,18 @@ class ScrollableMenuRow(QFrame):
         # Action title
         self.text_lbl = QLabel(action.text())
         text_color = "#1F2937" if action.isEnabled() else "#9CA3AF"
-        self.text_lbl.setStyleSheet(f"color: {text_color}; font-size: 9pt;")
+        self.text_lbl.setStyleSheet(f"QLabel {{ color: {text_color}; font-size: 9pt; }}")
         layout.addWidget(self.text_lbl, 1)
 
         # Shortcut or Submenu arrow
         shortcut_text = action.shortcut().toString()
         if shortcut_text:
             sc_lbl = QLabel(shortcut_text)
-            sc_lbl.setStyleSheet("color: #6B7280; font-size: 8.5pt;")
+            sc_lbl.setStyleSheet("QLabel { color: #6B7280; font-size: 8.5pt; }")
             layout.addWidget(sc_lbl)
         elif self.submenu:
             chevron_lbl = QLabel("›")
-            chevron_lbl.setStyleSheet("color: #6B7280; font-size: 11pt; font-weight: bold;")
+            chevron_lbl.setStyleSheet("QLabel { color: #6B7280; font-size: 11pt; font-weight: 400; }")
             layout.addWidget(chevron_lbl)
 
         self._apply_idle_style()
@@ -88,13 +88,13 @@ class ScrollableMenuRow(QFrame):
         bg = "#FEE2E2" if self.is_danger else "#EEF4FA"
         fg = "#DC2626" if self.is_danger else "#1E293B"
         self.setStyleSheet(f"ScrollableMenuRow {{ background-color: {bg}; border-radius: 5px; }}")
-        self.text_lbl.setStyleSheet(f"color: {fg}; font-size: 9pt;")
+        self.text_lbl.setStyleSheet(f"QLabel {{ color: {fg}; font-size: 9pt; }}")
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
         self._apply_idle_style()
         text_color = "#1F2937" if self.action.isEnabled() else "#9CA3AF"
-        self.text_lbl.setStyleSheet(f"color: {text_color}; font-size: 9pt;")
+        self.text_lbl.setStyleSheet(f"QLabel {{ color: {text_color}; font-size: 9pt; }}")
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -123,7 +123,7 @@ class ScrollableMenuSeparator(QFrame):
         super().__init__()
         self.scroll_area = scroll_area
         self.setFixedHeight(1)
-        self.setStyleSheet("background-color: #E2E8F0; margin: 3px 6px;")
+        self.setStyleSheet("ScrollableMenuSeparator { background-color: #E2E8F0; margin: 3px 6px; }")
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         if self.scroll_area:
