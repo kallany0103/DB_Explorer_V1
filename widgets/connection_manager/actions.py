@@ -4,6 +4,7 @@ import time
 import uuid
 
 import db
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from ui.icons import get_icon
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QStandardItem
@@ -92,12 +93,12 @@ class ConnectionActions:
 
     def get_connection(self, item_data):
         """Returns a database connection based on db_type."""
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data')
-        if db_type == 'postgres':
+        if is_postgres(db_type):
             pg_conn_data = {key: conn_data.get(key) for key in ['host', 'port', 'database', 'user', 'password']}
             return db.create_postgres_connection(**pg_conn_data)
-        elif db_type == 'sqlite':
+        elif db_type == 'SQLITE':
             return db.create_sqlite_connection(conn_data.get('db_path'))
         return None
 
@@ -114,18 +115,18 @@ class ConnectionActions:
             return
 
         conn_data = dict(item_data.get('conn_data', {}))
-        db_type = item_data.get('db_type')
-        conn_data['code'] = (conn_data.get('code') or db_type or '').upper()
+        db_type = normalize_connector_code(conn_data.get('code') or item_data.get('db_type'))
+        conn_data['code'] = db_type
 
-        uds_qual = self._format_uds_qualified_name(item_data) if conn_data.get('code') == 'UDP' else None
+        uds_qual = self._format_uds_qualified_name(item_data) if db_type == 'UDP' else None
         if uds_qual:
             query = f'SELECT COUNT(*) FROM {uds_qual};'
-        elif db_type in ('postgres', 'udp') or conn_data.get('code') in ('POSTGRES', 'UDP'):
+        elif is_postgres(db_type) or db_type == 'UDP':
             schema = item_data.get("schema_name", "public")
             schema_quoted = f'"{schema}"'
             # Handle Materialized Views separately if needed, but COUNT(*) is the same
             query = f'SELECT COUNT(*) FROM {schema_quoted}."{table_name}";'
-        elif db_type == 'csv':
+        elif db_type == 'CSV':
             query = f'SELECT COUNT(*) FROM [{table_name}]'
         else:
             query = f'SELECT COUNT(*) FROM "{table_name}";'
@@ -198,14 +199,14 @@ class ConnectionActions:
                 db_combo_box.setCurrentIndex(i)
                 break
 
-        db_type = str(item_data.get("db_type") or conn_data.get("code") or "").lower()
-        if db_type == "udp" and item_data.get("qualified_name"):
+        db_type = normalize_connector_code(item_data.get("db_type") or conn_data.get("code"))
+        if db_type == "UDP" and item_data.get("qualified_name"):
             qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
             new_tab.table_name = qual
             query = f'SELECT * FROM {qual};'
         else:
             schema = item_data.get("schema_name")
-            if db_type in ("postgres", "postgresql", "udp") and not schema:
+            if (is_postgres(db_type) or db_type == "UDP") and not schema:
                 schema = "public"
 
             if schema:
@@ -509,7 +510,7 @@ class ConnectionActions:
         """Opens a new worksheet and populates a SELECT * query."""
         if not item_data or not table_name:
             return
-        code = ((item_data.get("conn_data") or {}).get("code") or item_data.get("db_type") or "").upper()
+        code = normalize_connector_code((item_data.get("conn_data") or {}).get("code") or item_data.get("db_type"))
         limit_val = 1000 if code == "SERVICENOW" else 100
         target = (self._format_uds_qualified_name(item_data) if code == "UDP" else None) or table_name
         query = f"SELECT *\nFROM {target}\nLIMIT {limit_val};\n"
@@ -561,14 +562,13 @@ class ConnectionActions:
         if item_data.get('db_type') == 'csv':
             conn_data['table_name'] = item_data.get('table_name')
 
-        conn_data['code'] = (conn_data.get('code') or item_data.get('db_type') or '').upper()
-
-        code = conn_data.get('code')
+        code = normalize_connector_code(conn_data.get('code') or item_data.get('db_type'))
+        conn_data['code'] = code
         if code == 'UDP' and item_data.get("qualified_name"):
             qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
             new_tab.table_name = qual
             query = f'SELECT * FROM {qual}'
-        elif code in ('POSTGRES', 'UDP'):
+        elif is_postgres(code) or code == 'UDP':
             schema = item_data.get("schema_name", "public")
             schema_quoted = f'"{schema}"'
             new_tab.table_name = f'{schema_quoted}.{table_name}'
@@ -579,13 +579,13 @@ class ConnectionActions:
         elif code == 'CSV':
             new_tab.table_name = f'[{table_name}]'
             query = f'SELECT * FROM {table_name}'
-        elif code in ('EXCEL', 'XLSX'):
+        elif code == 'EXCEL':
             new_tab.table_name = table_name
             query = f'SELECT * FROM "{table_name}"'
         elif code == 'SERVICENOW':
             new_tab.table_name = table_name
             query = f'SELECT * FROM {table_name}'
-        elif code in ('ORACLE', 'ORACLE_DB'):
+        elif is_oracle(code):
             new_tab.table_name = table_name
             query = f'SELECT * FROM {table_name}'
         else:
