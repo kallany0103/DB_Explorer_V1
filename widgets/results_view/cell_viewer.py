@@ -14,6 +14,8 @@ from typing import Optional
 import xml.dom.minidom
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer
+
+from ui.shortcuts import Shortcuts
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -526,15 +528,15 @@ class CellValueViewerDialog(QDialog):
         return sep
 
     def _setup_shortcuts(self) -> None:
-        QShortcut(QKeySequence("Ctrl+F"), self, activated=lambda: self.search_toggle_btn.setChecked(True))
-        QShortcut(QKeySequence("Ctrl+Shift+F"), self, activated=self.format_content)
-        QShortcut(QKeySequence("Ctrl+E"), self, activated=self.export_to_file)
-        QShortcut(QKeySequence("F3"), self, activated=self.find_next)
-        QShortcut(QKeySequence("Shift+F3"), self, activated=self.find_prev)
+        QShortcut(QKeySequence(Shortcuts.FIND), self, activated=lambda: self.search_toggle_btn.setChecked(True))
+        QShortcut(QKeySequence(Shortcuts.FORMAT_SQL), self, activated=self.format_content)
+        QShortcut(QKeySequence(Shortcuts.EXPORT), self, activated=self.export_to_file)
+        QShortcut(QKeySequence(Shortcuts.FIND_NEXT), self, activated=self.find_next)
+        QShortcut(QKeySequence(Shortcuts.FIND_PREV), self, activated=self.find_prev)
         if not self.is_read_only:
-            QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.apply_changes)
-            QShortcut(QKeySequence("Ctrl+Enter"), self, activated=self.apply_changes)
-            QShortcut(QKeySequence("Ctrl+S"), self, activated=self.apply_changes)
+            QShortcut(QKeySequence(Shortcuts.APPLY_RETURN), self, activated=self.apply_changes)
+            QShortcut(QKeySequence(Shortcuts.APPLY_ENTER), self, activated=self.apply_changes)
+            QShortcut(QKeySequence(Shortcuts.SAVE), self, activated=self.apply_changes)
 
     def eventFilter(self, watched, event) -> bool:
         if (
