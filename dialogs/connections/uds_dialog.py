@@ -256,7 +256,7 @@ class UDSConnectionDialog(QDialog):
         self.empty_hint = QLabel("No sources yet. Use '+ Add' or 'Select Existing' above.")
         self.empty_hint.setWordWrap(True)
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_hint.setStyleSheet("color: #6b7280; font-size: 8.5pt; padding: 4px 0;")
+        self.empty_hint.setStyleSheet("QLabel { color: #6b7280; font-size: 8.5pt; padding: 4px 0; }")
         sources_page_layout.addWidget(self.empty_hint)
         self.left_stack.addWidget(sources_page)
 
@@ -269,12 +269,12 @@ class UDSConnectionDialog(QDialog):
         drawer_layout.setSpacing(6)
 
         drawer_title = QLabel("Select Existing Connections")
-        drawer_title.setStyleSheet("font-size: 8.5pt; font-weight: 600; color: #1f2937;")
+        drawer_title.setStyleSheet("QLabel { font-size: 8.5pt; font-weight: 400; color: #1f2937; }")
         drawer_layout.addWidget(drawer_title)
 
         self.import_search = QLineEdit()
         self.import_search.setPlaceholderText("Filter connections...")
-        self.import_search.setStyleSheet("min-height: 26px; font-size: 8.5pt;")
+        self.import_search.setStyleSheet("QLineEdit { min-height: 26px; font-size: 8.5pt; }")
         self.import_search.textChanged.connect(self._filter_import_list)
         drawer_layout.addWidget(self.import_search)
 
@@ -331,7 +331,7 @@ class UDSConnectionDialog(QDialog):
         empty_lbl = QLabel("Select a source on the left, or click '+ Add' / 'Select Existing' to add one.")
         empty_lbl.setWordWrap(True)
         empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_lbl.setStyleSheet("color: #6b7280; font-size: 9.5pt;")
+        empty_lbl.setStyleSheet("QLabel { color: #6b7280; font-size: 9.5pt; }")
         empty_layout.addWidget(empty_lbl)
         self.right_stack.addWidget(empty_editor)
 
@@ -356,7 +356,7 @@ class UDSConnectionDialog(QDialog):
         footer.setContentsMargins(0, 2, 0, 0)
         footer.setSpacing(8)
         footer_hint = QLabel("Changes are saved when you click Save / Update.")
-        footer_hint.setStyleSheet("color: #6b7280; font-size: 8.5pt;")
+        footer_hint.setStyleSheet("QLabel { color: #6b7280; font-size: 8.5pt; }")
         footer.addWidget(footer_hint)
         footer.addStretch()
 
@@ -612,7 +612,7 @@ class UDSConnectionDialog(QDialog):
             cname = conn.get("name") or "Connection"
             stype = (conn.get("type_code") or conn.get("source_type") or "DB").upper()
             chk = QCheckBox(f"{cname} ({stype.title()})")
-            chk.setStyleSheet("font-size: 8.5pt; color: #374151; background-color: #ffffff;")
+            chk.setStyleSheet("QCheckBox { font-size: 8.5pt; color: #374151; background-color: #ffffff; }")
             if cid in existing_linked_ids:
                 chk.setChecked(True)
             self._import_list_layout.addWidget(chk)
@@ -620,7 +620,7 @@ class UDSConnectionDialog(QDialog):
 
         if not saved:
             lbl = QLabel("No saved connections found.")
-            lbl.setStyleSheet("font-size: 8.5pt; color: #6b7280; background-color: #ffffff;")
+            lbl.setStyleSheet("QLabel { font-size: 8.5pt; color: #6b7280; background-color: #ffffff; }")
             self._import_list_layout.addWidget(lbl)
         self._import_list_layout.addStretch(1)
 
