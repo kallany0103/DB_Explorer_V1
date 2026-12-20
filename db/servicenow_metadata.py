@@ -106,6 +106,7 @@ def _fetch_oauth_token(
     user: str = "",
     password: str = "",
     timeout: float = 15.0,
+    verify_ssl: bool = True,
 ) -> str:
     """Fetch an OAuth 2.0 Bearer access token from ServiceNow."""
     norm_url = _normalize_instance_url(instance_url)
@@ -126,7 +127,7 @@ def _fetch_oauth_token(
             "client_secret": client_secret,
         }
 
-    with httpx.Client(verify=False, timeout=timeout) as client:
+    with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
         resp = client.post(token_url, data=data)
         if resp.status_code == 200:
             token = resp.json().get("access_token")
@@ -155,6 +156,7 @@ def _prepare_client_config(
     headers = {"Accept": "application/json"}
     auth = None
 
+    verify_ssl = bool(conn_data.get("verify_ssl", True))
     if "oauth" in auth_type:
         token = _fetch_oauth_token(
             instance_url,
@@ -163,6 +165,7 @@ def _prepare_client_config(
             user=conn_data.get("user") or "",
             password=conn_data.get("password") or "",
             timeout=timeout,
+            verify_ssl=verify_ssl,
         )
         headers["Authorization"] = f"Bearer {token}"
     else:
@@ -178,11 +181,12 @@ def _prepare_client_config(
 def _build_client(conn_data: Dict[str, Any], timeout: float = 15.0) -> Tuple[httpx.Client, str, str]:
     """Create an authenticated httpx.Client plus normalized base URL and Table API prefix."""
     auth, headers, instance_url, api_path = _prepare_client_config(conn_data, timeout=timeout)
+    verify_ssl = bool(conn_data.get("verify_ssl", True))
     client = httpx.Client(
         auth=auth,
         headers=headers,
         timeout=timeout,
-        verify=False,  # Allow corporate enterprise self-signed certificates
+        verify=verify_ssl,
     )
     return client, instance_url, api_path
 
@@ -192,11 +196,12 @@ def _build_async_client(
 ) -> Tuple[httpx.AsyncClient, str, str]:
     """Create an authenticated httpx.AsyncClient plus normalized base URL and Table API prefix."""
     auth, headers, instance_url, api_path = _prepare_client_config(conn_data, timeout=timeout)
+    verify_ssl = bool(conn_data.get("verify_ssl", True))
     client = httpx.AsyncClient(
         auth=auth,
         headers=headers,
         timeout=timeout,
-        verify=False,
+        verify=verify_ssl,
     )
     return client, instance_url, api_path
 
