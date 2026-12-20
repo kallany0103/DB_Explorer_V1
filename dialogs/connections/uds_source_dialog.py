@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon
 
 from db.connectors import get_connector_icon_path
+from db.introspection import fetch_source_schema_tree as _fetch_source_schema_tree
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -38,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
-from db.duckdb_manager import DuckDBManager, _discover_excel_sheets
+from db.duckdb_manager import DuckDBManager
 from dialogs.connections.engine_forms import (
     BaseEngineForm,
     CSVEngineForm,
@@ -50,130 +51,6 @@ from dialogs.connections.engine_forms import (
 )
 from ui.components import LoadingOverlay, PrimaryButton, SearchBox, SecondaryButton
 from workers.workers import WorkerThread
-
-
-def _fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[str]]:
-    """Fetches {schema_name: [table_names]} in a single fast query per engine off the GUI thread."""
-    stype = (source_payload.get("source_type") or source_payload.get("db_type") or "POSTGRES").upper()
-    result: dict[str, list[str]] = {}
-
-    if stype == "POSTGRES":
-        conn = db.get_pooled_postgres_connection(source_payload, use_pool=False)
-        if not conn:
-            raise ConnectionError("Could not connect to PostgreSQL source.")
-        try:
-            hide_sys = bool((source_payload.get("options") or {}).get("hide_system_schemas", True))
-            cur = conn.cursor()
-            if hide_sys:
-                cur.execute("""
-                    SELECT table_schema, table_name
-                    FROM information_schema.tables
-                    WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-                      AND table_type IN ('BASE TABLE', 'VIEW')
-                    ORDER BY table_schema, table_name
-                """)
-            else:
-                cur.execute("""
-                    SELECT table_schema, table_name
-                    FROM information_schema.tables
-                    WHERE table_type IN ('BASE TABLE', 'VIEW')
-                    ORDER BY table_schema, table_name
-                """)
-            for sch, tbl in cur.fetchall():
-                result.setdefault(sch, []).append(tbl)
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
-    elif stype.startswith("ORACLE"):
-        hide_sys = bool((source_payload.get("options") or {}).get("hide_system_schemas", True))
-        return DuckDBManager.list_uds_oracle_tables(source_payload, hide_sys=hide_sys)
-        try:
-            hide_sys = bool((source_payload.get("options") or {}).get("hide_system_schemas", True))
-            cur = conn.cursor()
-            if not hide_sys:
-                cur.execute("""
-                    SELECT owner, table_name
-                    FROM all_tables
-                    ORDER BY owner, table_name
-                """)
-            else:
-                try:
-                    cur.execute("""
-                        SELECT t.owner, t.table_name
-                        FROM all_tables t
-                        JOIN all_users u ON u.username = t.owner
-                        WHERE t.owner = USER OR u.oracle_maintained = 'N'
-                        ORDER BY t.owner, t.table_name
-                    """)
-                except Exception:
-                    cur.execute("""
-                        SELECT owner, table_name
-                        FROM all_tables
-                        WHERE owner = USER
-                           OR owner NOT IN (
-                               'SYS', 'OUTLN', 'XDB', 'WMSYS', 'CTXSYS', 'MDSYS', 'ORDSYS',
-                               'APPQOSSYS', 'AUDSYS', 'DBSFWUSER', 'DBSNMP', 'DVSYS',
-                               'GGSHAREDCAP', 'GSMADMIN_INTERNAL', 'LBACSYS', 'OJVMSYS',
-                               'OLAPSYS', 'VECSYS'
-                           )
-                        ORDER BY owner, table_name
-                    """)
-            for sch, tbl in cur.fetchall():
-                result.setdefault(sch, []).append(tbl)
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
-    elif stype == "SQLITE":
-        path = source_payload.get("db_path") or source_payload.get("file_path") or ""
-        tbls = db.get_sqlite_schema(path) or {}
-        if isinstance(tbls, dict) and tbls:
-            result["main"] = sorted(tbls.keys())
-    elif stype in ("CSV", "FILE", "FLAT_FILE"):
-        tbls = db.get_csv_schema(source_payload) or {}
-        if isinstance(tbls, dict) and tbls:
-            result["main"] = sorted(tbls.keys())
-    elif stype in ("EXCEL", "XLSX"):
-        path = source_payload.get("db_path") or source_payload.get("file_path") or ""
-        sheets = _discover_excel_sheets(path)
-        if sheets:
-            result["main"] = sorted(v for v, _, _ in sheets)
-    elif stype == "SERVICENOW":
-        sn_tables: list[str] = []
-        if source_payload.get("instance_url"):
-            try:
-                from db.servicenow_metadata import fetch_servicenow_tables
-                raw_tables = fetch_servicenow_tables(source_payload)
-                sn_tables = [t[0] for t in raw_tables if t and t[0]]
-            except Exception:
-                sn_tables = []
-
-        if not sn_tables:
-            sn_id = source_payload.get("linked_connection_id") or source_payload.get("id")
-            if sn_id:
-                sn_path = DuckDBManager.get_servicenow_duckdb_path(sn_id)
-                if os.path.exists(sn_path):
-                    sn_conn = DuckDBManager.create_servicenow_session(sn_id, use_display_values=True)
-                    try:
-                        rows = sn_conn.execute(
-                            "SELECT table_name FROM information_schema.tables "
-                            "WHERE table_schema = 'main' AND table_name NOT LIKE '_dlt_%' "
-                            "ORDER BY table_name"
-                        ).fetchall()
-                        sn_tables = [r[0] for r in rows]
-                    finally:
-                        try:
-                            sn_conn.close()
-                        except Exception:
-                            pass
-
-        if sn_tables:
-            result["main"] = sorted(set(sn_tables), key=str.lower)
-
-    return result
 
 
 class _SchemaTablePickerDialog(QDialog):
