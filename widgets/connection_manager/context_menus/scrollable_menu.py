@@ -153,7 +153,8 @@ def create_scrollable_action_widget(
     """)
 
     container = QWidget()
-    container.setStyleSheet("background: transparent;")
+    container.setObjectName("scrollableMenuContainer")
+    container.setStyleSheet("QWidget#scrollableMenuContainer { background: transparent; }")
     layout = QVBoxLayout(container)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(1)
