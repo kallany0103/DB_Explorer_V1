@@ -260,3 +260,86 @@ def fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[s
             result["main"] = sorted(set(sn_tables), key=str.lower)
 
     return result
+
+
+def get_sqlite_table_ddl(db_path: str, table_name: str) -> str | None:
+    """Return CREATE TABLE DDL for a SQLite table, or None if not found."""
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        )
+        row = cursor.fetchone()
+        return f"{row[0]};" if row and row[0] else None
+
+
+def get_postgres_sequence_ddl(conn_data: dict[str, Any], schema_name: str, seq_name: str) -> str | None:
+    """Return a CREATE SEQUENCE statement for a PostgreSQL sequence."""
+    conn = None
+    cursor = None
+    try:
+        conn = db.get_pooled_postgres_connection(
+            conn_data,
+            application_name=f"Universal SQL Client (Scripting) - {conn_data.get('database', 'postgres')}",
+            use_pool=True,
+        )
+        if not conn:
+            raise ConnectionError("Failed to establish database connection")
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 'CREATE SEQUENCE ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) || ';' "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relname = %s AND n.nspname = %s;",
+            (seq_name, schema_name),
+        )
+        row = cursor.fetchone()
+        return row[0] if row else None
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+        if conn is not None:
+            db.return_pooled_postgres_connection(conn_data, conn=conn)
+
+
+def get_postgres_function_ddl(conn_data: dict[str, Any], schema_name: str | None, func_name: str) -> str | None:
+    """Return CREATE OR REPLACE FUNCTION DDL for a PostgreSQL function."""
+    conn = None
+    cursor = None
+    try:
+        conn = db.get_pooled_postgres_connection(
+            conn_data,
+            application_name=f"Universal SQL Client (Scripting) - {conn_data.get('database', 'postgres')}",
+            use_pool=True,
+        )
+        if not conn:
+            raise ConnectionError("Failed to establish database connection")
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT pg_get_functiondef(p.oid)
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = %s
+              AND p.proname || '(' || pg_get_function_arguments(p.oid) || ')' = %s;
+            """,
+            (schema_name, func_name),
+        )
+        row = cursor.fetchone()
+        if not row or not row[0]:
+            return None
+        sql = row[0]
+        if not sql.strip().upper().startswith("CREATE OR REPLACE"):
+            sql = sql.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
+        return f"{sql};"
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+        if conn is not None:
+            db.return_pooled_postgres_connection(conn_data, conn=conn)
