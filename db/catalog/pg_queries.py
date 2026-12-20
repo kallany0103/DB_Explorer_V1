@@ -671,3 +671,19 @@ GET_DATABASE_STATS = """
     FROM pg_stat_database 
     WHERE datname = %s;
 """
+
+LIST_FDW_NAMES = "SELECT fdwname FROM pg_foreign_data_wrapper ORDER BY fdwname;"
+
+LIST_FOREIGN_SERVERS_FOR_FDW = (
+    "SELECT srvname FROM pg_foreign_server "
+    "WHERE srvfdw = (SELECT oid FROM pg_foreign_data_wrapper WHERE fdwname = %s) "
+    "ORDER BY srvname;"
+)
+
+LIST_USER_MAPPINGS_FOR_SERVER = (
+    "SELECT usename FROM pg_user_mappings WHERE srvname = %s ORDER BY 1;"
+)
+
+LIST_EXTENSION_NAMES = "SELECT extname FROM pg_extension ORDER BY extname;"
+
+LIST_LANGUAGE_NAMES = "SELECT lanname FROM pg_language ORDER BY lanname;"
