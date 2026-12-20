@@ -75,9 +75,11 @@ def loads_settings(raw_bytes: bytes) -> UserSettings:
 
 
 def dumps_settings(payload: UserSettings | dict[str, Any]) -> bytes:
-    """Validate *payload* as UserSettings and serialize with orjson."""
+    """Validate *payload* as UserSettings and serialize with orjson (secrets excluded)."""
     model = payload if isinstance(payload, UserSettings) else UserSettings.model_validate(payload)
+    data = model.model_dump(mode="json")
+    data.pop("ai_api_key", None)
     return orjson.dumps(
-        model.model_dump(mode="json"),
+        data,
         option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS,
     )
