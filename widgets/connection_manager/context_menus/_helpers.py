@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QMenu
 from ui.icons import get_icon
 
 from ui.feature_flags import is_feature_enabled
+from ui.shortcuts import Shortcuts
 from widgets.connection_manager.menu_style import apply_menu_style
 
 
@@ -36,13 +37,13 @@ def stub(*_):
 def add_properties_statistics_actions(menu, manager, item_data, obj_name):
     """Add Properties/Statistics items that open or refresh inspector workbench tabs."""
     if is_feature_enabled(manager, "object_inspector"):
-        act = action(manager, "Properties", "msc.settings", shortcut="Alt+Shift+E")
+        act = action(manager, "Properties", "msc.settings", shortcut=Shortcuts.PROPERTIES)
         act.triggered.connect(
             lambda _checked=False, data=item_data, name=obj_name: manager.open_properties_workbench(data, name)
         )
         menu.addAction(act)
 
-        act = action(manager, "Statistics", "msc.graph", shortcut="Alt+Shift+S")
+        act = action(manager, "Statistics", "msc.graph", shortcut=Shortcuts.STATISTICS)
         act.triggered.connect(
             lambda _checked=False, data=item_data, name=obj_name: manager.open_statistics_workbench(data, name)
         )
