@@ -4,9 +4,13 @@ import datetime
 import os
 from PySide6.QtCore import QObject, Signal, QRunnable
 import db
-import dialogs.properties.pg_queries as pg_queries
-import dialogs.properties.oracle_queries as oracle_queries
-from workers.inspector_stats import fetch_statistics_results
+import db.catalog.pg_queries as pg_queries
+import db.catalog.oracle_queries as oracle_queries
+from workers.inspector_stats import (
+    fetch_statistics_results,
+    is_oracle as _is_oracle_item,
+    is_sqlite as _is_sqlite_item,
+)
 
 _INT64_MAX = 9223372036854775807
 _INT64_MIN = -9223372036854775808
@@ -47,38 +51,10 @@ class InspectorWorker(QRunnable):
         self.signals = InspectorSignals()
 
     def _is_sqlite(self):
-        conn_data = self.item_data.get('conn_data') or self.item_data
-        db_type = (self.item_data.get('db_type') or conn_data.get('db_type') or '').lower()
-        if 'sqlite' in db_type:
-            return True
-        node_type = str(self.item_data.get('type', '')).lower()
-        if 'sqlite' in node_type:
-            return True
-        code = str(conn_data.get('code', '')).upper()
-        if 'SQLITE' in code:
-            return True
-        if conn_data.get('db_path') and not conn_data.get('host'):
-            return True
-        return False
+        return _is_sqlite_item(self.item_data)
 
     def _is_oracle(self):
-        conn_data = self.item_data.get('conn_data') or self.item_data
-        db_type = (self.item_data.get('db_type') or conn_data.get('db_type') or '').lower()
-        if 'oracle' in db_type:
-            return True
-        node_type = str(self.item_data.get('type', '')).lower()
-        if 'oracle' in node_type:
-            return True
-        if (
-            conn_data.get('service_name')
-            or conn_data.get('oracle_db_type')
-            or 'oracle' in str(conn_data.get('db_type', '')).lower()
-            or conn_data.get('use_oracle_client')
-            or conn_data.get('driver_mode')
-            or conn_data.get('oracle_client_dir')
-        ):
-            return True
-        return False
+        return _is_oracle_item(self.item_data)
 
     def run(self):
         conn = None
