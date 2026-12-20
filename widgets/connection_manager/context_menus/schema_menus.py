@@ -11,6 +11,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMenu
 
+from db.connectors import is_flat_file, is_oracle, normalize_connector_code
+from ui.shortcuts import Shortcuts
+
+import db
+from db.duckdb_manager import DuckDBManager
+from db.unified_view_builder import quote_ident
+from ui.components import ConfirmDialog, ToastNotification
 from ui.feature_flags import import_feature_symbol, is_feature_enabled
 from widgets.connection_manager.menu_style import apply_menu_style
 from widgets.connection_manager.context_menus._helpers import (
@@ -92,6 +99,8 @@ class SchemaMenuBuilder:
             self._data_source_menu(menu, item, item_data, index)
         elif node_type == "unified_views_root":
             self._unified_views_root_menu(menu, item, item_data, index)
+        elif node_type == "unified_view":
+            self._unified_view_menu(menu, item, item_data, index)
         elif node_type == "uds_group":
             return
         elif node_type in ("schema_group", "oracle_schema_group") or (item_data.get("group_name") and not table_name):
@@ -178,7 +187,7 @@ class SchemaMenuBuilder:
 
     def _add_query_tool_action(self, menu, item_data):
         """Append a Query Tool action that opens a blank SQL tab for *item_data*."""
-        act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_query_tool(item_data)
         )
@@ -187,7 +196,7 @@ class SchemaMenuBuilder:
     def _add_refresh_actions(self, menu, index):
         """Append a separator then Refresh / Reset Tree to *menu*."""
         menu.addSeparator()
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, False))
         menu.addAction(act)
         act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
@@ -207,7 +216,7 @@ class SchemaMenuBuilder:
         self._add_refresh_actions(menu, index)
 
     def _column_menu(self, menu, item, item_data, index):
-        act = action(self.manager, "Drop Column", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Column", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(stub("drop_column"))
         menu.addAction(act)
 
@@ -244,7 +253,7 @@ class SchemaMenuBuilder:
         self._add_refresh_actions(menu, index)
 
     def _constraint_menu(self, menu, item, item_data, index):
-        act = action(self.manager, "Drop Constraint", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Constraint", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(stub("drop_constraint"))
         menu.addAction(act)
 
@@ -264,7 +273,7 @@ class SchemaMenuBuilder:
         self._add_refresh_actions(menu, index)
 
     def _index_menu(self, menu, item, item_data, index):
-        act = action(self.manager, "Drop Index", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Index", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(stub("drop_index"))
         menu.addAction(act)
 
@@ -379,13 +388,13 @@ class SchemaMenuBuilder:
         table_type   = item_data.get("table_type", "TABLE").upper()
         is_view      = "VIEW" in table_type
         label        = "View" if is_view else "Table"
-        db_type_lower = str(db_type or "").lower()
-        is_servicenow = db_type_lower == "servicenow"
-        is_uds = db_type_lower == "udp"
-        hide_pg_style_actions = db_type_lower in ("csv", "excel", "servicenow", "udp")
+        norm_type = normalize_connector_code(db_type)
+        is_servicenow = norm_type == "SERVICENOW"
+        is_uds = norm_type == "UDP"
+        hide_pg_style_actions = is_flat_file(norm_type) or is_servicenow or is_uds
 
         view_sub = self._create_view_data_submenu(menu, item_data, display_name, is_servicenow or is_uds)
-        query_act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        query_act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         query_act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item_data))
 
         export_act = action(self.manager, "Export Rows", "mdi.export")
@@ -396,20 +405,20 @@ class SchemaMenuBuilder:
         sql_sub = self._create_sql_submenu(menu, item_data, display_name)
 
         if not hide_pg_style_actions:
-            desc_act = action(self.manager, "Describe", "mdi.information-outline", shortcut="F4")
+            desc_act = action(self.manager, "Describe", "mdi.information-outline", shortcut=Shortcuts.DESCRIBE_OBJECT)
             desc_act.triggered.connect(
                 lambda _checked=False, data=item_data, name=display_name: self.manager.describe_object(data, name)
             )
-            quick_desc_act = action(self.manager, "Quick Describe", "fa5s.search-plus", shortcut="Ctrl+D")
+            quick_desc_act = action(self.manager, "Quick Describe", "fa5s.search-plus", shortcut=Shortcuts.QUICK_DESCRIBE)
             quick_desc_act.triggered.connect(
                 lambda _checked=False, data=item_data, name=display_name: self.manager.quick_describe_object(data, name)
             )
             if is_feature_enabled(self.manager, "object_inspector"):
-                prop_act = action(self.manager, "Properties", "mdi.tune", shortcut="Alt+Shift+E")
+                prop_act = action(self.manager, "Properties", "mdi.tune", shortcut=Shortcuts.PROPERTIES)
                 prop_act.triggered.connect(
                     lambda _checked=False, data=item_data, name=display_name: self.manager.open_properties_workbench(data, name)
                 )
-                stat_act = action(self.manager, "Statistics", "mdi.chart-bar", shortcut="Alt+Shift+S")
+                stat_act = action(self.manager, "Statistics", "mdi.chart-bar", shortcut=Shortcuts.STATISTICS)
                 stat_act.triggered.connect(
                     lambda _checked=False, data=item_data, name=display_name: self.manager.open_statistics_workbench(data, name)
                 )
@@ -455,7 +464,7 @@ class SchemaMenuBuilder:
                 truncate_act = None
                 truncate_cascade_act = None
 
-            drop_act = action(self.manager, f"Drop {label}", "mdi.delete-outline", shortcut="Alt+Shift+D")
+            drop_act = action(self.manager, f"Drop {label}", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
             drop_act.triggered.connect(
                 lambda: self.manager.connection_actions.delete_table(item_data, display_name)
             )
@@ -468,7 +477,7 @@ class SchemaMenuBuilder:
             backup_act = restore_act = security_sub = None
             truncate_act = truncate_cascade_act = drop_act = drop_cascade_act = None
 
-        refresh_act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        refresh_act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         if index is not None:
             refresh_act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, False))
         reset_act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
@@ -511,8 +520,8 @@ class SchemaMenuBuilder:
         if is_uds:
             menu.addAction(view_sub.menuAction())
             ds_data = item_data.get("ds_data") or {}
-            stype = str(ds_data.get("source_type") or ds_data.get("db_type") or "").upper()
-            if ds_data and stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX"):
+            stype = normalize_connector_code(ds_data.get("source_type") or ds_data.get("db_type") or "")
+            if ds_data and is_flat_file(stype):
                 act_schema = action(self.manager, "Customize Table and Columns", "mdi.table-edit")
                 act_schema.triggered.connect(
                     lambda: self.manager.connection_dialogs.customize_data_source_schema(item)
@@ -584,7 +593,7 @@ class SchemaMenuBuilder:
                     self.manager,
                     "Show fewer options",
                     "mdi.unfold-less-horizontal",
-                    shortcut="Shift+F10",
+                    shortcut=Shortcuts.SHOW_MORE_MENU,
                 )
                 show_less_act.triggered.connect(
                     lambda _=False, m=menu: self.show(position, full_menu=False, anchor_global=m.pos())
@@ -646,7 +655,7 @@ class SchemaMenuBuilder:
                     self.manager,
                     "Show more options",
                     "mdi.unfold-more-horizontal",
-                    shortcut="Shift+F10",
+                    shortcut=Shortcuts.SHOW_MORE_MENU,
                 )
                 see_all_act.triggered.connect(
                     lambda _=False, m=menu: self.show(
@@ -663,7 +672,7 @@ class SchemaMenuBuilder:
         if db_type == "udp":
             self._add_query_tool_action(menu, item_data)
             menu.addSeparator()
-            act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+            act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
             act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
             menu.addAction(act)
             act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
@@ -696,7 +705,7 @@ class SchemaMenuBuilder:
         create_sub.addAction(act)
 
         menu.addSeparator()
-        act = action(self.manager, "Drop", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.delete_schema(item_data, schema_name)
         )
@@ -709,7 +718,7 @@ class SchemaMenuBuilder:
         menu.addAction(act)
 
         menu.addSeparator()
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
         menu.addAction(act)
         
@@ -735,7 +744,7 @@ class SchemaMenuBuilder:
 
         menu.addSeparator()
 
-        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+F")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
         )
@@ -766,7 +775,7 @@ class SchemaMenuBuilder:
         create_sub.addAction(act)
 
         menu.addSeparator()
-        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+F")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
         )
@@ -775,8 +784,8 @@ class SchemaMenuBuilder:
         menu.addSeparator()
         self._add_query_tool_action(menu, item_data)
 
-        db_type = item_data.get("db_type", "")
-        if str(db_type).lower() not in ("csv", "excel", "servicenow"):
+        db_type = normalize_connector_code(item_data.get("db_type", ""))
+        if not (is_flat_file(db_type) or db_type == "SERVICENOW"):
             menu.addSeparator()
             self._add_backup_restore_actions(menu, item_data)
 
@@ -856,8 +865,8 @@ class SchemaMenuBuilder:
         menu.addSeparator()
         self._add_query_tool_action(menu, item_data)
 
-        db_type = item_data.get("db_type", "")
-        if str(db_type).lower() not in ("csv", "excel", "servicenow"):
+        db_type = normalize_connector_code(item_data.get("db_type", ""))
+        if not (is_flat_file(db_type) or db_type == "SERVICENOW"):
             menu.addSeparator()
             self._add_backup_restore_actions(menu, item_data)
 
@@ -886,13 +895,13 @@ class SchemaMenuBuilder:
         scripts_sub.addAction(act)
         
         menu.addSeparator()
-        act = action(self.manager, "Drop Sequence", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Sequence", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.delete_sequence(item_data, display_name)
         )
         menu.addAction(act)
 
-        if item_data.get("db_type") != "oracle":
+        if not is_oracle(item_data.get("db_type")):
             act = action(self.manager, "Drop Sequence (Cascade)", "mdi.delete-sweep-outline")
             act.triggered.connect(
                 lambda: self.manager.connection_actions.delete_sequence(item_data, display_name, cascade=True)
@@ -923,13 +932,13 @@ class SchemaMenuBuilder:
         scripts_sub.addAction(act)
         
         menu.addSeparator()
-        act = action(self.manager, f"Drop {label}", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, f"Drop {label}", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.delete_function(item_data, display_name)
         )
         menu.addAction(act)
 
-        if item_data.get("db_type") != "oracle":
+        if not is_oracle(item_data.get("db_type")):
             act = action(self.manager, f"Drop {label} (Cascade)", "mdi.delete-sweep-outline")
             act.triggered.connect(
                 lambda: self.manager.connection_actions.delete_function(item_data, display_name, cascade=True)
@@ -960,7 +969,7 @@ class SchemaMenuBuilder:
         scripts_sub.addAction(act)
 
         menu.addSeparator()
-        act = action(self.manager, "Drop Language", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Language", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.delete_language(item_data, display_name)
         )
@@ -987,7 +996,7 @@ class SchemaMenuBuilder:
         self._add_query_tool_action(menu, item_data)
 
         menu.addSeparator()
-        act = action(self.manager, "Drop Extension", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Extension", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.drop_extension(item_data, display_name)
         )
@@ -1039,7 +1048,7 @@ class SchemaMenuBuilder:
     def _fdw_root_menu(self, menu, item_data, db_type, index):
 
         menu.addSeparator()
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
         menu.addAction(act)
         
@@ -1060,7 +1069,7 @@ class SchemaMenuBuilder:
         fdw_name = item_data.get("fdw_name", "")
 
         menu.addSeparator()
-        act = action(self.manager, "Drop Foreign Data Wrapper", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Foreign Data Wrapper", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.drop_fdw(item_data)
         )
@@ -1100,7 +1109,7 @@ class SchemaMenuBuilder:
             menu.addAction(act)
             menu.addSeparator()
 
-        act = action(self.manager, "Drop Foreign Server", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Foreign Server", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.drop_foreign_server(item_data)
         )
@@ -1133,7 +1142,7 @@ class SchemaMenuBuilder:
     # User Mapping
 
     def _user_mapping_menu(self, menu, item_data, index):
-        act = action(self.manager, "Drop User Mapping", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop User Mapping", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.drop_user_mapping(item_data)
         )
@@ -1189,6 +1198,65 @@ class SchemaMenuBuilder:
             act.triggered.connect(partial(self._open_create_unified_view, item_data, index))
             menu.addAction(act)
         self._add_refresh_actions(menu, index)
+
+    def _unified_view_menu(self, menu, item, item_data, index):
+        display_name = item.text()
+        view_sub = self._create_view_data_submenu(menu, item_data, display_name, read_only=True)
+        menu.addMenu(view_sub)
+
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
+        act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item_data))
+        menu.addAction(act)
+
+        menu.addSeparator()
+        self._add_refresh_actions(menu, index)
+
+        menu.addSeparator()
+        del_act = action(self.manager, "Delete Unified View", "mdi.delete-outline")
+        del_act.triggered.connect(partial(self._delete_unified_view, item_data, index, display_name))
+        menu.addAction(del_act)
+
+    def _delete_unified_view(self, item_data, index, display_name: str):
+        conn_data = (item_data or {}).get("conn_data") or {}
+        conn_id = conn_data.get("id")
+        v_name = item_data.get("table_name") or display_name
+        v_schema = item_data.get("schema_name") or "uds_views"
+        is_virtual = bool(item_data.get("is_virtual", False))
+        obj_type = (item_data.get("object_type") or "VIEW").upper()
+
+        confirmed = ConfirmDialog.confirm(
+            parent=self.manager,
+            title="Delete Unified View",
+            message=f"Are you sure you want to delete '{display_name}'?",
+            confirm_text="Delete",
+            cancel_text="Cancel",
+            kind="danger",
+        )
+        if not confirmed:
+            return
+
+        uds_conn = None
+        try:
+            if is_virtual:
+                db.delete_unified_view(conn_id, v_name, v_schema)
+            else:
+                session_cfg = dict(conn_data)
+                session_cfg["storage_mode"] = "persistent"
+                uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=[])
+                kind = "TABLE" if obj_type == "TABLE" else "VIEW"
+                uds_conn.execute(f"DROP {kind} IF EXISTS {quote_ident(v_schema)}.{quote_ident(v_name)}")
+            ToastNotification.show_toast(self.manager, f"Unified View '{display_name}' deleted.", kind="success")
+            parent_idx = index.parent()
+            if parent_idx.isValid():
+                self.manager.refresh_schema_tree_item(parent_idx, False)
+        except Exception as exc:
+            ToastNotification.show_toast(self.manager, f"Failed to delete Unified View: {exc}", kind="error")
+        finally:
+            if uds_conn is not None:
+                try:
+                    uds_conn.close()
+                except Exception:
+                    pass
 
     def _open_create_unified_view(self, item_data, index):
         if CreateUnifiedViewDialog is None:
