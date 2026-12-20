@@ -6,6 +6,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QShortcut, QStandardItemModel
 from PySide6.QtCore import QModelIndex, QRect, QRectF, QSize, QSortFilterProxyModel, Qt, QTimer
+
+from db import resource_path
 from ui.components import SearchBox
 from ui.icons import get_icon, AppIcons
 
@@ -19,9 +21,9 @@ class SidebarTreeView(QTreeView):
     @classmethod
     def _chevrons(cls) -> tuple[QIcon, QIcon]:
         if cls._chevron_right is None:
-            cls._chevron_right = QIcon("assets/tree-chevron-right.svg")
+            cls._chevron_right = QIcon(resource_path("assets/tree-chevron-right.svg"))
         if cls._chevron_down is None:
-            cls._chevron_down = QIcon("assets/tree-chevron-down.svg")
+            cls._chevron_down = QIcon(resource_path("assets/tree-chevron-down.svg"))
         return cls._chevron_right, cls._chevron_down
 
     def drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex) -> None:
