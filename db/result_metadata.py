@@ -3,6 +3,7 @@ import re
 import sqlglot
 from sqlglot import exp
 
+from db.connectors import is_flat_file, is_oracle, is_postgres, normalize_connector_code
 from db.duckdb_manager import DuckDBManager
 from db.query_context import resolve_writable_table_context
 from db.servicenow_metadata import fetch_servicenow_columns
@@ -518,19 +519,19 @@ def _resolve_servicenow_column_specs(conn_data, query, description):
 
 def resolve_column_specs(code, conn, conn_data, query, description):
     columns = [_description_value(desc, "name", 0, "") for desc in description]
-    code_upper = (code or "").upper()
+    code_upper = normalize_connector_code(code)
 
-    if code_upper in ("POSTGRES", "POSTGRESQL"):
+    if is_postgres(code_upper):
         specs = _resolve_postgres_column_specs(conn, conn_data, description)
     elif code_upper == "SQLITE":
         specs = _resolve_sqlite_column_specs(conn, query, description)
-    elif code_upper in ("ORACLE", "ORACLE_DB", "ORACLE_FA"):
+    elif is_oracle(code_upper):
         specs = _resolve_oracle_column_specs(conn, query, description)
     elif code_upper == "SERVICENOW":
         specs = _resolve_servicenow_column_specs(conn_data, query, description)
-    elif code_upper in ("UDP", "UDS"):
+    elif code_upper == "UDP":
         specs = _resolve_duckdb_column_specs(description, conn=conn, conn_data=conn_data, query=query)
-    elif code_upper in ("CSV", "EXCEL"):
+    elif is_flat_file(code_upper):
         specs = _resolve_duckdb_column_specs(description)
     else:
         specs = [_default_column_spec(name) for name in columns]
