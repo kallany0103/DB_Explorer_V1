@@ -2,6 +2,7 @@ import re
 from ui.icons import get_icon
 
 import db
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.duckdb_manager import DuckDBManager
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QStandardItem, QColor
@@ -1086,9 +1087,9 @@ class TableDetailsLoader:
             table_name = item_data.get("table_name") or ""
             schema_name = item_data.get("schema_name") or ""
             if ds_data and table_name:
-                stype = (ds_data.get("source_type") or ds_data.get("db_type") or "").upper()
+                stype = normalize_connector_code(ds_data.get("source_type") or ds_data.get("db_type") or "")
                 sync_mode = (ds_data.get("sync_mode") or "live").lower()
-                if stype == "POSTGRES" and sync_mode != "cached":
+                if is_postgres(stype) and sync_mode != "cached":
                     pg_conn = None
                     try:
                         pg_conn = db.get_pooled_postgres_connection(ds_data)
@@ -1131,7 +1132,7 @@ class TableDetailsLoader:
                             ]
                     except Exception:
                         pass
-                elif stype in ("ORACLE", "ORACLE_DB") and sync_mode != "cached":
+                elif is_oracle(stype) and sync_mode != "cached":
                     try:
                         ora_rows = DuckDBManager.describe_uds_oracle_table(
                             ds_data, schema_name, table_name
