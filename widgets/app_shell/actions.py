@@ -1,18 +1,22 @@
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtCore import Qt
-from ui.icons import AppIcons, get_icon
+
+from db import resource_path
+from db.connectors import get_connector
+from ui.icons import AppIcons, get_database_icon, get_icon
+from ui.shortcuts import Shortcuts
 
 def build_main_window_actions(main_window):
     main_window.open_file_action = QAction(get_icon(AppIcons.OPEN_FILE), "Open File", main_window)
-    main_window.open_file_action.setShortcut("Ctrl+O")
+    main_window.open_file_action.setShortcut(Shortcuts.OPEN_FILE)
     main_window.open_file_action.triggered.connect(main_window.open_sql_file)
 
     main_window.save_action = QAction(get_icon(AppIcons.SAVE), "Save", main_window)
-    main_window.save_action.setShortcut("Ctrl+S")
+    main_window.save_action.setShortcut(Shortcuts.SAVE)
     main_window.save_action.triggered.connect(main_window.save_sql_file)
 
     main_window.save_as_action = QAction(get_icon(AppIcons.SAVE), "Save As", main_window)
-    main_window.save_as_action.setShortcut("Ctrl+Shift+S")
+    main_window.save_as_action.setShortcut(Shortcuts.SAVE_AS)
     main_window.save_as_action.triggered.connect(main_window.save_sql_file_as)
 
     main_window.export_connections_action = QAction(get_icon("msc.export"), "Export Connections", main_window)
@@ -22,15 +26,15 @@ def build_main_window_actions(main_window):
     main_window.import_connections_action.triggered.connect(main_window.import_connections)
 
     main_window.exit_action = QAction(get_icon("msc.sign-out"), "Exit", main_window)
-    main_window.exit_action.setShortcut("Ctrl+Q")
+    main_window.exit_action.setShortcut(Shortcuts.EXIT)
     main_window.exit_action.triggered.connect(main_window.close)
 
     main_window.close_tab_action = QAction(get_icon("msc.close"), "Close", main_window)
-    main_window.close_tab_action.setShortcut("Ctrl+W")
+    main_window.close_tab_action.setShortcut(Shortcuts.CLOSE_TAB)
     main_window.close_tab_action.triggered.connect(main_window.close_current_tab)
 
     main_window.close_all_tabs_action = QAction(get_icon("msc.close-all"), "Close All", main_window)
-    main_window.close_all_tabs_action.setShortcut("Ctrl+Shift+W")
+    main_window.close_all_tabs_action.setShortcut(Shortcuts.CLOSE_ALL_TABS)
     main_window.close_all_tabs_action.triggered.connect(main_window.close_all_tabs)
 
     main_window.execute_action = QAction(get_icon(AppIcons.EXECUTE), "Execute", main_window)
@@ -52,7 +56,7 @@ def build_main_window_actions(main_window):
     main_window.execute_sqlplus_action.setEnabled(False)
 
     main_window.explain_action = QAction(get_icon("msc.graph"), "Explain", main_window)
-    main_window.explain_action.setShortcut("Ctrl+E")
+    main_window.explain_action.setShortcut(Shortcuts.EXPLAIN)
     main_window.explain_action.triggered.connect(main_window.explain_query)
 
     main_window.explain_analyze_action = QAction(get_icon("msc.graph"), "Explain Analyze", main_window)
@@ -64,7 +68,7 @@ def build_main_window_actions(main_window):
     main_window.optimize_action = QAction(
         get_icon(AppIcons.OPTIMIZE_QUERY), "Optimize SQL", main_window
     )
-    main_window.optimize_action.setShortcut("Ctrl+Alt+O")
+    main_window.optimize_action.setShortcut(Shortcuts.OPTIMIZE_SQL)
     main_window.optimize_action.setToolTip("Optimize SQL (Ctrl+Alt+O)")
     main_window.optimize_action.triggered.connect(main_window.optimize_query)
 
@@ -72,7 +76,7 @@ def build_main_window_actions(main_window):
         get_icon(AppIcons.DESCRIBE_OBJECT), "Describe", main_window
     )
     main_window.describe_object_action.setToolTip("Describe Table or Schema (F4)")
-    main_window.describe_object_action.setShortcut("F4")
+    main_window.describe_object_action.setShortcut(Shortcuts.DESCRIBE_OBJECT)
     main_window.describe_object_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     main_window.describe_object_action.triggered.connect(main_window.describe_object)
 
@@ -80,7 +84,7 @@ def build_main_window_actions(main_window):
         get_icon(AppIcons.QUICK_DESCRIBE), "Quick Describe", main_window
     )
     main_window.quick_describe_action.setToolTip("Quick Describe (Ctrl+D)")
-    main_window.quick_describe_action.setShortcut("Ctrl+D")
+    main_window.quick_describe_action.setShortcut(Shortcuts.QUICK_DESCRIBE)
     main_window.quick_describe_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     main_window.quick_describe_action.triggered.connect(main_window.quick_describe)
 
@@ -88,7 +92,7 @@ def build_main_window_actions(main_window):
         get_icon(AppIcons.DESCRIBE_QUERY), "Describe (parse) select query", main_window
     )
     main_window.describe_query_action.setToolTip("Describe (parse) select query (Shift+F4)")
-    main_window.describe_query_action.setShortcut("Shift+F4")
+    main_window.describe_query_action.setShortcut(Shortcuts.DESCRIBE_QUERY)
     main_window.describe_query_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     main_window.describe_query_action.triggered.connect(main_window.describe_query)
 
@@ -96,13 +100,13 @@ def build_main_window_actions(main_window):
     main_window.change_password_action.triggered.connect(main_window.change_password)
 
     main_window.cancel_action = QAction(get_icon(AppIcons.CANCEL), "Cancel", main_window)
-    main_window.cancel_action.setShortcut("Alt+End")
+    main_window.cancel_action.setShortcut(Shortcuts.CANCEL_QUERY)
     main_window.cancel_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     main_window.cancel_action.triggered.connect(main_window.cancel_current_query)
     main_window.cancel_action.setEnabled(False)
 
     main_window.undo_action = QAction(get_icon(AppIcons.UNDO), "Undo", main_window)
-    main_window.undo_action.setShortcut("Ctrl+Z")
+    main_window.undo_action.setShortcut(Shortcuts.UNDO)
     main_window.undo_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     main_window.undo_action.triggered.connect(main_window.undo_text)
 
@@ -112,64 +116,64 @@ def build_main_window_actions(main_window):
     main_window.redo_action.triggered.connect(main_window.redo_text)
 
     main_window.cut_action = QAction(get_icon(AppIcons.CUT), "Cut", main_window)
-    main_window.cut_action.setShortcut("Ctrl+X")
+    main_window.cut_action.setShortcut(Shortcuts.CUT)
     main_window.cut_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     main_window.cut_action.triggered.connect(main_window.cut_text)
 
     main_window.copy_action = QAction(get_icon(AppIcons.COPY), "Copy", main_window)
-    main_window.copy_action.setShortcut("Ctrl+C")
+    main_window.copy_action.setShortcut(Shortcuts.COPY)
     main_window.copy_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     main_window.copy_action.triggered.connect(main_window.copy_text)
 
     main_window.paste_action = QAction(get_icon(AppIcons.PASTE), "Paste", main_window)
-    main_window.paste_action.setShortcut("Ctrl+V")
+    main_window.paste_action.setShortcut(Shortcuts.PASTE)
     main_window.paste_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     main_window.paste_action.triggered.connect(main_window.paste_text)
 
     main_window.select_all_action = QAction(get_icon(AppIcons.SELECT_ALL), "Select ALL", main_window)
-    main_window.select_all_action.setShortcut("Ctrl+A")
+    main_window.select_all_action.setShortcut(Shortcuts.SELECT_ALL)
     main_window.select_all_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     main_window.select_all_action.triggered.connect(main_window.select_all_text)
 
     main_window.clear_all_action = QAction(get_icon(AppIcons.CLEAR_ALL), "Clear All", main_window)
-    main_window.clear_all_action.setShortcut("F7")
+    main_window.clear_all_action.setShortcut(Shortcuts.CLEAR_ALL)
     main_window.clear_all_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     main_window.clear_all_action.triggered.connect(main_window.clear_query_text)
 
     main_window.goto_line_action = QAction(get_icon(AppIcons.GOTO_LINE), "Goto Line", main_window)
-    main_window.goto_line_action.setShortcut("Ctrl+G")
+    main_window.goto_line_action.setShortcut(Shortcuts.GOTO_LINE)
     main_window.goto_line_action.triggered.connect(main_window.goto_line)
 
     main_window.comment_block_action = QAction(get_icon(AppIcons.COMMENT), "Comment Block", main_window)
-    main_window.comment_block_action.setShortcut("Ctrl+/")
+    main_window.comment_block_action.setShortcut(Shortcuts.COMMENT_BLOCK)
     main_window.comment_block_action.triggered.connect(main_window.comment_block)
 
     main_window.uncomment_block_action = QAction(get_icon(AppIcons.UNCOMMENT), "Uncomment Block", main_window)
-    main_window.uncomment_block_action.setShortcut("Ctrl+Shift+/")
+    main_window.uncomment_block_action.setShortcut(Shortcuts.UNCOMMENT_BLOCK)
     main_window.uncomment_block_action.triggered.connect(main_window.uncomment_block)
 
     main_window.upper_case_action = QAction(get_icon(AppIcons.UPPERCASE), "Upper Case", main_window)
-    main_window.upper_case_action.setShortcut("Ctrl+Shift+U")
+    main_window.upper_case_action.setShortcut(Shortcuts.UPPER_CASE)
     main_window.upper_case_action.triggered.connect(main_window.upper_case_text)
 
     main_window.lower_case_action = QAction(get_icon(AppIcons.LOWERCASE), "Lower Case", main_window)
-    main_window.lower_case_action.setShortcut("Ctrl+Shift+L")
+    main_window.lower_case_action.setShortcut(Shortcuts.LOWER_CASE)
     main_window.lower_case_action.triggered.connect(main_window.lower_case_text)
 
     main_window.initial_caps_action = QAction(
         get_icon(AppIcons.INITIAL_CAPS), "Initial Caps", main_window
     )
-    main_window.initial_caps_action.setShortcut("Ctrl+I")
+    main_window.initial_caps_action.setShortcut(Shortcuts.INITIAL_CAPS)
     main_window.initial_caps_action.triggered.connect(main_window.initial_caps_text)
 
     main_window.query_tool_action = QAction(get_icon("msc.file-code"), "Query Tool", main_window)
-    main_window.query_tool_action.setShortcut("Ctrl+T")
+    main_window.query_tool_action.setShortcut(Shortcuts.NEW_QUERY_TAB)
     main_window.query_tool_action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     main_window.query_tool_action.triggered.connect(main_window.add_tab)
 
     main_window.reset_layout_action = QAction(get_icon("msc.layout"), "Reset Layout", main_window)
     main_window.preferences_action = QAction(get_icon(AppIcons.SETTINGS), "Settings", main_window)
-    main_window.preferences_action.setShortcut("Ctrl+,")
+    main_window.preferences_action.setShortcut(Shortcuts.PREFERENCES)
     main_window.preferences_action.triggered.connect(main_window.show_preferences)
 
     main_window.restore_action = QAction(get_icon("msc.history"), "Restore Layout", main_window)
@@ -195,21 +199,25 @@ def build_main_window_actions(main_window):
     main_window.refresh_action.triggered.connect(main_window.refresh_object_explorer)
 
     main_window.minimize_action = QAction(get_icon("msc.chrome-minimize"), "Minimize", main_window)
-    main_window.minimize_action.setShortcut("Ctrl+M")
+    main_window.minimize_action.setShortcut(Shortcuts.MINIMIZE)
     main_window.minimize_action.triggered.connect(main_window.showMinimized)
 
     main_window.maximize_action = QAction(get_icon("msc.chrome-maximize"), "Maximize", main_window)
-    main_window.maximize_action.setShortcut("F11")
+    main_window.maximize_action.setShortcut(Shortcuts.MAXIMIZE)
     main_window.maximize_action.triggered.connect(main_window.toggle_maximize)
 
-    main_window.sqlite_help_action = QAction(QIcon("assets/sqlite.svg"), "SQLite Website", main_window)
-    main_window.sqlite_help_action.triggered.connect(lambda: main_window.open_help_url("https://www.sqlite.org/"))
+    sqlite_spec = get_connector("SQLITE")
+    pg_spec = get_connector("POSTGRES")
+    ora_spec = get_connector("ORACLE_DB")
 
-    main_window.postgres_help_action = QAction(QIcon("assets/postgresql.svg"), "PostgreSQL Website", main_window)
-    main_window.postgres_help_action.triggered.connect(lambda: main_window.open_help_url("https://www.postgresql.org/"))
+    main_window.sqlite_help_action = QAction(get_database_icon("SQLITE"), "SQLite Website", main_window)
+    main_window.sqlite_help_action.triggered.connect(lambda: main_window.open_help_url(sqlite_spec.docs_url))
 
-    main_window.oracle_help_action = QAction(QIcon("assets/oracle.svg"), "Oracle Website", main_window)
-    main_window.oracle_help_action.triggered.connect(lambda: main_window.open_help_url("https://www.oracle.com/database/"))
+    main_window.postgres_help_action = QAction(get_database_icon("POSTGRES"), "PostgreSQL Website", main_window)
+    main_window.postgres_help_action.triggered.connect(lambda: main_window.open_help_url(pg_spec.docs_url))
+
+    main_window.oracle_help_action = QAction(get_database_icon("ORACLE_DB"), "Oracle Website", main_window)
+    main_window.oracle_help_action.triggered.connect(lambda: main_window.open_help_url(ora_spec.docs_url))
 
     main_window.about_action = QAction("About", main_window)
     main_window.about_action.triggered.connect(main_window.show_about_dialog)
@@ -231,7 +239,7 @@ def build_main_window_actions(main_window):
     main_window.format_sql_action = QAction(
         get_icon(AppIcons.FORMAT_SQL), "Format SQL", main_window
     )
-    main_window.format_sql_action.setShortcut("Ctrl+Shift+F")
+    main_window.format_sql_action.setShortcut(Shortcuts.FORMAT_SQL)
     main_window.format_sql_action.triggered.connect(main_window.format_sql_text)
 
     main_window.clear_query_action = QAction(get_icon("msc.clear-all"), "Clear Query", main_window)
@@ -240,11 +248,11 @@ def build_main_window_actions(main_window):
     main_window.clear_query_action.triggered.connect(main_window.clear_query_text)
 
     main_window.find_action = QAction(get_icon(AppIcons.FIND), "Find", main_window)
-    main_window.find_action.setShortcut("Ctrl+F")
+    main_window.find_action.setShortcut(Shortcuts.FIND)
     main_window.find_action.triggered.connect(lambda: main_window.open_find_dialog(False))
 
     main_window.replace_action = QAction(get_icon(AppIcons.REPLACE), "Replace", main_window)
-    main_window.replace_action.setShortcut("Ctrl+H")
+    main_window.replace_action.setShortcut(Shortcuts.REPLACE)
     main_window.replace_action.triggered.connect(lambda: main_window.open_find_dialog(True))
 
     main_window.create_table_action = QAction(get_icon(AppIcons.TABLE), "Table", main_window)
@@ -253,7 +261,7 @@ def build_main_window_actions(main_window):
     main_window.create_view_action = QAction(get_icon(AppIcons.VIEW), "View", main_window)
     main_window.create_view_action.triggered.connect(main_window._create_view_from_menu)
 
-    main_window.delete_object_action = QAction(QIcon("assets/trash.svg"), "Delete/Drop", main_window)
+    main_window.delete_object_action = QAction(QIcon(resource_path("assets/trash.svg")), "Delete/Drop", main_window)
 
-    main_window.query_tool_obj_action = QAction(QIcon("assets/sql_sheet_plus.svg"), "Query Tool", main_window)
+    main_window.query_tool_obj_action = QAction(QIcon(resource_path("assets/sql_sheet_plus.svg")), "Query Tool", main_window)
     main_window.query_tool_obj_action.triggered.connect(main_window._query_tool_from_menu)
