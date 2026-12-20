@@ -5,6 +5,7 @@ from widgets.worksheet.code_editor import CodeEditor
 from ui.components import LoadingOverlay, ToastNotification
 from workers.connection_workers import TableScriptWorker
 import db
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.oracle_utils import (
     generate_oracle_table_ddl,
     generate_oracle_object_source,
@@ -125,10 +126,10 @@ class ScriptGenerator:
         if not item_data:
             return
 
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data')
 
-        if db_type == 'oracle':
+        if is_oracle(db_type):
             schema_name = item_data.get('schema_name') or conn_data.get('user', '')
             obj_type = item_data.get('table_type', 'TABLE')
             self._run_script_task_async(
@@ -143,7 +144,7 @@ class ScriptGenerator:
             )
             return
 
-        if db_type == 'postgres':
+        if is_postgres(db_type):
             schema_name = item_data.get('schema_name') or 'public'
             obj_type = item_data.get('table_type', 'TABLE')
             self._run_script_task_async(
@@ -160,7 +161,7 @@ class ScriptGenerator:
 
         sql_script = ""
 
-        if db_type == 'sqlite':
+        if db_type == 'SQLITE':
             try:
                 conn = sqlite.connect(conn_data.get('db_path'))
                 cursor = conn.cursor()
@@ -179,11 +180,11 @@ class ScriptGenerator:
     def script_table_as_insert(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
 
-        if db_type == 'oracle':
+        if is_oracle(db_type):
             self._run_script_task_async(
                 item_data,
                 "INSERT script",
@@ -195,7 +196,7 @@ class ScriptGenerator:
             )
             return
 
-        if db_type == 'postgres':
+        if is_postgres(db_type):
             self._run_script_task_async(
                 item_data,
                 "INSERT script",
@@ -213,11 +214,11 @@ class ScriptGenerator:
     def script_table_as_update(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
 
-        if db_type == 'oracle':
+        if is_oracle(db_type):
             self._run_script_task_async(
                 item_data,
                 "UPDATE script",
@@ -229,7 +230,7 @@ class ScriptGenerator:
             )
             return
 
-        if db_type == 'postgres':
+        if is_postgres(db_type):
             self._run_script_task_async(
                 item_data,
                 "UPDATE script",
@@ -247,10 +248,10 @@ class ScriptGenerator:
     def script_table_as_delete(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
-        if db_type in ('postgres', 'oracle') and schema_name:
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
+        if (is_postgres(db_type) or is_oracle(db_type)) and schema_name:
             sql = f'DELETE FROM {schema_name}.{table_name}\nWHERE <condition>;'
         else:
             sql = f'DELETE FROM {table_name}\nWHERE <condition>;'
@@ -259,10 +260,10 @@ class ScriptGenerator:
     def script_table_as_select(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
-        if db_type in ('postgres', 'oracle') and schema_name:
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
+        if (is_postgres(db_type) or is_oracle(db_type)) and schema_name:
             sql = f'SELECT * FROM {schema_name}.{table_name};'
         else:
             sql = f'SELECT * FROM {table_name};'
