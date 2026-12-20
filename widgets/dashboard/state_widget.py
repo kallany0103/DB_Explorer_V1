@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QLabel,
 from PySide6.QtCore import Qt, Signal, QObject, QRunnable, Slot, QSize, QTimer
 from ui.icons import get_icon
 import db
+from db.connectors import normalize_connector_code
 from db.db_modifications import terminate_postgres_backend, cancel_postgres_backend
 from ui.components import SecondaryButton, IconButton
 
@@ -29,8 +30,7 @@ class StateWorker(QRunnable):
     @Slot()
     def run(self):
         try:
-            db_type = str(self.conn_data.get("db_type", "")).lower()
-            if "sqlite" in db_type:
+            if normalize_connector_code(self.conn_data.get("db_type")) == "SQLITE":
                 state = db.get_sqlite_state_details(self.conn_data, self.local_sessions)
             else:
                 state = db.get_postgres_state_details(self.conn_data, self.active_only)
@@ -390,7 +390,7 @@ class StateWidget(QWidget):
         self.last_state_data = None
 
     def set_db_type(self, db_type):
-        is_sqlite = "sqlite" in str(db_type).lower()
+        is_sqlite = normalize_connector_code(db_type) == "SQLITE"
         if is_sqlite:
             self.locks_frame.hide()
         else:
