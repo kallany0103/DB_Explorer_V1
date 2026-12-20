@@ -3,7 +3,10 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMenu
+from db.connectors import normalize_connector_code
 from ui.feature_flags import is_feature_enabled
+from ui.icons import AppIcons
+from ui.shortcuts import Shortcuts
 from widgets.connection_manager.context_menus._helpers import action, add_properties_statistics_actions, submenu
 from widgets.connection_manager.menu_style import apply_menu_style
 
@@ -18,26 +21,61 @@ class ExplorerMenuBuilder:
 
         source_index = self.manager.proxy_model.mapToSource(proxy_index)
         item = self.manager.model.itemFromIndex(source_index)
-        depth = self.manager.get_item_depth(item)
-        
+        node_type = self.manager.get_node_type(item)
+
         menu = QMenu()
         apply_menu_style(menu)
 
-        if depth == 1:
+        if node_type == "DATA_CONNECTORS":
+            self._data_connectors_menu(menu, source_index)
+        elif node_type == "TYPE":
             self._connection_type_menu(menu, item)
-        elif depth == 2:
+        elif node_type == "GROUP":
             self._connection_group_menu(menu, item)
-        elif depth == 3:
+        elif node_type == "CONNECTION":
             self._connection_menu(menu, item, source_index)
-        elif depth >= 4:
-            item_data = item.data(Qt.ItemDataRole.UserRole)
-            if item.data(Qt.ItemDataRole.UserRole + 2) == "DATA_SOURCE" or (isinstance(item_data, dict) and item_data.get("type") == "data_source"):
-                self._data_source_menu(menu, item, source_index)
-            else:
-                self._object_menu(menu, item, source_index)
+        elif node_type == "DATA_SOURCE":
+            self._data_source_menu(menu, item, source_index)
+        elif node_type == "OBJECT":
+            self._object_menu(menu, item, source_index)
 
         if not menu.isEmpty():
             menu.exec(self.manager.tree.viewport().mapToGlobal(pos))
+
+    def _data_connectors_menu(self, menu, source_index):
+        act = action(self.manager, "New Connection", AppIcons.NEW_CONNECTION[0])
+        act.triggered.connect(self.manager.connection_dialogs.add_new_connection_flow)
+        menu.addAction(act)
+
+        menu.addSeparator()
+        refresh_act = action(self.manager, "Refresh", AppIcons.REFRESH[0])
+        refresh_act.triggered.connect(lambda: self.manager._full_refresh())
+        menu.addAction(refresh_act)
+
+        menu.addSeparator()
+        proxy_index = self.manager.proxy_model.mapFromSource(source_index)
+        is_expanded = proxy_index.isValid() and self.manager.tree.isExpanded(proxy_index)
+        if is_expanded:
+            toggle_act = action(self.manager, "Collapse All", "mdi6.arrow-collapse-vertical")
+            toggle_act.triggered.connect(lambda: self._set_subtree_expanded(source_index, False))
+        else:
+            toggle_act = action(self.manager, "Expand All", "mdi6.arrow-expand-vertical")
+            toggle_act.triggered.connect(lambda: self._set_subtree_expanded(source_index, True))
+        menu.addAction(toggle_act)
+
+    def _set_subtree_expanded(self, source_index, expanded: bool):
+        proxy_index = self.manager.proxy_model.mapFromSource(source_index)
+        if not proxy_index.isValid():
+            return
+        tree = self.manager.tree
+        proxy = self.manager.proxy_model
+
+        def _toggle(idx):
+            tree.setExpanded(idx, expanded)
+            for row in range(proxy.rowCount(idx)):
+                _toggle(proxy.index(row, 0, idx))
+
+        _toggle(proxy_index)
 
     def _connection_type_menu(self, menu, item):
         act = action(self.manager, "New Connection Group", "mdi.folder-plus-outline")
@@ -46,36 +84,24 @@ class ExplorerMenuBuilder:
 
     def _connection_group_menu(self, menu, item):
         parent_item = item.parent()
-        code = parent_item.data(Qt.ItemDataRole.UserRole) if parent_item else None
+        raw_code = parent_item.data(Qt.ItemDataRole.UserRole) if parent_item else None
+        code = normalize_connector_code(raw_code)
 
-        if code == 'POSTGRES':
-            act = action(self.manager, "New PostgreSQL Connection", "mdi.database-plus")
-            act.triggered.connect(lambda: self.manager.connection_dialogs.add_postgres_connection(item))
-            menu.addAction(act)
-        elif code == 'SQLITE':
-            act = action(self.manager, "New SQLite Connection", "mdi.database-plus")
-            act.triggered.connect(lambda: self.manager.connection_dialogs.add_sqlite_connection(item))
-            menu.addAction(act)
-        elif code in ['ORACLE_FA', 'ORACLE_DB']:
-            act = action(self.manager, "New Oracle Connection", "mdi.database-plus")
-            act.triggered.connect(lambda: self.manager.connection_dialogs.add_oracle_connection(item))
-            menu.addAction(act)
-        elif code == 'CSV':
-            act = action(self.manager, "New CSV Connection", "mdi.file-plus-outline")
-            act.triggered.connect(lambda: self.manager.connection_dialogs.add_csv_connection(item))
-            menu.addAction(act)
-        elif code == 'EXCEL':
-            act = action(self.manager, "New Excel Connection", "mdi.file-excel-outline")
-            act.triggered.connect(lambda: self.manager.connection_dialogs.add_excel_connection(item))
-            menu.addAction(act)
-        elif code == 'SERVICENOW':
-            act = action(self.manager, "New ServiceNow Connection", "mdi.cloud-plus-outline")
-            act.triggered.connect(lambda: self.manager.connection_dialogs.add_servicenow_connection(item))
-            menu.addAction(act)
-            
-        elif code == 'UDP':
-            act = action(self.manager,"New UDP","mdi.database-plus")
-            act.triggered.connect(lambda:self.manager.connection_dialogs.add_uds_connection(item))
+        _NEW_CONN_ACTIONS = {
+            "POSTGRES": ("New PostgreSQL Connection", "mdi.database-plus", "add_postgres_connection"),
+            "SQLITE": ("New SQLite Connection", "mdi.database-plus", "add_sqlite_connection"),
+            "ORACLE_DB": ("New Oracle Connection", "mdi.database-plus", "add_oracle_connection"),
+            "ORACLE_FA": ("New Oracle Connection", "mdi.database-plus", "add_oracle_connection"),
+            "CSV": ("New CSV Connection", "mdi.file-plus-outline", "add_csv_connection"),
+            "EXCEL": ("New Excel Connection", "mdi.file-excel-outline", "add_excel_connection"),
+            "SERVICENOW": ("New ServiceNow Connection", "mdi.cloud-plus-outline", "add_servicenow_connection"),
+            "UDP": ("New UDP", "mdi.database-plus", "add_uds_connection"),
+        }
+        entry = _NEW_CONN_ACTIONS.get(code)
+        if entry is not None:
+            label, icon_key, method_name = entry
+            act = action(self.manager, label, icon_key)
+            act.triggered.connect(lambda: getattr(self.manager.connection_dialogs, method_name)(item))
             menu.addAction(act)
         
         menu.addSeparator()
@@ -90,7 +116,7 @@ class ExplorerMenuBuilder:
     # def _connection_menu(self, menu, item, index):
     #     conn_data = item.data(Qt.ItemDataRole.UserRole)
         
-    #     act = action(self.manager, "Query Tool", "mdi.database-search", shortcut="Alt+Shift+Q")
+    #     act = action(self.manager, "Query Tool", "mdi.database-search", shortcut=Shortcuts.QUERY_TOOL)
     #     act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item))
     #     menu.addAction(act)
         
@@ -106,7 +132,7 @@ class ExplorerMenuBuilder:
     #     menu.addSeparator()
         
     #     # Search Objects Dialog
-    #     act = action(self.manager, "Search Objects...", "mdi.magnify", shortcut="Alt+Shift+F")
+    #     act = action(self.manager, "Search Objects...", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
     #     act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
     #     menu.addAction(act)
         
@@ -154,7 +180,7 @@ class ExplorerMenuBuilder:
     #     menu.addSeparator()
         
     #     # Refresh Logic (Targeted)
-    #     act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+    #     act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
     #     act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
     #     menu.addAction(act)
         
@@ -163,7 +189,7 @@ class ExplorerMenuBuilder:
     #     menu.addAction(act)
         
     #     menu.addSeparator()
-    #     act = action(self.manager, "Delete Connection", "mdi.delete-outline", shortcut="Alt+Shift+D")
+    #     act = action(self.manager, "Delete Connection", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
     #     act.triggered.connect(lambda: self.manager.delete_connection(item))
     #     menu.addAction(act)
     
@@ -177,7 +203,7 @@ class ExplorerMenuBuilder:
         grandparent_item = parent_item.parent() if parent_item else None
         code = grandparent_item.data(Qt.ItemDataRole.UserRole) if grandparent_item else None
 
-        act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item))
         menu.addAction(act)
 
@@ -228,13 +254,13 @@ class ExplorerMenuBuilder:
 
             menu.addSeparator()
 
-            act = action(self.manager,"Refresh","mdi.refresh",shortcut="F5")
+            act = action(self.manager,"Refresh","mdi.refresh",shortcut=Shortcuts.REFRESH)
             act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
             menu.addAction(act)
 
             menu.addSeparator()
 
-            act = action(self.manager,"Delete UDP","mdi.delete-outline",shortcut="Alt+Shift+D")
+            act = action(self.manager,"Delete UDP","mdi.delete-outline",shortcut=Shortcuts.DROP_DELETE)
             act.triggered.connect(lambda: self.manager.delete_connection(item))
             menu.addAction(act)
 
@@ -243,7 +269,7 @@ class ExplorerMenuBuilder:
         menu.addSeparator()
         
         # Search Objects Dialog
-        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+F")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
         act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
         menu.addAction(act)
         
@@ -313,12 +339,12 @@ class ExplorerMenuBuilder:
         menu.addSeparator()
         
         # Refresh Logic (Targeted)
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
         menu.addAction(act)
         
         menu.addSeparator()
-        act = action(self.manager, "Delete Connection", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Delete Connection", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(lambda: self.manager.delete_connection(item))
         menu.addAction(act)
     
@@ -347,7 +373,7 @@ class ExplorerMenuBuilder:
         view_sub.addAction(act)
 
         menu.addSeparator()
-        act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item_data))
         menu.addAction(act)
 
@@ -367,7 +393,7 @@ class ExplorerMenuBuilder:
             act.triggered.connect(lambda: self.manager.connection_actions.truncate_table(item_data, display_name))
             menu.addAction(act)
 
-        act = action(self.manager, "Drop", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(lambda: self.manager.connection_actions.delete_table(item_data, display_name))
         menu.addAction(act)
         
@@ -375,14 +401,14 @@ class ExplorerMenuBuilder:
         add_properties_statistics_actions(menu, self.manager, item_data, display_name)
 
         menu.addSeparator()
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
         menu.addAction(act)
 
     def _data_source_menu(self, menu, item, index):
         ds_data = item.data(Qt.ItemDataRole.UserRole) or {}
 
-        act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(ds_data))
         menu.addAction(act)
 
@@ -392,13 +418,13 @@ class ExplorerMenuBuilder:
 
         menu.addSeparator()
 
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
         menu.addAction(act)
 
         menu.addSeparator()
 
-        act = action(self.manager, "Delete Data Source", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Delete Data Source", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(lambda: self.manager.connection_dialogs.delete_data_source(item))
         menu.addAction(act)
 
