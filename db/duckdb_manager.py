@@ -789,7 +789,35 @@ class DuckDBManager:
             )
             statuses[alias] = DuckDBManager.mount_uds_source(conn, ds, oracle_ext=session_oracle_ext)
 
+        if conn_id and data_sources:
+            DuckDBManager._replay_virtual_views(conn, conn_id)
+
         return ThreadSafeConnectionProxy(conn), statuses
+
+    @staticmethod
+    def _replay_virtual_views(conn: duckdb.DuckDBPyConnection, conn_id: int | str) -> None:
+        """Recreate stored virtual Unified Views in memory with per-view error isolation."""
+        try:
+            from db.db_retrieval import get_unified_views_by_connection
+            virtual_views = get_unified_views_by_connection(conn_id)
+        except Exception:
+            return
+        for uv in virtual_views:
+            v_name = uv.get("view_name")
+            v_sql = uv.get("select_sql")
+            if not v_name or not v_sql:
+                continue
+            v_schema = uv.get("schema_name") or "uds_views"
+            try:
+                DuckDBManager.create_or_replace_unified_view(
+                    uds_conn=conn,
+                    view_name=v_name,
+                    schema_name=v_schema,
+                    select_sql=v_sql,
+                    is_cached=False,
+                )
+            except Exception:
+                continue
 
     @staticmethod
     def refresh_uds_oracle_cache(
@@ -900,21 +928,103 @@ class DuckDBManager:
         return target
 
     @staticmethod
-    def check_sample_cast(sample_val: Any, target_type: str) -> bool:
-        """Return True if sample_val can be cast to target_type in DuckDB without becoming NULL."""
+    def preview_sample_cast(
+        sample_val: Any,
+        target_type: str,
+        source_type: str = "",
+    ) -> tuple[bool, str]:
+        """Cast sample_val to target_type in DuckDB and return (is_valid, formatted_value)."""
         if sample_val is None or str(sample_val).strip() == "":
-            return True
+            return True, ""
+        raw_str = str(sample_val)
         ttype = str(target_type or "").strip().upper()
-        if not ttype or ttype == "AUTO":
-            return True
+        stype = str(source_type or "").strip().upper()
+        if not ttype or ttype == "AUTO" or (stype and ttype == stype):
+            return True, raw_str
         conn = duckdb.connect(database=":memory:")
         try:
-            row = conn.execute(f"SELECT TRY_CAST(? AS {ttype})", [str(sample_val)]).fetchone()
-            return row is not None and row[0] is not None
+            if stype:
+                row = conn.execute(
+                    f"SELECT TRY_CAST(TRY_CAST(? AS {stype}) AS {ttype})",
+                    [raw_str],
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    f"SELECT TRY_CAST(? AS {ttype})",
+                    [raw_str],
+                ).fetchone()
+            if row is None or row[0] is None:
+                return False, "NULL"
+            val = row[0]
+            if hasattr(val, "isoformat"):
+                return True, val.isoformat(sep=" ") if ttype == "TIMESTAMP" else val.isoformat()
+            return True, str(val)
         except Exception:
-            return False
+            return False, "NULL"
         finally:
             conn.close()
+
+    @staticmethod
+    def check_sample_cast(sample_val: Any, target_type: str, source_type: str = "") -> bool:
+        """Return True if sample_val can be cast to target_type in DuckDB without becoming NULL."""
+        return DuckDBManager.preview_sample_cast(sample_val, target_type, source_type)[0]
+
+    @staticmethod
+    def compatible_target_types(
+        source_type: str,
+        sample_val: Any,
+        candidates: list[tuple[str, str]],
+    ) -> list[tuple[str, str]]:
+        """Filter candidate target types to those that are semantically and DuckDB-cast compatible."""
+        stype = str(source_type or "").strip().upper()
+        raw_str = "" if sample_val is None else str(sample_val).strip()
+        is_numeric_src = any(tok in stype for tok in ("INT", "DOUBLE", "FLOAT", "DECIMAL", "NUMERIC", "REAL", "HUGEINT"))
+        is_bool_src = "BOOL" in stype
+        is_date_src = stype == "DATE" or "TIMESTAMP" in stype
+
+        conn = duckdb.connect(database=":memory:")
+        result: list[tuple[str, str]] = []
+        try:
+            for label, val in candidates:
+                ttype = str(val or "").strip().upper()
+                if not ttype:
+                    continue
+                if ttype == stype or ttype == "VARCHAR":
+                    result.append((label, val))
+                    continue
+                if is_numeric_src:
+                    if ttype == "BOOLEAN" and raw_str not in ("0", "1", "0.0", "1.0"):
+                        continue
+                    if ttype in ("DATE", "TIMESTAMP"):
+                        continue
+                elif is_bool_src:
+                    if ttype in ("DOUBLE", "DECIMAL(18,2)", "DATE", "TIMESTAMP"):
+                        continue
+                elif is_date_src:
+                    if ttype not in ("DATE", "TIMESTAMP", "VARCHAR"):
+                        continue
+
+                if not raw_str:
+                    result.append((label, val))
+                    continue
+                try:
+                    if stype:
+                        row = conn.execute(
+                            f"SELECT TRY_CAST(TRY_CAST(? AS {stype}) AS {ttype})",
+                            [raw_str],
+                        ).fetchone()
+                    else:
+                        row = conn.execute(
+                            f"SELECT TRY_CAST(? AS {ttype})",
+                            [raw_str],
+                        ).fetchone()
+                    if row is not None and row[0] is not None:
+                        result.append((label, val))
+                except Exception:
+                    continue
+        finally:
+            conn.close()
+        return result
 
     @staticmethod
     def inspect_flat_file_tables(source_payload: dict[str, Any]) -> list[dict[str, Any]]:
