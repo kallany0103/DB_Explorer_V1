@@ -1,7 +1,10 @@
 # workers/process_worker.py
-import uuid
+import logging
 import time
+import uuid
 from PySide6.QtCore import QObject, QProcess, Signal
+
+logger = logging.getLogger(__name__)
 
 class ProcessSignals(QObject):
     """Signals for the asynchronous process worker."""
@@ -70,13 +73,7 @@ class ProcessWorker(QObject):
         
         if exit_code in self.success_exit_codes:
             msg = total_log or "Process completed successfully."
-            
-            try:
-                with open("e:\\C\\Documents\\CODES\\Projects\\PyQt6\\DB_Explorer_V1\\process_debug.log", "a") as f:
-                    f.write(f"=== PROCESS FINISHED ===\n{msg}\n========================\n")
-            except Exception:
-                pass
-                
+            logger.debug("Process finished (%s): %s", self.process_id, msg)
             self.signals.finished.emit(self.process_id, msg, elapsed, 0)
         else:
             remaining = self.process.readAllStandardError().data().decode(errors='replace').strip()
