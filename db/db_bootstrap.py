@@ -2,18 +2,10 @@ import os
 import shutil
 import sys
 import sqlite3 as sqlite
+from db.connectors import default_connection_types
 from db.db_connections import DB_FILE
 
-DEFAULT_CONNECTION_TYPES = (
-    ("CSV", "CSV DataStores"),
-    ("EXCEL", "Excel DataStores"),
-    ("ORACLE_FA", "Oracle Fusion Cloud Applications PODs"),
-    ("SERVICENOW", "ServiceNow PODs"),
-    ("ORACLE_DB", "Oracle Databases"),
-    ("POSTGRES", "PostgreSQL Databases"),
-    ("SQLITE", "SQLite Databases"),
-    ("UDP", "Unified Data Plane"),
-)
+DEFAULT_CONNECTION_TYPES = default_connection_types()
 
 SCHEMA_STATEMENTS = (
     """
@@ -78,6 +70,17 @@ SCHEMA_STATEMENTS = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS usf_unified_views (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id INTEGER NOT NULL,
+        view_name TEXT NOT NULL,
+        schema_name TEXT NOT NULL DEFAULT 'uds_views',
+        select_sql TEXT NOT NULL,
+        UNIQUE(connection_id, schema_name, view_name),
+        FOREIGN KEY (connection_id) REFERENCES usf_connections(id) ON DELETE CASCADE
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS usf_query_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         connection_id INTEGER,
@@ -106,6 +109,7 @@ SCHEMA_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_usf_connection_groups_type ON usf_connection_groups(connection_type_id)",
     "CREATE INDEX IF NOT EXISTS idx_usf_connections_group ON usf_connections(connection_group_id)",
     "CREATE INDEX IF NOT EXISTS idx_usf_data_sources_connection ON usf_data_sources(connection_id)",
+    "CREATE INDEX IF NOT EXISTS idx_usf_unified_views_connection ON usf_unified_views(connection_id)",
     "CREATE INDEX IF NOT EXISTS idx_usf_query_history_connection ON usf_query_history(connection_id)",
     "CREATE INDEX IF NOT EXISTS idx_usf_processes_server ON usf_processes(server)",
     "CREATE INDEX IF NOT EXISTS idx_usf_processes_status ON usf_processes(status)",
