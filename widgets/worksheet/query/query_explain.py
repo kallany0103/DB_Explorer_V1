@@ -1,13 +1,16 @@
+from db.connectors import is_oracle as is_oracle_code, normalize_connector_code, supports_explain
+
+
 def validate_explain_connection(conn_data, analyze=False):
     if not conn_data:
         return "No active database connection found."
-    code = (conn_data.get("code") or "").upper()
+    code = normalize_connector_code(conn_data.get("code"))
     if not code:
         if "host" in conn_data:
             code = "POSTGRES"
         elif "db_path" in conn_data:
             code = "SQLITE"
-    if code in ("POSTGRES", "ORACLE", "ORACLE_DB"):
+    if supports_explain(code):
         return None
     if analyze:
         return f"Explain Analyze is supported for PostgreSQL and Oracle connections (current: {code or 'unknown'})."
@@ -15,8 +18,8 @@ def validate_explain_connection(conn_data, analyze=False):
 
 
 def build_explain_sql(selected_query, analyze=False, conn_data=None):
-    code = ((conn_data or {}).get("code") or "").upper() if isinstance(conn_data, dict) else ""
-    is_oracle = code in ("ORACLE", "ORACLE_DB")
+    code = (conn_data or {}).get("code") if isinstance(conn_data, dict) else ""
+    is_oracle = is_oracle_code(code)
 
     query_clean = (selected_query or "").strip().rstrip(";")
     query_upper = query_clean.upper()
