@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import string
 from pathlib import Path
 
 
@@ -70,8 +71,8 @@ def _common_oracle_paths() -> list[Path]:
             except Exception:
                 pass
 
-    # Root drive instantclient directories (e.g. X:\Oracle instantclient, C:\instantclient_19_8)
-    for drive in ("C", "D", "E", "X"):
+    # Root drive instantclient directories (e.g. C:\instantclient_19_8)
+    for drive in string.ascii_uppercase:
         drive_path = Path(f"{drive}:\\")
         if drive_path.exists():
             try:
