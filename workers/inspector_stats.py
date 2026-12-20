@@ -2,8 +2,10 @@
 """Resolve database statistics queries (PostgreSQL, Oracle, SQLite) for inspector workbench and dialogs."""
 
 import os
-import dialogs.properties.pg_queries as pg_queries
-import dialogs.properties.oracle_queries as oracle_queries
+
+from db.connectors import is_oracle as is_oracle_code, normalize_connector_code
+import db.catalog.pg_queries as pg_queries
+import db.catalog.oracle_queries as oracle_queries
 
 _PG_GROUP_STATS = {
     "Tables": pg_queries.GET_TABLES_GROUP_STATS,
@@ -55,14 +57,14 @@ def is_oracle(item_data):
     if not item_data:
         return False
     db_type = (item_data.get("db_type") or "").lower()
-    if "oracle" in db_type:
+    if is_oracle_code(db_type) or "oracle" in db_type:
         return True
     node_type = str(item_data.get("type", "")).lower()
     if "oracle" in node_type:
         return True
     conn_data = item_data.get("conn_data") or {}
-    code = str(conn_data.get("code", "")).upper()
-    if code in ("ORACLE_DB", "ORACLE_FA") or "ORACLE" in code:
+    code = normalize_connector_code(conn_data.get("code"))
+    if is_oracle_code(code) or "ORACLE" in code:
         return True
     if (
         conn_data.get("service_name")
@@ -268,10 +270,11 @@ def _fetch_sqlite_table_stats(cursor, table_name: str, db_path: str | None, prag
     except Exception:
         pass
 
+    safe_tbl = str(table_name).replace('"', '""')
     row_count = "N/A"
     if not is_view:
         try:
-            cursor.execute(f'SELECT count(*) FROM "{table_name}"')
+            cursor.execute(f'SELECT count(*) FROM "{safe_tbl}"')
             r = cursor.fetchone()
             row_count = r[0] if r else 0
         except Exception:
@@ -279,7 +282,7 @@ def _fetch_sqlite_table_stats(cursor, table_name: str, db_path: str | None, prag
 
     cols_count, pk_cols = 0, []
     try:
-        cursor.execute(f"PRAGMA table_info('{table_name}')")
+        cursor.execute(f'PRAGMA table_info("{safe_tbl}")')
         c_rows = cursor.fetchall()
         cols_count = len(c_rows)
         pk_cols = [str(r[1]) for r in c_rows if r[5]]
@@ -288,9 +291,9 @@ def _fetch_sqlite_table_stats(cursor, table_name: str, db_path: str | None, prag
 
     idx_count, fk_count = 0, 0
     try:
-        cursor.execute(f"PRAGMA index_list('{table_name}')")
+        cursor.execute(f'PRAGMA index_list("{safe_tbl}")')
         idx_count = len(cursor.fetchall())
-        cursor.execute(f"PRAGMA foreign_key_list('{table_name}')")
+        cursor.execute(f'PRAGMA foreign_key_list("{safe_tbl}")')
         fk_count = len(set(r[0] for r in cursor.fetchall()))
     except Exception:
         pass
