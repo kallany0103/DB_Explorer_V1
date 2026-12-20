@@ -3,6 +3,7 @@ import os
 import threading
 import sqlite3 as sqlite
 import db
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.db_connections import get_pooled_oracle_connection
 
 try:
@@ -51,7 +52,7 @@ def _fetch_db_words(conn_data):
     """
     if not conn_data:
         return [], [], {}, {}
-    code = (conn_data.get("code") or conn_data.get("db_type") or "").upper()
+    code = normalize_connector_code(conn_data.get("code") or conn_data.get("db_type") or "")
     try:
         if code == "SQLITE":
             db_path = conn_data.get("db_path")
@@ -77,7 +78,7 @@ def _fetch_db_words(conn_data):
             conn.close()
             return [], tables, {}, table_columns
 
-        elif code in ("POSTGRES", "POSTGRESQL"):
+        elif is_postgres(code):
             if psycopg2 is None:
                 return [], [], {}, {}
             pg_conn = db.get_pooled_postgres_connection(
@@ -190,7 +191,7 @@ def _fetch_db_words(conn_data):
 
             return schemas, tables, schema_tables, table_columns
 
-        elif code in ("EXCEL", "XLSX"):
+        elif code == "EXCEL":
             schema = db.get_excel_schema(conn_data)
             tables = sorted(schema.keys())
             table_columns = {
@@ -230,7 +231,7 @@ def _fetch_db_words(conn_data):
             except Exception as e:
                 print(f"ServiceNow autocomplete fetch error: {e}")
 
-        elif code in ("ORACLE", "ORACLE_DB"):
+        elif is_oracle(code):
             try:
                 conn = get_pooled_oracle_connection(conn_data=conn_data)
             except Exception:
@@ -308,7 +309,7 @@ def fetch_columns(conn_data, table_name):
     """
     if not conn_data or not table_name:
         return []
-    code = (conn_data.get("code") or conn_data.get("db_type") or "").upper()
+    code = normalize_connector_code(conn_data.get("code") or conn_data.get("db_type") or "")
     try:
         if code == "SQLITE":
             db_path = conn_data.get("db_path")
@@ -321,7 +322,7 @@ def fetch_columns(conn_data, table_name):
             conn.close()
             return [r[1] for r in rows]
 
-        elif code in ("POSTGRES", "POSTGRESQL"):
+        elif is_postgres(code):
             if psycopg2 is None:
                 return []
             pg_conn = db.get_pooled_postgres_connection(
@@ -358,7 +359,7 @@ def fetch_columns(conn_data, table_name):
                         pass
                 db.return_pooled_postgres_connection(conn_data, conn=pg_conn)
 
-        elif code in ("EXCEL", "XLSX"):
+        elif code == "EXCEL":
             schema = db.get_excel_schema(conn_data)
             for tbl, info in schema.items():
                 if tbl.lower() == table_name.lower():
@@ -395,7 +396,7 @@ def fetch_columns(conn_data, table_name):
             except Exception:
                 pass
 
-        elif code in ("ORACLE", "ORACLE_DB"):
+        elif is_oracle(code):
             try:
                 conn = get_pooled_oracle_connection(conn_data=conn_data)
             except Exception:
