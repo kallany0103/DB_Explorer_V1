@@ -1,7 +1,5 @@
 # dialogs/cross_source_query_dialog.py
 
-import os
-import sqlite3
 from ui.icons import AppIcons, get_icon
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
@@ -10,6 +8,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QGridLayout, QGroupBox, QPlainTextEdit, QMessageBox
 )
 import db
+from db.introspection import get_cross_source_columns, get_cross_source_tables
 from ui.components import PrimaryButton, SecondaryButton
 
 
@@ -299,100 +298,11 @@ class CrossSourceQueryDialog(QDialog):
 
     def _get_tables_for_ds(self, ds_data):
         """Fetches list of table names and their schema for a data source."""
-        if not ds_data:
-            return []
-
-        source_type = (ds_data.get("source_type") or "POSTGRES").upper()
-        server_name = ds_data.get("server_name")
-        schema_name = ds_data.get("schema_name") or f"{ds_data.get('short_name')}_schema"
-        db_path = ds_data.get("db_path") or ds_data.get("file_path")
-
-        # 1. Check local SQLite directly if SQLITE
-        if source_type == "SQLITE" and db_path and os.path.exists(db_path):
-            try:
-                with sqlite3.connect(db_path) as s_conn:
-                    s_cur = s_conn.cursor()
-                    s_cur.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name;")
-                    return [{"table_name": r[0], "schema_name": "main"} for r in s_cur.fetchall()]
-            except Exception:
-                pass
-
-        # 2. Query host PostgreSQL foreign tables
-        try:
-            conn = db.create_postgres_connection(
-                self.host_conn_data,
-                application_name="Universal SQL Client (Cross Source Helper)",
-                bypass_cooldown=True
-            )
-            if conn:
-                cur = conn.cursor()
-                if server_name:
-                    cur.execute("""
-                        SELECT c.relname, n.nspname
-                        FROM pg_foreign_table ft
-                        JOIN pg_class c ON c.oid = ft.ftrelid
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                        JOIN pg_foreign_server s ON s.oid = ft.ftserver
-                        WHERE s.srvname = %s
-                        ORDER BY c.relname;
-                    """, (server_name,))
-                else:
-                    cur.execute("""
-                        SELECT c.relname, n.nspname
-                        FROM pg_class c
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                        WHERE n.nspname = %s AND c.relkind IN ('r', 'v', 'f')
-                        ORDER BY c.relname;
-                    """, (schema_name,))
-                rows = cur.fetchall()
-                conn.close()
-                if rows:
-                    return [{"table_name": r[0], "schema_name": r[1]} for r in rows]
-        except Exception:
-            pass
-
-        return []
+        return get_cross_source_tables(self.host_conn_data, ds_data)
 
     def _get_columns_for_table(self, ds_data, schema_name, table_name):
         """Fetches column names for a table."""
-        if not table_name:
-            return []
-
-        source_type = (ds_data.get("source_type") or "POSTGRES").upper()
-        db_path = ds_data.get("db_path") or ds_data.get("file_path")
-
-        if source_type == "SQLITE" and db_path and os.path.exists(db_path):
-            try:
-                with sqlite3.connect(db_path) as s_conn:
-                    s_cur = s_conn.cursor()
-                    safe_tbl = str(table_name).replace('"', '""')
-                    s_cur.execute(f'PRAGMA table_info("{safe_tbl}");')
-                    return [r[1] for r in s_cur.fetchall()]
-            except Exception:
-                pass
-
-        try:
-            conn = db.create_postgres_connection(
-                self.host_conn_data,
-                application_name="Universal SQL Client (Column Introspector)",
-                bypass_cooldown=True
-            )
-            if conn:
-                cur = conn.cursor()
-                cur.execute("""
-                    SELECT column_name
-                    FROM information_schema.columns
-                    WHERE table_name = %s AND table_schema = %s
-                    ORDER BY ordinal_position;
-                """, (table_name, schema_name))
-                cols = [r[0] for r in cur.fetchall()]
-                conn.close()
-                if cols:
-                    return cols
-        except Exception:
-            pass
-
-        return ["id"]
+        return get_cross_source_columns(self.host_conn_data, ds_data, schema_name, table_name)
 
     def _on_ds_a_changed(self):
         ds = self.ds_combo_a.currentData()
