@@ -13,7 +13,7 @@ from loguru import logger
 from utils.app_paths import get_user_log_dir
 
 _SECRET_PATTERN = re.compile(
-    r"(?i)(\b(?:password|passwd|pwd|api_key|secret|token)\b\s*[:=]\s*|Bearer\s+)([^\s,;\"']+)"
+    r"(?i)((?:[\"']?\b(?:password|passwd|pwd|api_key|client_secret|access_token|refresh_token|secret|token)\b[\"']?)\s*[:=]\s*|Bearer\s+)([^\s,;\"']+)"
 )
 
 
