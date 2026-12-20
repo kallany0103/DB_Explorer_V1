@@ -10,6 +10,7 @@ from utils.export_utils import extract_model_headers, write_csv_chunks, write_xl
 import db
 from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.db_connections import get_downloads_dir
+from db.introspection import build_delete_sql, build_insert_sql, build_update_sql
 from widgets.results_view.value_state import (
     display_cell_text,
     editor_text_from_raw,
@@ -35,16 +36,6 @@ def _open_crud_connection(db_code, conn_data):
         return db.create_servicenow_connection(conn_data)
     if is_oracle(db_code):
         return db.get_pooled_oracle_connection(conn_data=conn_data)
-    return None
-
-
-def _placeholder(db_code, index: int = 1) -> str | None:
-    if is_postgres(db_code):
-        return "%s"
-    if db_code in ("SQLITE", "SERVICENOW"):
-        return "?"
-    if is_oracle(db_code):
-        return f":{index}"
     return None
 
 
@@ -141,10 +132,9 @@ def delete_selected_row(manager):
                 continue
 
             try:
-                ph = _placeholder(db_code, 1)
-                if ph is not None:
-                    pk_expr = pk_col if db_code == "SERVICENOW" else f'"{pk_col}"'
-                    cursor.execute(f"DELETE FROM {qualified_table_name} WHERE {pk_expr} = {ph}", (pk_val,))
+                sql = build_delete_sql(db_code, qualified_table_name, pk_col)
+                if sql is not None:
+                    cursor.execute(sql, (pk_val,))
 
                 source_model.removeRow(row_idx)
                 deleted_count += 1
@@ -355,14 +345,12 @@ def save_new_row(manager, tab=None):
                     val = editor_text_to_db_value(raw_text) if idx.isValid() else None
                     values.append(val)
 
-                cols_str = ", ".join([f'"{c}"' for c in output_state["column_names"]])
                 db_code = _normalize_db_code(conn_data)
 
                 conn = None
 
                 try:
-                    placeholders = ", ".join(_placeholder(db_code, i + 1) or "?" for i in range(len(values)))
-                    sql = f'INSERT INTO {output_state["qualified_table_name"]} ({cols_str}) VALUES ({placeholders})'
+                    sql = build_insert_sql(db_code, output_state["qualified_table_name"], output_state["column_names"])
                     conn = _open_crud_connection(db_code, conn_data)
                     if conn:
                         cursor = conn.cursor()
@@ -417,14 +405,10 @@ def save_new_row(manager, tab=None):
                         continue
 
                     try:
-                        ph1 = _placeholder(db_code, 1)
-                        ph2 = _placeholder(db_code, 2)
-                        if ph1 is None or ph2 is None:
+                        sql = build_update_sql(db_code, table_name_for_update, col_name, pk_col)
+                        if sql is None:
                             update_errors.append(f"Unsupported DB type for updates: {db_code}")
                             continue
-                        col_expr = col_name if db_code == "SERVICENOW" else f'"{col_name}"'
-                        pk_expr = pk_col if db_code == "SERVICENOW" else f'"{pk_col}"'
-                        sql = f"UPDATE {table_name_for_update} SET {col_expr} = {ph1} WHERE {pk_expr} = {ph2}"
                         cursor.execute(sql, (val_to_update, pk_val))
 
                         if hasattr(cursor, "rowcount") and cursor.rowcount == 0:
