@@ -16,6 +16,10 @@ from PySide6.QtCore import Qt, QSize, QThreadPool, QTimer, QPoint, QEvent
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon, QAction, QDesktopServices, QColor, QPainter
 from PySide6.QtCore import QUrl
+
+from app_info import APP_NAME, APP_VERSION
+from db.constants import DEFAULT_QUERY_TIMEOUT_SEC
+from settings.user_settings import UserSettings
 from ui.icons import get_icon
 from ui.title_bar import TitleBarWidget
 from ui.resize_filter import ResizeFilter
@@ -73,7 +77,7 @@ AuthSession = import_feature_symbol("auth_sso", "auth.session", "AuthSession")
 GoogleSignInWorker = import_feature_symbol("auth_sso", "workers.google_login_worker", "GoogleSignInWorker")
 
 class MainWindow(QMainWindow):
-    QUERY_TIMEOUT = 360000
+    QUERY_TIMEOUT = DEFAULT_QUERY_TIMEOUT_SEC * 1000
     def __init__(self, splash=None):
         super().__init__()
         self._splash = splash
@@ -85,8 +89,8 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.aboutToQuit.connect(self.file_watcher.stop)
 
-        self.setWindowTitle("Universal SQL Client")
-        self.setWindowIcon(QIcon("assets/sql_icon.png"))
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(db.resource_path("assets/sql_icon.png")))
         # VS Code standard: minimum 400×270; default first-launch 1200×800 centered.
         self.setMinimumSize(400, 270)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
@@ -100,23 +104,8 @@ class MainWindow(QMainWindow):
         self._saved_tree_paths = []
         self._pre_max_geometry = None
         self._is_maximized: bool = False
-        self.pg_bin_path = ""
-        self.use_wsl = False
-        self.wsl_distro: str | None = None
-        self.default_connection_id = None
         self.feature_flags: dict[str, bool] = default_feature_flags()
-        self.editor_font_family = "Consolas"
-        self.editor_font_size = 10
-        self.editor_tab_size = 4
-        self.editor_word_wrap = False
-        self.editor_line_numbers = True
-        self.editor_auto_uppercase = True
-        self.theme = "Grey (Default)"
-        self.grid_null_text = "NULL"
-        self.grid_datetime_format = "YYYY-MM-DD HH:mm:ss"
-        self.grid_page_size = "100"
-        self.grid_show_row_numbers = True
-        self.grid_copy_headers = True
+        UserSettings().apply_to(self)
 
         if AuthSession is not None and self.is_feature_enabled("auth_sso"):
             self.auth_session = AuthSession(self)
@@ -628,7 +617,18 @@ class MainWindow(QMainWindow):
         self.worksheet_manager.clear_query_text()
 
     def show_about_dialog(self):
-        QMessageBox.about(self, "About SQL Client", "<b>SQL Client Application</b><p>Version 1.44.10</p><p>This is a versatile SQL client designed to connect to and manage multiple database systems including PostgreSQL and SQLite.</p><p><b>Features:</b></p><ul><li>Object Explorer for database schemas</li><li>Multi-tab query editor with syntax highlighting</li><li>Query history per connection</li><li>Asynchronous query execution to keep the UI responsive</li></ul><p>Developed to provide a simple and effective tool for database management.</p>")
+        QMessageBox.about(
+            self,
+            f"About {APP_NAME}",
+            f"<b>{APP_NAME}</b><p>Version {APP_VERSION}</p>"
+            "<p>A versatile multi-database SQL client supporting PostgreSQL, Oracle, "
+            "SQLite, ServiceNow, CSV, Excel, and Unified Data Plane (UDP).</p>"
+            "<p><b>Features:</b></p><ul>"
+            "<li>Object Explorer for database schemas</li>"
+            "<li>Multi-tab query editor with syntax highlighting</li>"
+            "<li>Query history per connection</li>"
+            "<li>Asynchronous query execution to keep the UI responsive</li></ul>",
+        )
 
     def show_release_notes_dialog(self):
         """Open RELEASE_NOTES.md in Notepad or standard text/document reader."""
