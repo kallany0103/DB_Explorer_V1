@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import db
+from db.connectors import get_connector, is_oracle, is_postgres, normalize_connector_code
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +49,9 @@ class TransactionSession:
     def __init__(self, conn_data: dict) -> None:
         self._conn_data = conn_data
         self._conn = None
-        self._code: str = (
+        self._code: str = normalize_connector_code(
             conn_data.get("code") or conn_data.get("db_type") or ""
-        ).upper()
+        )
         self.has_pending_changes = False
 
     # Properties
@@ -87,7 +88,8 @@ class TransactionSession:
             UnsupportedTransactionError: if the DB type is not supported.
             ConnectionError: if the connection cannot be established.
         """
-        if self._code not in self.SUPPORTED_CODES:
+        spec = get_connector(self._code)
+        if not (spec and spec.supports_transactions):
             raise UnsupportedTransactionError(
                 f"Manual transaction control is not supported for '{self._code}' connections.\n"
                 "Supported databases: PostgreSQL, Oracle."
@@ -96,7 +98,7 @@ class TransactionSession:
         if self.is_open:
             return  # already open — reuse
 
-        if self._code == "POSTGRES":
+        if is_postgres(self._code):
             db_name = self._conn_data.get("database", "postgres")
             app_name = f"Universal SQL Client (Transaction) - {db_name}"
             conn = db.create_postgres_connection(
@@ -110,7 +112,7 @@ class TransactionSession:
             conn.autocommit = False
             self._conn = conn
 
-        elif self._code in ("ORACLE", "ORACLE_DB"):
+        elif is_oracle(self._code):
             conn = db.get_pooled_oracle_connection(conn_data=self._conn_data)
             if not conn:
                 raise ConnectionError("Failed to open Oracle transaction connection.")
