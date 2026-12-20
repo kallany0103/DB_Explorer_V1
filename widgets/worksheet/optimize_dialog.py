@@ -428,14 +428,16 @@ class OptimizeSqlDialog(QDialog):
         layout.setSpacing(8)
 
         hdr_label = QLabel("Performance Diagnostics", container)
-        hdr_label.setStyleSheet("font-weight: 600; color: #1E293B; font-size: 9pt;")
+        hdr_label.setObjectName("optimizeFindingsHeader")
+        hdr_label.setStyleSheet("QLabel#optimizeFindingsHeader { font-weight: 400; color: #1E293B; font-size: 9pt; }")
         layout.addWidget(hdr_label)
 
         scroll_area = QScrollArea(container)
+        scroll_area.setObjectName("optimizeFindingsScroll")
         scroll_area.setWidgetResizable(True)
         scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll_area.setStyleSheet("background: transparent;")
+        scroll_area.setStyleSheet("QScrollArea#optimizeFindingsScroll { background: transparent; }")
 
         scroll_widget = QWidget()
         scroll_layout = QVBoxLayout(scroll_widget)

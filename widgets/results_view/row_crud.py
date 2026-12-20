@@ -8,7 +8,9 @@ from ui.components import ToastNotification
 from utils.export_utils import extract_model_headers, write_csv_chunks, write_xlsx_chunks
 
 import db
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.db_connections import get_downloads_dir
+from db.introspection import build_delete_sql, build_insert_sql, build_update_sql
 from widgets.results_view.value_state import (
     display_cell_text,
     editor_text_from_raw,
@@ -20,12 +22,21 @@ from widgets.results_view.value_state import (
 def _normalize_db_code(conn_data):
     if not isinstance(conn_data, dict):
         return ""
-    code = (conn_data.get("code") or conn_data.get("db_type", "")).upper()
-    if code in ("POSTGRESQL", "PGSQL"):
-        return "POSTGRES"
-    if code in ("ORACLE_FA",):
-        return "ORACLE"
-    return code
+    return normalize_connector_code(conn_data.get("code") or conn_data.get("db_type", ""))
+
+
+def _open_crud_connection(db_code, conn_data):
+    if is_postgres(db_code):
+        return db.create_postgres_connection(
+            **{k: v for k, v in conn_data.items() if k in ["host", "port", "database", "user", "password"]}
+        )
+    if db_code == "SQLITE":
+        return db.create_sqlite_connection(conn_data.get("db_path"))
+    if db_code == "SERVICENOW":
+        return db.create_servicenow_connection(conn_data)
+    if is_oracle(db_code):
+        return db.get_pooled_oracle_connection(conn_data=conn_data)
+    return None
 
 
 def delete_selected_row(manager):
@@ -91,14 +102,7 @@ def delete_selected_row(manager):
 
     conn = None
     try:
-        if db_code == "POSTGRES":
-            conn = db.create_postgres_connection(**{k: v for k, v in conn_data.items() if k in ["host", "port", "database", "user", "password"]})
-        elif "SQLITE" in str(db_code):
-            conn = db.create_sqlite_connection(conn_data.get("db_path"))
-        elif "SERVICENOW" in str(db_code):
-            conn = db.create_servicenow_connection(conn_data)
-        elif db_code in ("ORACLE", "ORACLE_DB"):
-            conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+        conn = _open_crud_connection(db_code, conn_data)
 
         if not conn:
             QMessageBox.critical(manager.main_window, "Error", "Could not create database connection.")
@@ -128,17 +132,8 @@ def delete_selected_row(manager):
                 continue
 
             try:
-                if db_code == "POSTGRES":
-                    sql = f'DELETE FROM {qualified_table_name} WHERE "{pk_col}" = %s'
-                    cursor.execute(sql, (pk_val,))
-                elif "SQLITE" in str(db_code):
-                    sql = f'DELETE FROM {qualified_table_name} WHERE "{pk_col}" = ?'
-                    cursor.execute(sql, (pk_val,))
-                elif "SERVICENOW" in str(db_code):
-                    sql = f"DELETE FROM {qualified_table_name} WHERE {pk_col} = ?"
-                    cursor.execute(sql, (pk_val,))
-                elif db_code in ("ORACLE", "ORACLE_DB"):
-                    sql = f'DELETE FROM {qualified_table_name} WHERE "{pk_col}" = :1'
+                sql = build_delete_sql(db_code, qualified_table_name, pk_col)
+                if sql is not None:
                     cursor.execute(sql, (pk_val,))
 
                 source_model.removeRow(row_idx)
@@ -350,30 +345,13 @@ def save_new_row(manager, tab=None):
                     val = editor_text_to_db_value(raw_text) if idx.isValid() else None
                     values.append(val)
 
-                cols_str = ", ".join([f'"{c}"' for c in output_state["column_names"]])
                 db_code = _normalize_db_code(conn_data)
 
                 conn = None
 
                 try:
-                    if db_code == "POSTGRES":
-                        placeholders = ", ".join(["%s"] * len(values))
-                        sql = f'INSERT INTO {output_state["qualified_table_name"]} ({cols_str}) VALUES ({placeholders})'
-                        conn = db.create_postgres_connection(**{k: v for k, v in conn_data.items() if k in ["host", "port", "database", "user", "password"]})
-
-                    elif "SQLITE" in str(db_code):
-                        placeholders = ", ".join(["?"] * len(values))
-                        sql = f'INSERT INTO {output_state["qualified_table_name"]} ({cols_str}) VALUES ({placeholders})'
-                        conn = db.create_sqlite_connection(conn_data.get("db_path"))
-
-                    elif "SERVICENOW" in str(db_code):
-                        placeholders = ", ".join(["?"] * len(values))
-                        sql = f'INSERT INTO {output_state["qualified_table_name"]} ({cols_str}) VALUES ({placeholders})'
-                        conn = db.create_servicenow_connection(conn_data)
-                    elif db_code in ("ORACLE", "ORACLE_DB"):
-                        placeholders = ", ".join([f":{i+1}" for i in range(len(values))])
-                        sql = f'INSERT INTO {output_state["qualified_table_name"]} ({cols_str}) VALUES ({placeholders})'
-                        conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+                    sql = build_insert_sql(db_code, output_state["qualified_table_name"], output_state["column_names"])
+                    conn = _open_crud_connection(db_code, conn_data)
                     if conn:
                         cursor = conn.cursor()
                         cursor.execute(sql, values)
@@ -398,14 +376,7 @@ def save_new_row(manager, tab=None):
             conn = None
 
             try:
-                if db_code == "POSTGRES":
-                    conn = db.create_postgres_connection(**{k: v for k, v in conn_data.items() if k in ["host", "port", "database", "user", "password"]})
-                elif "SQLITE" in str(db_code):
-                    conn = db.create_sqlite_connection(conn_data.get("db_path"))
-                elif "SERVICENOW" in str(db_code):
-                    conn = db.create_servicenow_connection(conn_data)
-                elif db_code in ("ORACLE", "ORACLE_DB"):
-                    conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+                conn = _open_crud_connection(db_code, conn_data)
 
                 if not conn:
                     raise Exception("Could not create database connection for updates.")
@@ -434,21 +405,11 @@ def save_new_row(manager, tab=None):
                         continue
 
                     try:
-                        if db_code == "POSTGRES":
-                            sql = f'UPDATE {table_name_for_update} SET "{col_name}" = %s WHERE "{pk_col}" = %s'
-                            cursor.execute(sql, (val_to_update, pk_val))
-                        elif "SQLITE" in str(db_code):
-                            sql = f'UPDATE {table_name_for_update} SET "{col_name}" = ? WHERE "{pk_col}" = ?'
-                            cursor.execute(sql, (val_to_update, pk_val))
-                        elif "SERVICENOW" in str(db_code):
-                            sql = f"UPDATE {table_name_for_update} SET {col_name} = ? WHERE {pk_col} = ?"
-                            cursor.execute(sql, (val_to_update, pk_val))
-                        elif db_code in ("ORACLE", "ORACLE_DB"):
-                            sql = f'UPDATE {table_name_for_update} SET "{col_name}" = :1 WHERE "{pk_col}" = :2'
-                            cursor.execute(sql, (val_to_update, pk_val))
-                        else:
+                        sql = build_update_sql(db_code, table_name_for_update, col_name, pk_col)
+                        if sql is None:
                             update_errors.append(f"Unsupported DB type for updates: {db_code}")
                             continue
+                        cursor.execute(sql, (val_to_update, pk_val))
 
                         if hasattr(cursor, "rowcount") and cursor.rowcount == 0:
                             update_errors.append(f"No row updated for PK '{pk_col}'={pk_val}")

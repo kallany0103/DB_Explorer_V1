@@ -11,6 +11,7 @@ from PySide6.QtGui import QIcon
 from widgets.splash_screen import SplashScreen
 from db.db_bootstrap import ensure_hierarchy_db
 from ui.theme import setup_theme
+from app_info import APP_MUTEX_NAME
 from main_window import MainWindow
 from utils.logging_setup import setup_logging
 
@@ -24,7 +25,7 @@ else:
 
 # The AppMutex name must match the AppMutex directive in Universal_SQL_Client.iss.
 # Holding this mutex lets the installer/uninstaller detect a running instance.
-_APP_MUTEX_NAME = "UniversalSQLClientAppMutex"
+_APP_MUTEX_NAME = APP_MUTEX_NAME
 _app_mutex_handle = None
 
 

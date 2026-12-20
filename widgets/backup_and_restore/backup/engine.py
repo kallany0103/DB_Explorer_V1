@@ -1,6 +1,7 @@
 # widgets/backup_and_restore/backup/engine.py
 import os
 import shutil
+from db.constants import DEFAULT_LOCAL_HOST, DEFAULT_POSTGRES_PORT
 from ..core import BackupRestoreBase
 
 
@@ -15,8 +16,8 @@ class BackupEngine(BackupRestoreBase):
 
         options = options or {}
         args = [
-            "-h", conn_data.get("host", "localhost"),
-            "-p", str(conn_data.get("port", 5432)),
+            "-h", conn_data.get("host", DEFAULT_LOCAL_HOST),
+            "-p", str(conn_data.get("port", DEFAULT_POSTGRES_PORT)),
             "-U", conn_data.get("user", "postgres"),
             "-w", 
             "-f", final_output

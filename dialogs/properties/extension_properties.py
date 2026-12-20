@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QMessageBox
 )
 from .base_properties import BasePropertiesDialog
-from . import pg_queries
+from db.catalog import pg_queries
 
 class ExtensionPropertiesDialog(BasePropertiesDialog):
     def __init__(self, item_data, ext_name, parent=None):

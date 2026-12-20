@@ -3,18 +3,17 @@
 from ui.feature_flags import import_feature_symbol
 
 from .base_connection_dialog import BaseConnectionDialog
-from .postgres_dialog import PostgresConnectionDialog
-from .sqlite_dialog import SQLiteConnectionDialog
-from .oracle_dialog import OracleConnectionDialog
-from .csv_dialog import CSVConnectionDialog
-from .excel_dialog import ExcelConnectionDialog
-from .servicenow_dialog import ServiceNowConnectionDialog
+from .factory import (
+    CONNECTION_DIALOG_SPECS,
+    CSVConnectionDialog,
+    ExcelConnectionDialog,
+    OracleConnectionDialog,
+    PostgresConnectionDialog,
+    SQLiteConnectionDialog,
+    ServiceNowConnectionDialog,
+    create_connection_dialog,
+)
 from .unified_connection_dialog import UnifiedConnectionDialog
-from .postgres_ds_dialog import PostgresDataSourceDialog
-from .sqlite_ds_dialog import SQLiteDataSourceDialog
-from .oracle_ds_dialog import OracleDataSourceDialog
-from .csv_ds_dialog import CSVDataSourceDialog
-from .servicenow_ds_dialog import ServiceNowDataSourceDialog
 from .sqlnet_editor_dialog import SqlnetEditorDialog
 
 UDSConnectionDialog = import_feature_symbol(
@@ -35,6 +34,8 @@ SchemaOverrideDialog = import_feature_symbol(
 
 __all__ = [
     "BaseConnectionDialog",
+    "CONNECTION_DIALOG_SPECS",
+    "create_connection_dialog",
     "PostgresConnectionDialog",
     "SQLiteConnectionDialog",
     "OracleConnectionDialog",
@@ -45,10 +46,5 @@ __all__ = [
     "UDSSourceDialog",
     "SchemaOverrideDialog",
     "UnifiedConnectionDialog",
-    "PostgresDataSourceDialog",
-    "SQLiteDataSourceDialog",
-    "OracleDataSourceDialog",
-    "CSVDataSourceDialog",
-    "ServiceNowDataSourceDialog",
     "SqlnetEditorDialog",
 ]

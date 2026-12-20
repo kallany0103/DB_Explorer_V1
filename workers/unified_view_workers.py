@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import os
+import re
 import time
 from typing import Any
 
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 import db
+from db.connectors import (
+    get_connector,
+    is_oracle,
+    is_postgres,
+    normalize_connector_code,
+)
 from db.duckdb_manager import DuckDBManager
 
 
 def _format_sync_mode(ds: dict[str, Any]) -> str:
-    stype = (ds.get("source_type") or "POSTGRES").upper()
-    if stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE"):
+    stype = normalize_connector_code(ds.get("source_type") or "POSTGRES")
+    spec = get_connector(stype)
+    if spec and spec.is_file_based:
         return "File"
-    if stype in ("ORACLE", "ORACLE_DB", "SERVICENOW") and (ds.get("sync_mode") or "live").lower() == "cached":
+    if (is_oracle(stype) or stype == "SERVICENOW") and (ds.get("sync_mode") or "live").lower() == "cached":
         return "Cached"
     return "Live"
 
@@ -142,10 +151,10 @@ class UnifiedViewTableColumnsWorker(QRunnable):
             self.signals.error.emit(str(exc))
 
     def _fetch_columns(self) -> list[dict[str, str]]:
-        stype = (self.ds_data.get("source_type") or self.ds_data.get("db_type") or "").upper()
+        stype = normalize_connector_code(self.ds_data.get("source_type") or self.ds_data.get("db_type") or "")
         sync_mode = (self.ds_data.get("sync_mode") or "live").lower()
 
-        if stype == "POSTGRES" and sync_mode != "cached":
+        if is_postgres(stype) and sync_mode != "cached":
             pg_conn = None
             try:
                 pg_conn = db.get_pooled_postgres_connection(self.ds_data)
@@ -171,7 +180,7 @@ class UnifiedViewTableColumnsWorker(QRunnable):
                     except Exception:
                         pass
 
-        if stype in ("ORACLE", "ORACLE_DB") and sync_mode != "cached":
+        if is_oracle(stype) and sync_mode != "cached":
             try:
                 ora_rows = DuckDBManager.describe_uds_oracle_table(
                     self.ds_data, self.schema_name, self.table_name
@@ -287,6 +296,23 @@ class UnifiedViewPreviewWorker(QRunnable):
                     pass
 
 
+def _filter_referenced_sources(
+    raw_sources: list[dict[str, Any]],
+    select_sql: str,
+) -> list[dict[str, Any]]:
+    """Return only data sources whose sanitized alias appears in select_sql."""
+    sql_lower = (select_sql or "").lower()
+    if not sql_lower:
+        return []
+    matched: list[dict[str, Any]] = []
+    for ds in raw_sources:
+        raw_name = ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+        alias = DuckDBManager.sanitize_alias(raw_name).lower()
+        if alias and re.search(rf"\b{re.escape(alias)}\b", sql_lower):
+            matched.append(ds)
+    return matched
+
+
 class UnifiedViewSaveWorker(QRunnable):
     """Persists a CREATE OR REPLACE VIEW / TABLE in the UDP DuckDB workspace."""
 
@@ -311,19 +337,101 @@ class UnifiedViewSaveWorker(QRunnable):
         try:
             conn_id = self.conn_data.get("id")
             raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
-            uds_conn, _ = DuckDBManager.create_uds_session(self.conn_data, data_sources=raw_sources)
-            ddl = DuckDBManager.create_or_replace_unified_view(
-                uds_conn=uds_conn,
-                view_name=self.view_name,
-                schema_name=self.schema_name,
-                select_sql=self.select_sql,
-                is_cached=self.is_cached,
-            )
+            sources_to_mount = _filter_referenced_sources(raw_sources, self.select_sql)
+            session_cfg = dict(self.conn_data)
+
+            if self.is_cached:
+                if conn_id:
+                    session_cfg["storage_mode"] = "persistent"
+                uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=sources_to_mount)
+                ddl = DuckDBManager.create_or_replace_unified_view(
+                    uds_conn=uds_conn,
+                    view_name=self.view_name,
+                    schema_name=self.schema_name,
+                    select_sql=self.select_sql,
+                    is_cached=True,
+                )
+            else:
+                uds_db_path = DuckDBManager.get_uds_duckdb_path(conn_id) if conn_id else ""
+                if not (uds_db_path and os.path.exists(uds_db_path)):
+                    session_cfg["storage_mode"] = "memory"
+                uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=sources_to_mount)
+                DuckDBManager.validate_unified_view_sql(uds_conn, self.select_sql)
+                if not conn_id:
+                    raise ValueError("Cannot save virtual Unified View without a connection ID.")
+                db.upsert_unified_view(
+                    connection_id=conn_id,
+                    view_name=self.view_name,
+                    schema_name=self.schema_name,
+                    select_sql=self.select_sql,
+                )
+                ddl = f"CREATE OR REPLACE VIEW {self.schema_name}.{self.view_name} AS\n{self.select_sql.strip().rstrip(';')}"
+
             self.signals.finished.emit({
                 "view_name": self.view_name,
                 "schema_name": self.schema_name,
                 "ddl": ddl,
+                "is_cached": self.is_cached,
             })
+        except Exception as exc:
+            self.signals.error.emit(str(exc))
+        finally:
+            if uds_conn is not None:
+                try:
+                    uds_conn.close()
+                except Exception:
+                    pass
+
+
+class UnifiedViewsListWorker(QRunnable):
+    """Reads virtual Unified Views from hierarchy.db and cached objects from DuckDB."""
+
+    def __init__(self, conn_data: dict[str, Any]) -> None:
+        super().__init__()
+        self.conn_data = dict(conn_data or {})
+        self.signals = UnifiedViewWorkerSignals()
+
+    def run(self) -> None:
+        uds_conn = None
+        try:
+            conn_id = self.conn_data.get("id")
+            if not conn_id:
+                self.signals.finished.emit([])
+                return
+            unified_views: list[dict[str, Any]] = []
+            seen: set[tuple[str, str]] = set()
+            for v in db.get_unified_views_by_connection(conn_id):
+                key = (str(v.get("schema_name", "")).lower(), str(v.get("view_name", "")).lower())
+                if key not in seen:
+                    seen.add(key)
+                    unified_views.append(v)
+
+            uds_db_path = DuckDBManager.get_uds_duckdb_path(conn_id)
+            if uds_db_path and os.path.exists(uds_db_path):
+                raw_sources = db.get_data_sources_by_connection(conn_id) or []
+                attached_aliases = {
+                    DuckDBManager.sanitize_alias(
+                        d.get("alias") or d.get("short_name") or d.get("source_name") or d.get("name") or "source"
+                    )
+                    for d in raw_sources
+                }
+                session_cfg = dict(self.conn_data)
+                session_cfg["storage_mode"] = "persistent"
+                uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=[])
+                catalog = DuckDBManager.list_uds_catalog(uds_conn, hide_system=False)
+                for cat_name, sch_dict in catalog.items():
+                    if cat_name not in attached_aliases:
+                        for sch_name in ("main", "uds_views"):
+                            for obj in sch_dict.get(sch_name, []):
+                                key = (str(sch_name).lower(), str(obj["name"]).lower())
+                                if key not in seen:
+                                    seen.add(key)
+                                    unified_views.append({
+                                        "view_name": obj["name"],
+                                        "schema_name": sch_name,
+                                        "object_type": obj["type"],
+                                    })
+            self.signals.finished.emit(unified_views)
         except Exception as exc:
             self.signals.error.emit(str(exc))
         finally:

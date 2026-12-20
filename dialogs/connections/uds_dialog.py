@@ -27,34 +27,24 @@ from PySide6.QtWidgets import (
 )
 
 import db
+from db.connectors import get_connector, get_connector_icon_path, is_oracle, normalize_connector_code
 from dialogs.connections.uds_source_dialog import UDSSourceDialog
 from ui.components import ConfirmDialog, PrimaryButton, SecondaryButton
 from ui.icons import get_icon
 
 
 def _format_source_mode(src: dict[str, Any]) -> str:
-    stype = (src.get("source_type") or "POSTGRES").upper()
-    if stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE"):
+    stype = normalize_connector_code(src.get("source_type") or "POSTGRES")
+    spec = get_connector(stype)
+    if spec and spec.is_file_based:
         return "Local File"
-    if stype in ("ORACLE", "ORACLE_DB", "SERVICENOW") and (src.get("sync_mode") or "live").lower() == "cached":
+    if (is_oracle(stype) or stype == "SERVICENOW") and (src.get("sync_mode") or "live").lower() == "cached":
         return "Cached"
     return "Live"
 
 
 class UDSConnectionDialog(QDialog):
     """Single split-pane dialog for creating or editing a Unified Data Source workspace."""
-
-    _ICON_MAP = {
-        "POSTGRES": "assets/postgresql.svg",
-        "ORACLE": "assets/oracle.svg",
-        "ORACLE_DB": "assets/oracle.svg",
-        "ORACLE_FA": "assets/oracle.svg",
-        "SQLITE": "assets/sqlite.svg",
-        "CSV": "assets/csv.svg",
-        "EXCEL": "assets/excel.svg",
-        "XLSX": "assets/excel.svg",
-        "SERVICENOW": "assets/servicenow.svg",
-    }
 
     def __init__(
         self,
@@ -266,7 +256,7 @@ class UDSConnectionDialog(QDialog):
         self.empty_hint = QLabel("No sources yet. Use '+ Add' or 'Select Existing' above.")
         self.empty_hint.setWordWrap(True)
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_hint.setStyleSheet("color: #6b7280; font-size: 8.5pt; padding: 4px 0;")
+        self.empty_hint.setStyleSheet("QLabel { color: #6b7280; font-size: 8.5pt; padding: 4px 0; }")
         sources_page_layout.addWidget(self.empty_hint)
         self.left_stack.addWidget(sources_page)
 
@@ -279,12 +269,12 @@ class UDSConnectionDialog(QDialog):
         drawer_layout.setSpacing(6)
 
         drawer_title = QLabel("Select Existing Connections")
-        drawer_title.setStyleSheet("font-size: 8.5pt; font-weight: 600; color: #1f2937;")
+        drawer_title.setStyleSheet("QLabel { font-size: 8.5pt; font-weight: 400; color: #1f2937; }")
         drawer_layout.addWidget(drawer_title)
 
         self.import_search = QLineEdit()
         self.import_search.setPlaceholderText("Filter connections...")
-        self.import_search.setStyleSheet("min-height: 26px; font-size: 8.5pt;")
+        self.import_search.setStyleSheet("QLineEdit { min-height: 26px; font-size: 8.5pt; }")
         self.import_search.textChanged.connect(self._filter_import_list)
         drawer_layout.addWidget(self.import_search)
 
@@ -341,7 +331,7 @@ class UDSConnectionDialog(QDialog):
         empty_lbl = QLabel("Select a source on the left, or click '+ Add' / 'Select Existing' to add one.")
         empty_lbl.setWordWrap(True)
         empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_lbl.setStyleSheet("color: #6b7280; font-size: 9.5pt;")
+        empty_lbl.setStyleSheet("QLabel { color: #6b7280; font-size: 9.5pt; }")
         empty_layout.addWidget(empty_lbl)
         self.right_stack.addWidget(empty_editor)
 
@@ -366,7 +356,7 @@ class UDSConnectionDialog(QDialog):
         footer.setContentsMargins(0, 2, 0, 0)
         footer.setSpacing(8)
         footer_hint = QLabel("Changes are saved when you click Save / Update.")
-        footer_hint.setStyleSheet("color: #6b7280; font-size: 8.5pt;")
+        footer_hint.setStyleSheet("QLabel { color: #6b7280; font-size: 8.5pt; }")
         footer.addWidget(footer_hint)
         footer.addStretch()
 
@@ -441,7 +431,7 @@ class UDSConnectionDialog(QDialog):
             icon_lbl = QLabel()
             icon_lbl.setObjectName("udsSourceIcon")
             icon_lbl.setFixedSize(20, 20)
-            icon_rel = self._ICON_MAP.get(stype)
+            icon_rel = get_connector_icon_path(stype)
             if icon_rel:
                 icon_path = db.resource_path(icon_rel)
                 if os.path.exists(icon_path):
@@ -560,7 +550,7 @@ class UDSConnectionDialog(QDialog):
             if row_widget:
                 icon_lbl = row_widget.findChild(QLabel, "udsSourceIcon")
                 if icon_lbl:
-                    icon_rel = self._ICON_MAP.get(stype.upper())
+                    icon_rel = get_connector_icon_path(stype)
                     icon_path = db.resource_path(icon_rel) if icon_rel else ""
                     if icon_path and os.path.exists(icon_path):
                         icon_lbl.setPixmap(QIcon(icon_path).pixmap(18, 18))
@@ -622,7 +612,7 @@ class UDSConnectionDialog(QDialog):
             cname = conn.get("name") or "Connection"
             stype = (conn.get("type_code") or conn.get("source_type") or "DB").upper()
             chk = QCheckBox(f"{cname} ({stype.title()})")
-            chk.setStyleSheet("font-size: 8.5pt; color: #374151; background-color: #ffffff;")
+            chk.setStyleSheet("QCheckBox { font-size: 8.5pt; color: #374151; background-color: #ffffff; }")
             if cid in existing_linked_ids:
                 chk.setChecked(True)
             self._import_list_layout.addWidget(chk)
@@ -630,7 +620,7 @@ class UDSConnectionDialog(QDialog):
 
         if not saved:
             lbl = QLabel("No saved connections found.")
-            lbl.setStyleSheet("font-size: 8.5pt; color: #6b7280; background-color: #ffffff;")
+            lbl.setStyleSheet("QLabel { font-size: 8.5pt; color: #6b7280; background-color: #ffffff; }")
             self._import_list_layout.addWidget(lbl)
         self._import_list_layout.addStretch(1)
 

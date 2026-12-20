@@ -5,6 +5,7 @@ import time
 from PySide6.QtWidgets import (
     QMessageBox, QLabel, QWidget
 )
+from db.connectors import supports_describe
 from ui.icons import AppIcons, get_icon
 
 
@@ -207,9 +208,7 @@ def describe_query(manager):
 
     from db.object_describe import _detect_db_code
     code = _detect_db_code(conn_data) if isinstance(conn_data, dict) else ""
-    if not (code in ("ORACLE", "ORACLE_DB", "ORACLE_FA", "POSTGRES", "POSTGRESQL", "SQLITE") or (
-        "ORACLE" in code or "POSTGRES" in code or "SQLITE" in code
-    )):
+    if not supports_describe(code):
         manager.show_info("Describe is only supported for PostgreSQL, Oracle, and SQLite databases.")
         return
 
@@ -283,9 +282,7 @@ def describe_object(manager, target: str = None, conn_data: dict = None):
 
     from db.object_describe import _detect_db_code
     code = _detect_db_code(conn_data) if isinstance(conn_data, dict) else ""
-    if not (code in ("ORACLE", "ORACLE_DB", "ORACLE_FA", "POSTGRES", "POSTGRESQL", "SQLITE") or (
-        "ORACLE" in code or "POSTGRES" in code or "SQLITE" in code
-    )):
+    if not supports_describe(code):
         manager.show_info("Describe is only supported for PostgreSQL, Oracle, and SQLite databases.")
         return
 
@@ -355,9 +352,7 @@ def quick_describe(manager, target: str = None, conn_data: dict = None):
 
     from db.object_describe import _detect_db_code
     code = _detect_db_code(conn_data) if isinstance(conn_data, dict) else ""
-    if not (code in ("ORACLE", "ORACLE_DB", "ORACLE_FA", "POSTGRES", "POSTGRESQL", "SQLITE") or (
-        "ORACLE" in code or "POSTGRES" in code or "SQLITE" in code
-    )):
+    if not supports_describe(code):
         manager.show_info("Quick Describe is only supported for PostgreSQL, Oracle, and SQLite databases.")
         return
 

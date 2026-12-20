@@ -15,6 +15,11 @@ from ui.components import ToastNotification
 from ui.feature_flags import import_feature_symbol, is_connection_type_enabled
 
 import db
+from db.connectors import (
+    CATEGORY_PLANE,
+    get_connector_sort_key,
+    is_connector_category,
+)
 from widgets.connection_manager.tree_helpers import TreeHelpers
 from widgets.connection_manager.ui import ConnectionUI
 from widgets.connection_manager.schema_loaders import SchemaLoader
@@ -35,6 +40,7 @@ from workers.connection_workers import (
     UDSSchemaWorker,
     UDSSingleDataSourceWorker,
 )
+from workers.unified_view_workers import UnifiedViewsListWorker
 
 ERDWidget = import_feature_symbol("erd_designer", "widgets.erd.widget", "ERDWidget")
 
@@ -284,19 +290,19 @@ class ConnectionManager(QWidget):
             if not item:
                 return
             
-            depth = self.get_item_depth(item)
+            node_type = self.get_node_type(item)
             item_data = item.data(Qt.ItemDataRole.UserRole)
             
-            if depth == 4 and item_data and (item_data.get("type") == "data_source" or item.data(Qt.ItemDataRole.UserRole + 2) == "DATA_SOURCE"):
+            if node_type == "DATA_SOURCE" and item_data:
                 conn_id = item_data.get("connection_id")
                 ds_id = item_data.get("id")
                 if conn_id is not None and ds_id is not None:
                     self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
                 return
-            elif depth == 3 and item_data:
+            elif node_type == "CONNECTION" and item_data:
                 # Connection-level refresh: reload schema for this connection only
                 self._refresh_connection_subtree(item, item_data, collapse=collapse)
-            elif depth >= 4 and item_data:
+            elif node_type == "OBJECT" and item_data:
                 # Table-level refresh: reload details for this table only
                 self._refresh_table_subtree(item, item_data, collapse=collapse)
             else:
@@ -395,6 +401,42 @@ class ConnectionManager(QWidget):
             if hasattr(self, "_schema_spinner"):
                 self._schema_spinner.stop()
             self.status.showMessage(f"Error refreshing '{ds_label}': {msg}", 5000)
+
+        worker.signals.finished.connect(_on_done)
+        worker.signals.error.connect(_on_err)
+        self.thread_pool.start(worker)
+
+    def _refresh_unified_views_root(self, index, item, item_data, collapse=False):
+        """Reload the Unified Views node from the persistent UDP DuckDB workspace."""
+        conn_data = item_data.get("conn_data") or {}
+        conn_id = conn_data.get("id") or self._current_conn_id
+        if hasattr(self, "_schema_spinner"):
+            self._schema_spinner.start(item)
+        self.status.showMessage("Refreshing Unified Views...", 3000)
+
+        worker = UnifiedViewsListWorker(conn_data)
+        self._active_schema_workers.append(worker)
+
+        def _on_done(unified_views):
+            if worker in self._active_schema_workers:
+                self._active_schema_workers.remove(worker)
+            if hasattr(self, "_schema_spinner"):
+                self._schema_spinner.stop()
+            if hasattr(self, "_uds_schema_cache") and conn_id in self._uds_schema_cache:
+                self._uds_schema_cache[conn_id]["unified_views"] = unified_views
+            if index.isValid() and self.schema_model.itemFromIndex(index) is item:
+                self.schema_loader.populate_unified_views_node(item, conn_data, unified_views)
+                if not collapse:
+                    self.schema_tree.expand(index)
+                self.tree_helpers.update_schema_column_widths()
+            self.status.showMessage("Unified Views refreshed.", 3000)
+
+        def _on_err(msg):
+            if worker in self._active_schema_workers:
+                self._active_schema_workers.remove(worker)
+            if hasattr(self, "_schema_spinner"):
+                self._schema_spinner.stop()
+            self.status.showMessage(f"Error refreshing Unified Views: {msg}", 5000)
 
         worker.signals.finished.connect(_on_done)
         worker.signals.error.connect(_on_err)
@@ -519,6 +561,10 @@ class ConnectionManager(QWidget):
             self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
             return
 
+        if node_type == 'unified_views_root':
+            self._refresh_unified_views_root(index, item, item_data, collapse=collapse)
+            return
+
         if node_type == 'schema' and item_data.get('db_type') == 'udp':
             ds_data = item_data.get('ds_data') or {}
             conn_id = ds_data.get('connection_id') or self._current_conn_id
@@ -610,6 +656,7 @@ class ConnectionManager(QWidget):
                 hierarchical_data = db.get_hierarchy_data()
 
             root_items = []
+            data_connector_items = []
             for connection_type_data in hierarchical_data:
                 code = connection_type_data["code"]
                 if not is_connection_type_enabled(self.main_window, code):
@@ -617,11 +664,13 @@ class ConnectionManager(QWidget):
                 connection_type_item = QStandardItem(connection_type_data["name"])
                 connection_type_item.setData(code, Qt.ItemDataRole.UserRole)
                 connection_type_item.setData(connection_type_data["id"], Qt.ItemDataRole.UserRole + 1)
+                connection_type_item.setData("TYPE", Qt.ItemDataRole.UserRole + 2)
                 self._set_tree_item_icon(connection_type_item, level="TYPE", code=code)
 
                 for connection_group_data in connection_type_data["usf_connection_groups"]:
                     connection_group_item = QStandardItem(connection_group_data["name"])
                     connection_group_item.setData(connection_group_data["id"], Qt.ItemDataRole.UserRole + 1)
+                    connection_group_item.setData("GROUP", Qt.ItemDataRole.UserRole + 2)
                     self._set_tree_item_icon(connection_group_item, level="GROUP")
 
                     conn_items = []
@@ -656,7 +705,24 @@ class ConnectionManager(QWidget):
                         connection_group_item.appendRows(conn_items)
                     connection_type_item.appendRow(connection_group_item)
 
-                root_items.append(connection_type_item)
+                if is_connector_category(code, CATEGORY_PLANE):
+                    root_items.append(connection_type_item)
+                else:
+                    data_connector_items.append(connection_type_item)
+
+            if data_connector_items:
+                data_connector_items.sort(
+                    key=lambda item: get_connector_sort_key(
+                        item.data(Qt.ItemDataRole.UserRole),
+                        item.text(),
+                    )
+                )
+                data_connectors_root = QStandardItem("Data Connectors")
+                data_connectors_root.setData("DATA_CONNECTORS", Qt.ItemDataRole.UserRole)
+                data_connectors_root.setData("DATA_CONNECTORS", Qt.ItemDataRole.UserRole + 2)
+                self._set_tree_item_icon(data_connectors_root, level="DATA_CONNECTORS")
+                data_connectors_root.appendRows(data_connector_items)
+                root_items.insert(0, data_connectors_root)
 
             # Batch-append all root items in one call, then reconnect proxy
             if root_items:
@@ -741,7 +807,7 @@ class ConnectionManager(QWidget):
 
         source_index = self.proxy_model.mapToSource(proxy_index)
         item = self.model.itemFromIndex(source_index)
-        depth = self.get_item_depth(item)
+        node_type = self.get_node_type(item)
         
         # Save state for the PREVIOUS connection before switching
         if self._current_conn_id:
@@ -752,7 +818,7 @@ class ConnectionManager(QWidget):
         if hasattr(self, "schema_status_label"):
             self.schema_status_label.setText("")
         self._default_schema_status = ""
-        if depth != 3:
+        if node_type != "CONNECTION":
             self._current_conn_id = None
             return
 
@@ -908,7 +974,7 @@ class ConnectionManager(QWidget):
         item = self.model.itemFromIndex(source_index)
         if not item:
             return
-        if self.get_item_depth(item) == 3:
+        if self.get_node_type(item) == "CONNECTION":
             self.add_tab()
 
     def schema_item_double_clicked(self, index: QModelIndex):
@@ -984,6 +1050,9 @@ class ConnectionManager(QWidget):
 
     def get_item_depth(self, item):
         return self.tree_helpers.get_item_depth(item)
+
+    def get_node_type(self, item):
+        return self.tree_helpers.get_node_type(item)
 
     def show_context_menu(self, pos):
         self.context_menu_handler.show_context_menu(pos)

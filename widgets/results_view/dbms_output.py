@@ -112,7 +112,7 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
     status_label = QLabel("DBMS_OUTPUT: ON")
     status_label.setFixedWidth(120)
     status_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    status_label.setStyleSheet("font-weight: 600; font-size: 8.5pt; color: #16a34a;")
+    status_label.setStyleSheet("QLabel { font-weight: 400; font-size: 8.5pt; color: #16a34a; }")
     tb_layout.addWidget(status_label)
 
     def _set_toggle_state(enabled: bool) -> None:
@@ -123,12 +123,12 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
             toggle_btn.setIcon(get_icon("msc.circle-filled", color="#16a34a"))
             toggle_btn.setToolTip("Turn Output Off (currently On)")
             status_label.setText("DBMS_OUTPUT: ON")
-            status_label.setStyleSheet("font-weight: 600; font-size: 8.5pt; color: #16a34a;")
+            status_label.setStyleSheet("QLabel { font-weight: 400; font-size: 8.5pt; color: #16a34a; }")
         else:
             toggle_btn.setIcon(get_icon("msc.circle-slash", color="#dc2626"))
             toggle_btn.setToolTip("Turn Output On (currently Off)")
             status_label.setText("DBMS_OUTPUT: OFF")
-            status_label.setStyleSheet("font-weight: 600; font-size: 8.5pt; color: #dc2626;")
+            status_label.setStyleSheet("QLabel { font-weight: 400; font-size: 8.5pt; color: #dc2626; }")
 
         if tab_content is not None:
             tab_content._dbms_enabled = enabled
@@ -160,7 +160,7 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
 
     # Separator
     sep1 = QLabel("|")
-    sep1.setStyleSheet("color: #CBD5E1;")
+    sep1.setStyleSheet("QFrame { color: #CBD5E1; }")
     tb_layout.addWidget(sep1)
 
     # Clear button
@@ -189,7 +189,7 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
 
     # Separator
     sep2 = QLabel("|")
-    sep2.setStyleSheet("color: #CBD5E1;")
+    sep2.setStyleSheet("QFrame { color: #CBD5E1; }")
     tb_layout.addWidget(sep2)
 
     # Auto-clear on run checkbox
@@ -201,7 +201,7 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
 
     # Separator
     sep3 = QLabel("|")
-    sep3.setStyleSheet("color: #CBD5E1;")
+    sep3.setStyleSheet("QFrame { color: #CBD5E1; }")
     tb_layout.addWidget(sep3)
 
     # Common styling for toolbar combo boxes
@@ -235,7 +235,7 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
 
     # Buffer Size dropdown
     buf_label = QLabel("Buffer:")
-    buf_label.setStyleSheet("font-size: 8.5pt; color: #475569;")
+    buf_label.setStyleSheet("QLabel { font-size: 8.5pt; color: #475569; }")
     tb_layout.addWidget(buf_label)
 
     buffer_cb = QComboBox()
@@ -276,12 +276,12 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
 
     # Separator
     sep4 = QLabel("|")
-    sep4.setStyleSheet("color: #CBD5E1;")
+    sep4.setStyleSheet("QFrame { color: #CBD5E1; }")
     tb_layout.addWidget(sep4)
 
     # Polling dropdown (Toad style)
     poll_label = QLabel("Polling:")
-    poll_label.setStyleSheet("font-size: 8.5pt; color: #475569;")
+    poll_label.setStyleSheet("QLabel { font-size: 8.5pt; color: #475569; }")
     tb_layout.addWidget(poll_label)
 
     poll_cb = QComboBox()
@@ -330,7 +330,7 @@ def create_dbms_output_view(manager, tab_content: QWidget) -> QWidget:
     # Line count label
     line_label = QLabel("0 lines")
     line_label.setObjectName("dbms_line_count_label")
-    line_label.setStyleSheet("font-size: 8.5pt; color: #64748B;")
+    line_label.setStyleSheet("QLabel { font-size: 8.5pt; color: #64748B; }")
     tb_layout.addWidget(line_label)
 
     main_layout.addWidget(toolbar)

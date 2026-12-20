@@ -6,6 +6,8 @@ import sqlite3
 from typing import Any
 from PySide6.QtCore import QSize, Qt, QSettings, QTimer, Signal
 from PySide6.QtGui import QIcon
+
+from db.connectors import get_connector_icon_path
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -1360,18 +1362,6 @@ class UDSEngineForm(BaseEngineForm):
     subtitle_text = "Federate multiple databases and files in one workspace"
     icon_path = "assets/unified_data_source.svg"
 
-    _SOURCE_ICON_MAP = {
-        "POSTGRES": "assets/postgresql.svg",
-        "ORACLE": "assets/oracle.svg",
-        "ORACLE_DB": "assets/oracle.svg",
-        "ORACLE_FA": "assets/oracle.svg",
-        "SQLITE": "assets/sqlite.svg",
-        "CSV": "assets/csv.svg",
-        "EXCEL": "assets/excel.svg",
-        "XLSX": "assets/excel.svg",
-        "SERVICENOW": "assets/servicenow.svg",
-    }
-
     def setup_fields(self) -> None:
         self._pending_sources: list[dict[str, Any]] = []
         self._short_edited = False
@@ -1427,7 +1417,7 @@ class UDSEngineForm(BaseEngineForm):
             alias = src.get("alias") or src.get("source_name") or ""
             label = f"{dname}  ({stype}" + (f" · {alias})" if alias else ")")
             item = QListWidgetItem(label)
-            icon_rel = self._SOURCE_ICON_MAP.get(stype, "assets/unified_data_source.svg")
+            icon_rel = get_connector_icon_path(stype) or "assets/unified_data_source.svg"
             icon_path = db.resource_path(icon_rel)
             if os.path.exists(icon_path):
                 item.setIcon(QIcon(icon_path))

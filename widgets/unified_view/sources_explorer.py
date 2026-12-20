@@ -20,22 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from db.connectors import get_connector_icon_path
 from ui.icons import get_icon
-
-
-_SOURCE_ICON_MAP = {
-    "POSTGRES": "assets/postgresql.svg",
-    "ORACLE": "assets/oracle.svg",
-    "ORACLE_DB": "assets/oracle.svg",
-    "ORACLE_FA": "assets/oracle.svg",
-    "SQLITE": "assets/sqlite.svg",
-    "CSV": "assets/csv.svg",
-    "FILE": "assets/csv.svg",
-    "FLAT_FILE": "assets/csv.svg",
-    "EXCEL": "assets/excel.svg",
-    "XLSX": "assets/excel.svg",
-    "SERVICENOW": "assets/servicenow.svg",
-}
 
 
 class SourcesExplorerPanel(QFrame):
@@ -99,12 +85,12 @@ class SourcesExplorerPanel(QFrame):
         self.tree.setObjectName("uvSourcesTree")
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(10)
+        self.tree.setIndentation(16)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self.tree.setColumnWidth(1, 76)
+        self.tree.setColumnWidth(1, 84)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self._main_layout.addWidget(self.tree, 1)
 
@@ -180,7 +166,7 @@ class SourcesExplorerPanel(QFrame):
             btn.setToolTip("Add table to unified view")
 
     def _source_icon(self, source_type: str) -> QIcon:
-        rel_path = _SOURCE_ICON_MAP.get((source_type or "").upper())
+        rel_path = get_connector_icon_path(source_type)
         if rel_path and os.path.exists(rel_path):
             return QIcon(rel_path)
         return get_icon("mdi.database", color="#4b5563")
@@ -245,7 +231,8 @@ class SourcesExplorerPanel(QFrame):
                 src_item.setExpanded(True)
                 for tbl_item, payload, key in child_payloads:
                     btn = QPushButton()
-                    btn.setFixedSize(62, 21)
+                    btn.setFixedSize(74, 22)
+                    btn.setIconSize(QSize(13, 13))
                     btn.setCursor(Qt.CursorShape.PointingHandCursor)
                     self._style_row_button(btn, key in self._added_keys)
                     btn.clicked.connect(lambda _c=False, p=payload: self.table_activated.emit(p))

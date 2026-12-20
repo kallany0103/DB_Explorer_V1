@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QSize, QEvent, QModelIndex
 from PySide6.QtGui import QStandardItemModel, QStandardItem
 from ui.icons import get_icon
 import db
-from dialogs.properties import oracle_queries, pg_queries
+from db.catalog import oracle_queries, pg_queries
 from ui.components import IconButton, PrimaryIconButton, ToastNotification
 from workers.workers import WorkerThread
 from widgets.inspector.properties_ui import (

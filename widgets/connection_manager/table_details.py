@@ -2,6 +2,8 @@ import re
 from ui.icons import get_icon
 
 import db
+from db.catalog import pg_queries
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.duckdb_manager import DuckDBManager
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QStandardItem, QColor
@@ -197,7 +199,7 @@ class TableDetailsLoader:
                     return self._with_pooled_pg(
                         conn_data,
                         "FDW",
-                        lambda cur: (cur.execute("SELECT fdwname FROM pg_foreign_data_wrapper ORDER BY fdwname;"), cur.fetchall())[1],
+                        lambda cur: (cur.execute(pg_queries.LIST_FDW_NAMES), cur.fetchall())[1],
                     )
 
                 def _apply_fdws(rows):
@@ -227,12 +229,7 @@ class TableDetailsLoader:
                         conn_data,
                         "FDW",
                         lambda cur: (
-                            cur.execute(
-                                "SELECT srvname FROM pg_foreign_server "
-                                "WHERE srvfdw = (SELECT oid FROM pg_foreign_data_wrapper WHERE fdwname = %s) "
-                                "ORDER BY srvname;",
-                                (fdw_name,),
-                            ),
+                            cur.execute(pg_queries.LIST_FOREIGN_SERVERS_FOR_FDW, (fdw_name,)),
                             cur.fetchall(),
                         )[1],
                     )
@@ -264,7 +261,7 @@ class TableDetailsLoader:
                         conn_data,
                         "FDW",
                         lambda cur: (
-                            cur.execute("SELECT usename FROM pg_user_mappings WHERE srvname = %s ORDER BY 1;", (srv_name,)),
+                            cur.execute(pg_queries.LIST_USER_MAPPINGS_FOR_SERVER, (srv_name,)),
                             cur.fetchall(),
                         )[1],
                     )
@@ -292,7 +289,7 @@ class TableDetailsLoader:
                     return self._with_pooled_pg(
                         conn_data,
                         "Extensions",
-                        lambda cur: (cur.execute("SELECT extname FROM pg_extension ORDER BY extname;"), cur.fetchall())[1],
+                        lambda cur: (cur.execute(pg_queries.LIST_EXTENSION_NAMES), cur.fetchall())[1],
                     )
 
                 def _apply_exts(rows):
@@ -319,7 +316,7 @@ class TableDetailsLoader:
                     return self._with_pooled_pg(
                         conn_data,
                         "Languages",
-                        lambda cur: (cur.execute("SELECT lanname FROM pg_language ORDER BY lanname;"), cur.fetchall())[1],
+                        lambda cur: (cur.execute(pg_queries.LIST_LANGUAGE_NAMES), cur.fetchall())[1],
                     )
 
                 def _apply_langs(rows):
@@ -362,7 +359,7 @@ class TableDetailsLoader:
                                     JOIN pg_class c ON c.oid = ft.ftrelid
                                     JOIN pg_namespace n ON n.oid = c.relnamespace
                                     JOIN pg_foreign_server s ON s.oid = ft.ftserver
-                                    WHERE s.srvname = %s AND c.relname NOT IN ('emp_ft', 'epm_f', 'epm_foreign')
+                                    WHERE s.srvname = %s
                                     ORDER BY c.relname;
                                     """,
                                     (server_name,),
@@ -1086,9 +1083,9 @@ class TableDetailsLoader:
             table_name = item_data.get("table_name") or ""
             schema_name = item_data.get("schema_name") or ""
             if ds_data and table_name:
-                stype = (ds_data.get("source_type") or ds_data.get("db_type") or "").upper()
+                stype = normalize_connector_code(ds_data.get("source_type") or ds_data.get("db_type") or "")
                 sync_mode = (ds_data.get("sync_mode") or "live").lower()
-                if stype == "POSTGRES" and sync_mode != "cached":
+                if is_postgres(stype) and sync_mode != "cached":
                     pg_conn = None
                     try:
                         pg_conn = db.get_pooled_postgres_connection(ds_data)
@@ -1131,7 +1128,7 @@ class TableDetailsLoader:
                             ]
                     except Exception:
                         pass
-                elif stype in ("ORACLE", "ORACLE_DB") and sync_mode != "cached":
+                elif is_oracle(stype) and sync_mode != "cached":
                     try:
                         ora_rows = DuckDBManager.describe_uds_oracle_table(
                             ds_data, schema_name, table_name
@@ -1146,7 +1143,7 @@ class TableDetailsLoader:
                 sources = [ds_data] if ds_data else None
                 uds_conn = db.create_uds_connection(conn_data, data_sources=sources)
                 if not uds_conn:
-                    raise ConnectionError("Failed to open UDS workspace session")
+                    raise ConnectionError("Failed to open UDP workspace session")
                 return DuckDBManager.describe_uds_table(
                     uds_conn, ds_data, schema_name, table_name, qual
                 )

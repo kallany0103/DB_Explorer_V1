@@ -20,8 +20,16 @@ from psycopg2 import OperationalError
 from typing import Any, Dict, Tuple
 import logging
 
-logger = logging.getLogger(__name__)
+from db.constants import (
+    CLOUD_SSL_DOMAINS,
+    DEFAULT_CONNECT_TIMEOUT_SEC,
+    PG_POOL_IDLE_TIMEOUT_SEC,
+    PG_POOL_MAX_CONNECTIONS,
+    PG_POOL_MIN_CONNECTIONS,
+    PG_POOL_RECYCLE_INTERVAL_SEC,
+)
 
+logger = logging.getLogger(__name__)
 
 class PostgresConnectionPool:
     """
@@ -36,11 +44,11 @@ class PostgresConnectionPool:
     """
     
     def __init__(self, 
-                 min_connections: int = 2,
-                 max_connections: int = 10,
-                 idle_timeout: int = 300,
-                 recycle_interval: int = 3600,
-                 connection_timeout: int = 5):
+                 min_connections: int = PG_POOL_MIN_CONNECTIONS,
+                 max_connections: int = PG_POOL_MAX_CONNECTIONS,
+                 idle_timeout: int = PG_POOL_IDLE_TIMEOUT_SEC,
+                 recycle_interval: int = PG_POOL_RECYCLE_INTERVAL_SEC,
+                 connection_timeout: int = DEFAULT_CONNECT_TIMEOUT_SEC):
         """
         Initialize connection pool.
         
@@ -94,18 +102,7 @@ class PostgresConnectionPool:
         params = dict(self._conn_params)
         dsn = params.pop("dsn", None)
         host_str = str(params.get("host") or dsn or "").lower()
-        is_cloud = any(
-            cloud in host_str
-            for cloud in (
-                "aivencloud.com",
-                "elephantsql.com",
-                "amazonaws.com",
-                "heroku.com",
-                "cloud.google.com",
-                "supabase.com",
-                "supabase.io",
-            )
-        )
+        is_cloud = any(cloud in host_str for cloud in CLOUD_SSL_DOMAINS)
         if is_cloud and "sslmode" not in params:
             params["sslmode"] = "require"
 

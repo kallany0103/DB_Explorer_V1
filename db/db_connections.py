@@ -20,6 +20,12 @@ from db.connection_pool import (
 )
 from utils.app_paths import get_user_data_dir
 from db.connection_lock import ThreadSafeConnectionProxy
+from db.constants import (
+    CLOUD_SSL_DOMAINS,
+    DEFAULT_CONNECT_TIMEOUT_SEC,
+    FAILED_HOST_COOLDOWN_SEC,
+    HIERARCHY_DB_RELPATH,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +68,10 @@ def get_downloads_dir() -> str:
 
 
 # hierarchy.db is a user-writable file — must NOT live inside the install dir
-DB_FILE = user_data_path("databases/hierarchy.db")
+DB_FILE = user_data_path(HIERARCHY_DB_RELPATH)
 
 _failed_hosts = {}
-FAILED_HOST_COOLDOWN = 15 # seconds
+FAILED_HOST_COOLDOWN = FAILED_HOST_COOLDOWN_SEC # seconds
 
 # --- Database Connection Functions ---
 def create_sqlite_connection(path):
@@ -109,8 +115,10 @@ def create_postgres_connection(host, port=None, database=None, user=None, passwo
                 try:
                     final_app_name = app_name or "Universal SQL Client"
                     
-                    is_cloud = any(cloud_domain in str(dsn).lower() or cloud_domain in str(host_key).lower() 
-                                  for cloud_domain in ["aivencloud.com", "elephantsql.com", "amazonaws.com", "heroku.com", "cloud.google.com"])
+                    is_cloud = any(
+                        cloud_domain in str(dsn).lower() or cloud_domain in str(host_key).lower()
+                        for cloud_domain in CLOUD_SSL_DOMAINS
+                    )
 
                     # Convert DSN to dict, override app name, and convert back to DSN
                     try:
@@ -147,9 +155,14 @@ def create_postgres_connection(host, port=None, database=None, user=None, passwo
                             standalone_pwd = conn_data.get("password")
                             if standalone_pwd is not None and str(standalone_pwd).strip():
                                 import re as _re
-                                dsn = _re.sub(r"password='[^']*'", f"password='{standalone_pwd}'", dsn)
+                                escaped_pwd = str(standalone_pwd).replace("\\", "\\\\").replace("'", "\\'")
+                                dsn = _re.sub(
+                                    r"password='[^']*'",
+                                    lambda _: f"password='{escaped_pwd}'",
+                                    dsn,
+                                )
                                 if "password=" not in dsn:
-                                    dsn += f" password='{standalone_pwd}'"
+                                    dsn += f" password='{escaped_pwd}'"
                     except Exception:
                         pass # Fallback to original DSN if parsing fails
                         
@@ -193,15 +206,12 @@ def create_postgres_connection(host, port=None, database=None, user=None, passwo
             "database": database,
             "user": user,
             "password": password,
-            "connect_timeout": 5,
+            "connect_timeout": DEFAULT_CONNECT_TIMEOUT_SEC,
             "application_name": safe_app_name
         }
         
         # Determine if we should use SSL immediately (Aiven, Heroku, ElephantSQL, AWS, Supabase)
-        is_cloud = any(cloud_domain in str(host).lower() for cloud_domain in [
-            "aivencloud.com", "elephantsql.com", "amazonaws.com", "heroku.com",
-            "cloud.google.com", "supabase.com", "supabase.io",
-        ])
+        is_cloud = any(cloud_domain in str(host).lower() for cloud_domain in CLOUD_SSL_DOMAINS)
         
         if is_cloud:
             params["sslmode"] = "require"

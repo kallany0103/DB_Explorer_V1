@@ -1,10 +1,14 @@
-import sqlite3 as sqlite
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QComboBox, QPlainTextEdit
 from widgets.worksheet.code_editor import CodeEditor
 from ui.components import LoadingOverlay, ToastNotification
 from workers.connection_workers import TableScriptWorker
-import db
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
+from db.introspection import (
+    get_postgres_function_ddl,
+    get_postgres_sequence_ddl,
+    get_sqlite_table_ddl,
+)
 from db.oracle_utils import (
     generate_oracle_table_ddl,
     generate_oracle_object_source,
@@ -125,10 +129,10 @@ class ScriptGenerator:
         if not item_data:
             return
 
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data')
 
-        if db_type == 'oracle':
+        if is_oracle(db_type):
             schema_name = item_data.get('schema_name') or conn_data.get('user', '')
             obj_type = item_data.get('table_type', 'TABLE')
             self._run_script_task_async(
@@ -143,7 +147,7 @@ class ScriptGenerator:
             )
             return
 
-        if db_type == 'postgres':
+        if is_postgres(db_type):
             schema_name = item_data.get('schema_name') or 'public'
             obj_type = item_data.get('table_type', 'TABLE')
             self._run_script_task_async(
@@ -160,15 +164,9 @@ class ScriptGenerator:
 
         sql_script = ""
 
-        if db_type == 'sqlite':
+        if db_type == 'SQLITE':
             try:
-                conn = sqlite.connect(conn_data.get('db_path'))
-                cursor = conn.cursor()
-                cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table_name,))
-                row = cursor.fetchone()
-                if row:
-                    sql_script = row[0] + ";"
-                conn.close()
+                sql_script = get_sqlite_table_ddl(conn_data.get('db_path'), table_name) or ""
             except Exception as e:
                 ToastNotification.show_toast(self.manager, f"Could not generate SQLite script: {e}", kind="error")
                 return
@@ -179,11 +177,11 @@ class ScriptGenerator:
     def script_table_as_insert(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
 
-        if db_type == 'oracle':
+        if is_oracle(db_type):
             self._run_script_task_async(
                 item_data,
                 "INSERT script",
@@ -195,7 +193,7 @@ class ScriptGenerator:
             )
             return
 
-        if db_type == 'postgres':
+        if is_postgres(db_type):
             self._run_script_task_async(
                 item_data,
                 "INSERT script",
@@ -213,11 +211,11 @@ class ScriptGenerator:
     def script_table_as_update(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
 
-        if db_type == 'oracle':
+        if is_oracle(db_type):
             self._run_script_task_async(
                 item_data,
                 "UPDATE script",
@@ -229,7 +227,7 @@ class ScriptGenerator:
             )
             return
 
-        if db_type == 'postgres':
+        if is_postgres(db_type):
             self._run_script_task_async(
                 item_data,
                 "UPDATE script",
@@ -247,10 +245,10 @@ class ScriptGenerator:
     def script_table_as_delete(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
-        if db_type in ('postgres', 'oracle') and schema_name:
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
+        if (is_postgres(db_type) or is_oracle(db_type)) and schema_name:
             sql = f'DELETE FROM {schema_name}.{table_name}\nWHERE <condition>;'
         else:
             sql = f'DELETE FROM {table_name}\nWHERE <condition>;'
@@ -259,10 +257,10 @@ class ScriptGenerator:
     def script_table_as_select(self, item_data, table_name):
         if not item_data:
             return
-        db_type = item_data.get('db_type')
+        db_type = normalize_connector_code(item_data.get('db_type'))
         conn_data = item_data.get('conn_data') or {}
-        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if db_type == 'oracle' else 'public')
-        if db_type in ('postgres', 'oracle') and schema_name:
+        schema_name = item_data.get('schema_name') or (conn_data.get('user', '') if is_oracle(db_type) else 'public')
+        if (is_postgres(db_type) or is_oracle(db_type)) and schema_name:
             sql = f'SELECT * FROM {schema_name}.{table_name};'
         else:
             sql = f'SELECT * FROM {table_name};'
@@ -309,87 +307,34 @@ class ScriptGenerator:
         if not item_data:
             return
         db_type = item_data.get("db_type")
-        if db_type == "oracle":
+        if is_oracle(db_type):
             self.script_object_source(item_data, seq_name, "SEQUENCE")
             return
         conn_data = item_data.get('conn_data')
-        conn = None
-        cursor = None
         try:
-            conn = db.get_pooled_postgres_connection(
-                conn_data,
-                application_name=f"Universal SQL Client (Scripting) - {conn_data.get('database', 'postgres')}",
-                use_pool=True
-            )
-            if not conn:
-                raise Exception("Failed to establish database connection")
-            cursor = conn.cursor()
-            schema_name = item_data.get('schema_name', 'public')
-            cursor.execute(
-                "SELECT 'CREATE SEQUENCE ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) || ';' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = %s AND n.nspname = %s;",
-                (seq_name, schema_name),
-            )
-            res = cursor.fetchone()
-            if res:
-                self.open_script_in_editor(item_data, res[0])
+            ddl = get_postgres_sequence_ddl(conn_data, item_data.get('schema_name', 'public'), seq_name)
+            if ddl:
+                self.open_script_in_editor(item_data, ddl)
         except Exception as e:
             ToastNotification.show_toast(self.manager, f"Failed to script sequence: {e}", kind="error")
-        finally:
-            if cursor is not None:
-                try:
-                    cursor.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                db.return_pooled_postgres_connection(conn_data, conn=conn)
 
     def script_function_as_create(self, item_data, func_name):
         if not item_data:
             return
         db_type = item_data.get("db_type")
-        if db_type == "oracle":
+        if is_oracle(db_type):
             obj_type = item_data.get("table_type") or item_data.get("type") or "FUNCTION"
             self.script_object_source(item_data, func_name, obj_type)
             return
         conn_data = item_data.get('conn_data')
-        conn = None
-        cursor = None
         try:
-            conn = db.get_pooled_postgres_connection(
-                conn_data,
-                application_name=f"Universal SQL Client (Scripting) - {conn_data.get('database', 'postgres')}",
-                use_pool=True
-            )
-            if not conn:
-                raise Exception("Failed to establish database connection")
-            cursor = conn.cursor()
-            schema = item_data.get('schema_name')
-            query = """
-                SELECT pg_get_functiondef(p.oid)
-                FROM pg_proc p
-                JOIN pg_namespace n ON n.oid = p.pronamespace
-                WHERE n.nspname = %s
-                AND p.proname || '(' || pg_get_function_arguments(p.oid) || ')' = %s;
-            """
-            cursor.execute(query, (schema, func_name))
-            res = cursor.fetchone()
-            if res:
-                sql = res[0]
-                if not sql.strip().upper().startswith("CREATE OR REPLACE"):
-                    sql = sql.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
-                self.open_script_in_editor(item_data, sql + ";")
+            sql = get_postgres_function_ddl(conn_data, item_data.get('schema_name'), func_name)
+            if sql:
+                self.open_script_in_editor(item_data, sql)
             else:
                 ToastNotification.show_toast(self.manager, "Could not find function definition.", kind="warning")
         except Exception as e:
             ToastNotification.show_toast(self.manager, f"Failed to script function: {e}", kind="error")
-        finally:
-            if cursor is not None:
-                try:
-                    cursor.close()
-                except Exception:
-                    pass
-            if conn is not None:
-                db.return_pooled_postgres_connection(conn_data, conn=conn)
 
     def script_language_as_create(self, item_data, lan_name):
         sql = f"""-- Create Language Script

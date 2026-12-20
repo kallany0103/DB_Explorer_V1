@@ -6,6 +6,14 @@ from PySide6.QtWidgets import QHeaderView, QStyledItemDelegate, QStyle, QApplica
 from ui.icons import get_icon
 
 import db
+from db.connectors import (
+    get_connector,
+    is_flat_file,
+    is_oracle,
+    is_postgres,
+    normalize_connector_code,
+)
+from db.unified_view_builder import quote_ident
 from widgets.connection_manager.table_details import _create_empty_item
 
 
@@ -235,7 +243,7 @@ class SchemaLoader:
             "ds_data": ds_data,
         }, Qt.ItemDataRole.UserRole)
         table_item.appendRow(_create_loading_item(self.manager))
-        type_item = QStandardItem("CSV" if is_csv_src else t_type.capitalize())
+        type_item = QStandardItem("Table" if is_csv_src else t_type.capitalize())
         type_item.setEditable(False)
         return [table_item, type_item]
 
@@ -290,14 +298,15 @@ class SchemaLoader:
         is_healthy = bool(ds_data.get("is_healthy", True))
         alias = ds_data.get("alias") or ds_data.get("short_name") or ds_data.get("source_name") or "source"
         ds_name = ds_data.get("display_name") or ds_data.get("name") or alias
-        source_type = (ds_data.get("source_type") or "POSTGRES").upper()
-        is_pg_or_oracle = source_type in ("POSTGRES", "ORACLE", "ORACLE_DB")
+        source_type = normalize_connector_code(ds_data.get("source_type") or "POSTGRES")
+        spec = get_connector(source_type)
+        is_pg_or_oracle = is_postgres(source_type) or is_oracle(source_type)
         mode_label = ds_data.get("mode_label") or ("Cached" if (ds_data.get("sync_mode") or "live") == "cached" else "Live")
 
         ds_item.setText(f"{ds_name}  ({alias})")
         if ds_data.get("health_error"):
             ds_item.setToolTip(f"Connection error: {ds_data['health_error']}")
-        elif source_type in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE"):
+        elif spec and spec.is_file_based:
             fpath = ds_data.get("db_path") or ds_data.get("file_path") or ""
             ds_item.setToolTip(f"{ds_name} ({alias}) • Local File" + (f"\n{fpath}" if fpath else ""))
         elif source_type == "SERVICENOW":
@@ -323,7 +332,7 @@ class SchemaLoader:
             collapse_main
             and len(schemas_map) == 1
             and "main" in schemas_map
-            and source_type in ("SQLITE", "CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "ORACLE", "ORACLE_DB", "SERVICENOW")
+            and ((spec and spec.is_file_based) or is_oracle(source_type) or source_type == "SERVICENOW")
         )
 
         if schemas_map and not is_single_schema:
@@ -379,7 +388,7 @@ class SchemaLoader:
                     (ft.get("table_type") or "TABLE").upper(),
                     ft.get("schema_name", "main"),
                     f"{alias}.{ft.get('table_name')}"
-                    if ft.get("schema_name", "main") == "main" and source_type in ("ORACLE", "ORACLE_DB")
+                    if ft.get("schema_name", "main") == "main" and is_oracle(source_type)
                     else f"{alias}.{ft.get('schema_name', 'main')}.{ft.get('table_name')}",
                 )
                 for ft in foreign_tables
@@ -392,12 +401,12 @@ class SchemaLoader:
                 ft_name = ft.get("table_name")
                 ft_schema = ft.get("schema_name", "main")
                 t_type = (ft.get("table_type") or "TABLE").upper()
-                is_csv_src = source_type in ("CSV", "FILE", "FLAT_FILE")
-                is_flat_file_src = is_csv_src or source_type in ("EXCEL", "XLSX")
+                is_csv_src = source_type == "CSV"
+                is_flat_file_src = is_flat_file(source_type)
                 qual = (
                     f"{alias}.{ft_name}"
                     if is_flat_file_src
-                    or (ft_schema == "main" and source_type in ("SQLITE", "SERVICENOW", "ORACLE", "ORACLE_DB"))
+                    or (ft_schema == "main" and (source_type in ("SQLITE", "SERVICENOW") or is_oracle(source_type)))
                     else f"{alias}.{ft_schema}.{ft_name}"
                 )
                 ds_item.appendRow(
@@ -469,51 +478,65 @@ class SchemaLoader:
 
         # 3. Add Unified Views root node
         unified_views = data.get("unified_views", [])
-        uv_label = f"Unified Views ({len(unified_views)})" if unified_views else "Unified Views"
-        uv_root = QStandardItem(uv_label)
+        uv_root = QStandardItem()
         uv_root.setEditable(False)
         self.manager._set_tree_item_icon(uv_root, level="GROUP_VIEWS")
         uv_root_data = {
-            'db_type': 'postgres',
+            'db_type': 'udp',
             'type': 'unified_views_root',
             'group_name': 'Unified Views',
             'conn_data': conn_data
         }
         uv_root.setData(uv_root_data, Qt.ItemDataRole.UserRole)
+        self.populate_unified_views_node(uv_root, conn_data, unified_views)
 
-        if not unified_views:
-            uv_root.appendRow(_create_empty_item("No unified views"))
-
-        for uv in unified_views:
-            v_name = uv.get("view_name")
-            v_schema = uv.get("schema_name", "public")
-
-            view_item = QStandardItem(v_name)
-            view_item.setEditable(False)
-            self.manager._set_tree_item_icon(view_item, level="VIEW")
-
-            view_data = {
-                'db_type': 'postgres',
-                'type': 'table',
-                'table_name': v_name,
-                'schema_name': v_schema,
-                'table_type': 'VIEW',
-                'conn_data': conn_data
-            }
-            view_item.setData(view_data, Qt.ItemDataRole.UserRole)
-            view_item.appendRow(_create_loading_item(self.manager))
-
-            v_type_item = QStandardItem("Unified View")
-            v_type_item.setEditable(False)
-            uv_root.appendRow([view_item, v_type_item])
-
-        uv_type_item = QStandardItem("Views Group")
+        uv_type_item = QStandardItem("Group")
         uv_type_item.setEditable(False)
         self.manager.schema_model.appendRow([uv_root, uv_type_item])
 
         self._connect_expand_handler()
         if not skip_restore:
             self.manager._restore_schema_tree_expansion_state(conn_data.get("id"))
+
+    def populate_unified_views_node(self, uv_root, conn_data, unified_views):
+        """Populate or refresh the children and label of the Unified Views root node."""
+        uv_label = f"Unified Views ({len(unified_views)})" if unified_views else "Unified Views"
+        uv_root.setText(uv_label)
+        uv_root.removeRows(0, uv_root.rowCount())
+
+        if not unified_views:
+            uv_root.appendRow(_create_empty_item("No unified views"))
+            return
+
+        for uv in unified_views:
+            v_name = uv.get("view_name")
+            v_schema = uv.get("schema_name", "uds_views")
+            obj_type = (uv.get("object_type") or "VIEW").upper()
+            is_virtual = bool(uv.get("is_virtual", False))
+
+            view_item = QStandardItem(v_name)
+            view_item.setEditable(False)
+            self.manager._set_tree_item_icon(view_item, level="VIEW" if obj_type == "VIEW" else "TABLE")
+
+            view_data = {
+                'db_type': 'udp',
+                'type': 'unified_view',
+                'table_name': v_name,
+                'schema_name': v_schema,
+                'qualified_name': f"{quote_ident(v_schema)}.{quote_ident(v_name)}",
+                'table_type': obj_type,
+                'object_type': obj_type,
+                'is_virtual': is_virtual,
+                'select_sql': uv.get("select_sql", ""),
+                'conn_data': conn_data
+            }
+            view_item.setData(view_data, Qt.ItemDataRole.UserRole)
+            view_item.appendRow(_create_loading_item(self.manager))
+
+            type_label = "View" if (is_virtual or obj_type == "VIEW") else "View (Cached)"
+            v_type_item = QStandardItem(type_label)
+            v_type_item.setEditable(False)
+            uv_root.appendRow([view_item, v_type_item])
 
     # Alias for backwards compatibility
     populate_uds_datasource_schema = populate_uds_schema

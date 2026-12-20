@@ -1,7 +1,7 @@
-import os
-import sys
+import db
 from PySide6.QtCore import Qt, QEvent, QModelIndex, QItemSelectionModel
 from PySide6.QtGui import QIcon
+from db.connectors import get_connector_icon_path
 from ui.icons import (
     COLOR_PRIMARY_BLUE, COLOR_AMBER, COLOR_EMERALD_GREEN,
     COLOR_TEAL, COLOR_SLATE, COLOR_PURPLE, COLOR_CRIMSON, get_icon
@@ -270,6 +270,8 @@ class TreeHelpers:
 
     def _build_icon(self, level, code=""):
         """Create the QIcon for the given level/code. Called once per unique key."""
+        if level == "DATA_CONNECTORS":
+            return get_icon("msc.plug", color=COLOR_PRIMARY_BLUE)
         if level == "DATA_SOURCE":
             svg_icon = self._load_engine_svg_icon(code)
             return svg_icon if svg_icon is not None else get_icon("msc.server", color=COLOR_PRIMARY_BLUE)
@@ -332,30 +334,14 @@ class TreeHelpers:
         svg_icon = self._load_engine_svg_icon(code)
         if svg_icon is not None:
             return svg_icon
-        base_dir = sys._MEIPASS if hasattr(sys, '_MEIPASS') else os.path.abspath(".")
-        return QIcon(os.path.join(base_dir, "assets/database.svg"))
+        return QIcon(db.resource_path("assets/database.svg"))
 
     @staticmethod
     def _load_engine_svg_icon(code: str) -> QIcon | None:
-        icon_map = {
-            "POSTGRES":    "assets/postgresql.svg",
-            "SQLITE":      "assets/sqlite.svg",
-            "ORACLE":      "assets/oracle.svg",
-            "ORACLE_DB":   "assets/oracle.svg",
-            "ORACLE_FA":   "assets/oracle_fusion.svg",
-            "SERVICENOW":  "assets/servicenow.svg",
-            "UDP":         "assets/unified_data_source.svg",
-            "CSV":         "assets/csv.svg",
-            "FILE":        "assets/csv.svg",
-            "FLAT_FILE":   "assets/csv.svg",
-            "EXCEL":       "assets/excel.svg",
-            "XLSX":        "assets/excel.svg",
-        }
-        icon_path = icon_map.get(code)
+        icon_path = get_connector_icon_path(code)
         if not icon_path:
             return None
-        base_dir = sys._MEIPASS if hasattr(sys, '_MEIPASS') else os.path.abspath(".")
-        return QIcon(os.path.join(base_dir, icon_path))
+        return QIcon(db.resource_path(icon_path))
 
 
 
@@ -364,24 +350,16 @@ class TreeHelpers:
         proxy = self.manager.proxy_model
         tree = self.manager.tree
 
-        for row in range(proxy.rowCount()):
-            proxy_index = proxy.index(row, 0)
-            if tree.isExpanded(proxy_index):
-                type_name = proxy_index.data(Qt.ItemDataRole.DisplayRole)
-                saved_paths.add((type_name, None, None))
+        def _collect_expanded(parent_index, path_prefix):
+            for row in range(proxy.rowCount(parent_index)):
+                idx = proxy.index(row, 0, parent_index)
+                if tree.isExpanded(idx):
+                    label = idx.data(Qt.ItemDataRole.DisplayRole)
+                    current_path = path_prefix + (label,)
+                    saved_paths.add(current_path)
+                    _collect_expanded(idx, current_path)
 
-                for group_row in range(proxy.rowCount(proxy_index)):
-                    group_index = proxy.index(group_row, 0, proxy_index)
-                    if tree.isExpanded(group_index):
-                        group_name = group_index.data(Qt.ItemDataRole.DisplayRole)
-                        saved_paths.add((type_name, group_name, None))
-
-                        for conn_row in range(proxy.rowCount(group_index)):
-                            conn_index = proxy.index(conn_row, 0, group_index)
-                            if tree.isExpanded(conn_index):
-                                conn_name = conn_index.data(Qt.ItemDataRole.DisplayRole)
-                                saved_paths.add((type_name, group_name, conn_name))
-
+        _collect_expanded(QModelIndex(), ())
         self.manager._saved_tree_paths = saved_paths
 
         # Save selected connection or data source
@@ -390,11 +368,11 @@ class TreeHelpers:
             source_index = proxy.mapToSource(selection[0])
             item = self.manager.model.itemFromIndex(source_index)
             if item:
-                depth = self.get_item_depth(item)
-                if depth == 3:
+                node_type = self.get_node_type(item)
+                if node_type == "CONNECTION":
                     conn_id = item.data(Qt.ItemDataRole.UserRole + 1)
                     self.manager._saved_selection_info = ("CONNECTION", conn_id, item.text())
-                elif depth == 4:
+                elif node_type == "DATA_SOURCE":
                     parent_item = item.parent()
                     parent_id = parent_item.data(Qt.ItemDataRole.UserRole + 1) if parent_item else None
                     parent_text = parent_item.text() if parent_item else ""
@@ -419,89 +397,64 @@ class TreeHelpers:
         # — so Qt only repaints once at the very end.
         tree.setUpdatesEnabled(False)
         try:
-            for row in range(proxy.rowCount()):
-                proxy_index = proxy.index(row, 0)
-                type_name = proxy_index.data(Qt.ItemDataRole.DisplayRole)
+            def _restore_expanded(parent_index, path_prefix):
+                for row in range(proxy.rowCount(parent_index)):
+                    idx = proxy.index(row, 0, parent_index)
+                    label = idx.data(Qt.ItemDataRole.DisplayRole)
+                    current_path = path_prefix + (label,)
+                    if current_path in saved:
+                        tree.expand(idx)
+                        _restore_expanded(idx, current_path)
 
-                # O(1) set lookup instead of O(n) list scan
-                if (type_name, None, None) not in saved:
-                    continue
-                tree.expand(proxy_index)
-
-                for group_row in range(proxy.rowCount(proxy_index)):
-                    group_index = proxy.index(group_row, 0, proxy_index)
-                    group_name = group_index.data(Qt.ItemDataRole.DisplayRole)
-
-                    if (type_name, group_name, None) not in saved:
-                        continue
-                    tree.expand(group_index)
-
-                    for conn_row in range(proxy.rowCount(group_index)):
-                        conn_index = proxy.index(conn_row, 0, group_index)
-                        conn_name = conn_index.data(Qt.ItemDataRole.DisplayRole)
-
-                        if (type_name, group_name, conn_name) in saved:
-                            tree.expand(conn_index)
+            _restore_expanded(QModelIndex(), ())
 
             # Restore selection — still inside setUpdatesEnabled(False)
             if sel_info:
                 sm = tree.selectionModel()
                 select_flag = sm.SelectionFlag.ClearAndSelect
-                matched = False
+
+                def _find_node(parent_index, predicate):
+                    for row in range(proxy.rowCount(parent_index)):
+                        idx = proxy.index(row, 0, parent_index)
+                        if predicate(idx):
+                            return idx
+                        found = _find_node(idx, predicate)
+                        if found.isValid():
+                            return found
+                    return QModelIndex()
+
                 if sel_info[0] == "CONNECTION":
                     target_id = sel_info[1] if len(sel_info) > 2 else None
                     target_name = sel_info[2] if len(sel_info) > 2 else sel_info[1]
-                    for r in range(proxy.rowCount()):
-                        p_idx = proxy.index(r, 0)
-                        for gr in range(proxy.rowCount(p_idx)):
-                            g_idx = proxy.index(gr, 0, p_idx)
-                            for cr in range(proxy.rowCount(g_idx)):
-                                c_idx = proxy.index(cr, 0, g_idx)
-                                cid = c_idx.data(Qt.ItemDataRole.UserRole + 1)
-                                is_match = (
-                                    (cid == target_id)
-                                    if target_id is not None
-                                    else (c_idx.data(Qt.ItemDataRole.DisplayRole) == target_name)
-                                )
-                                if is_match:
-                                    sm.select(c_idx, select_flag)
-                                    tree.setCurrentIndex(c_idx)
-                                    matched = True
-                                    break
-                            if matched:
-                                break
-                        if matched:
-                            break
+
+                    def _is_conn_match(idx):
+                        if idx.data(Qt.ItemDataRole.UserRole + 2) != "CONNECTION":
+                            return False
+                        cid = idx.data(Qt.ItemDataRole.UserRole + 1)
+                        return (cid == target_id) if target_id is not None else (idx.data(Qt.ItemDataRole.DisplayRole) == target_name)
+
+                    match_idx = _find_node(QModelIndex(), _is_conn_match)
+                    if match_idx.isValid():
+                        sm.select(match_idx, select_flag)
+                        tree.setCurrentIndex(match_idx)
                 elif sel_info[0] == "DATA_SOURCE":
                     parent_id = sel_info[1] if len(sel_info) > 3 else None
                     parent_target = sel_info[2] if len(sel_info) > 3 else sel_info[1]
                     ds_target = sel_info[3] if len(sel_info) > 3 else sel_info[2]
-                    for r in range(proxy.rowCount()):
-                        p_idx = proxy.index(r, 0)
-                        for gr in range(proxy.rowCount(p_idx)):
-                            g_idx = proxy.index(gr, 0, p_idx)
-                            for cr in range(proxy.rowCount(g_idx)):
-                                c_idx = proxy.index(cr, 0, g_idx)
-                                cid = c_idx.data(Qt.ItemDataRole.UserRole + 1)
-                                parent_match = (
-                                    (cid == parent_id)
-                                    if parent_id is not None
-                                    else (c_idx.data(Qt.ItemDataRole.DisplayRole) == parent_target)
-                                )
-                                if parent_match:
-                                    for dr in range(proxy.rowCount(c_idx)):
-                                        d_idx = proxy.index(dr, 0, c_idx)
-                                        if d_idx.data(Qt.ItemDataRole.DisplayRole) == ds_target:
-                                            sm.select(d_idx, select_flag)
-                                            tree.setCurrentIndex(d_idx)
-                                            matched = True
-                                            break
-                                if matched:
-                                    break
-                            if matched:
-                                break
-                        if matched:
-                            break
+
+                    def _is_ds_match(idx):
+                        if idx.data(Qt.ItemDataRole.DisplayRole) != ds_target:
+                            return False
+                        p_idx = idx.parent()
+                        if not p_idx.isValid():
+                            return False
+                        pid = p_idx.data(Qt.ItemDataRole.UserRole + 1)
+                        return (pid == parent_id) if parent_id is not None else (p_idx.data(Qt.ItemDataRole.DisplayRole) == parent_target)
+
+                    match_idx = _find_node(QModelIndex(), _is_ds_match)
+                    if match_idx.isValid():
+                        sm.select(match_idx, select_flag)
+                        tree.setCurrentIndex(match_idx)
         finally:
             tree.setUpdatesEnabled(True)
             self.manager._saved_tree_paths = set()   # clear to empty set
@@ -634,3 +587,15 @@ class TreeHelpers:
             depth += 1
             parent = parent.parent()
         return depth + 1
+
+    def get_node_type(self, item) -> str:
+        if item is None:
+            return ""
+        explicit = item.data(Qt.ItemDataRole.UserRole + 2)
+        if explicit:
+            return str(explicit)
+        item_data = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(item_data, dict) and item_data.get("type") == "data_source":
+            return "DATA_SOURCE"
+        depth = self.get_item_depth(item)
+        return {1: "TYPE", 2: "GROUP", 3: "CONNECTION"}.get(depth, "OBJECT")

@@ -2,6 +2,7 @@
 """Modular context menu builder for Materialized Views."""
 
 from ui.feature_flags import is_feature_enabled
+from ui.shortcuts import Shortcuts
 from widgets.connection_manager.context_menus._helpers import action, add_properties_statistics_actions, submenu
 
 class MaterializedViewMenuBuilder:
@@ -61,7 +62,7 @@ class MaterializedViewMenuBuilder:
 
         menu.addSeparator()
         
-        act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_query_tool(item_data)
         )
@@ -117,7 +118,7 @@ class MaterializedViewMenuBuilder:
 
         menu.addSeparator()
 
-        act = action(self.manager, "Drop Materialized View", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Materialized View", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.delete_table(item_data, display_name) # delete_table update handles this
         )

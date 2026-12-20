@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
+from db.connectors import get_connector
 from db.db_retrieval import get_connection_types
 from dialogs.connections.engine_forms import (
     BaseEngineForm,
@@ -45,13 +46,20 @@ class UnifiedConnectionDialog(QDialog):
     """
 
     ENGINES = [
-        ("CSV", "CSV DataStores", "assets/csv.svg", "CSV"),
-        ("EXCEL", "Excel DataStores", "assets/excel.svg", "EXCEL"),
-        ("SERVICENOW", "ServiceNow PODs", "assets/servicenow.svg", "SERVICENOW"),
-        ("ORACLE", "Oracle Databases", "assets/oracle.svg", "ORACLE_DB"),
-        ("POSTGRES", "PostgreSQL Databases", "assets/postgresql.svg", "POSTGRES"),
-        ("SQLITE", "SQLite Databases", "assets/sqlite.svg", "SQLITE"),
-        ("UDP", "Unified Data Plane", "assets/unified_data_source.svg", "UDP"),
+        (key, spec.display_name, spec.icon_path, spec.code)
+        for key, spec in (
+            (k, get_connector(c))
+            for k, c in (
+                ("POSTGRES", "POSTGRES"),
+                ("ORACLE", "ORACLE_DB"),
+                ("SQLITE", "SQLITE"),
+                ("SERVICENOW", "SERVICENOW"),
+                ("EXCEL", "EXCEL"),
+                ("CSV", "CSV"),
+                ("UDP", "UDP"),
+            )
+        )
+        if spec is not None
     ]
 
     def __init__(

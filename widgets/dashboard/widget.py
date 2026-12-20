@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
+from db.connectors import is_postgres as _is_postgres_code, normalize_connector_code
 from widgets.dashboard.logs_widget import LogsWidget
 from widgets.dashboard.state_widget import StateWidget, StateWorker
 
@@ -263,9 +264,9 @@ class DashboardWidget(QWidget):
             return
 
         # Show/Hide State tab based on connection type
-        db_type_val = str(conn_data.get("db_type", "")).lower()
-        is_postgres = "postgres" in db_type_val
-        is_sqlite = "sqlite" in db_type_val
+        db_type_val = normalize_connector_code(conn_data.get("db_type"))
+        is_postgres = _is_postgres_code(db_type_val)
+        is_sqlite = db_type_val == "SQLITE"
         
         self.state_widget.set_db_type(db_type_val)
         
@@ -471,8 +472,7 @@ class DashboardWidget(QWidget):
 
         is_sqlite = False
         if hasattr(self, "current_conn_data") and self.current_conn_data:
-            db_type = str(self.current_conn_data.get("db_type", "")).lower()
-            is_sqlite = "sqlite" in db_type
+            is_sqlite = normalize_connector_code(self.current_conn_data.get("db_type")) == "SQLITE"
 
         if stats is None:
             if is_sqlite:
@@ -515,7 +515,7 @@ class DashboardWidget(QWidget):
             if self.prev_stats and self.prev_time:
                 dt = (now - self.prev_time).total_seconds()
                 if dt > 0:
-                    if "sqlite" in db_type:
+                    if is_sqlite:
                         has_user_activity = True
                     else:
                         our_active = stats.get("our_active", 0)
@@ -700,8 +700,7 @@ class DashboardWorker(QThread):
                     conn = None
                     self._needs_reconnect = False
 
-                db_type = str(self.conn_data.get("db_type", "")).lower()
-                if "sqlite" in db_type:
+                if normalize_connector_code(self.conn_data.get("db_type")) == "SQLITE":
                     stats = db.get_sqlite_session_stats(self.conn_data)
                 else:
                     if conn is None:

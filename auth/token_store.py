@@ -5,7 +5,9 @@ import json
 
 import keyring
 
-_SERVICE = "Universal SQL Client"
+from app_info import APP_NAME
+
+_SERVICE = APP_NAME
 _KEYS = ("access_token", "refresh_token", "user", "avatar")
 
 

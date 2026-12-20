@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QSettings
 from datetime import datetime
 from ui.icons import get_icon, AppIcons
-import db
+from db.backup_catalog import fetch_pg_backup_objects
 import traceback
 from PySide6.QtWidgets import QMessageBox
 from ui.components import PrimaryButton, SecondaryButton, IconButton
@@ -249,48 +249,27 @@ class BackupDialog(QDialog):
         conn_data = self.item_data.get("conn_data") or self.item_data
         if not conn_data or not (conn_data.get("host") or conn_data.get("dsn")) or self.db_type != "postgres":
             return
-            
-        conn = None
+
         try:
-            conn = db.create_postgres_connection(conn_data)
-            if not conn:
-                QMessageBox.warning(self, "Connection Error", "Failed to connect to the database to fetch objects.")
-                return
-                
-            cursor = conn.cursor()
-            cursor.execute("SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname != 'information_schema' ORDER BY nspname")
-            schemas = [row[0] for row in cursor.fetchall()]
-            
-            for schema in schemas:
+            schema_map = fetch_pg_backup_objects(conn_data)
+            for schema, tables in schema_map.items():
                 schema_item = QTreeWidgetItem(self.objects_tree)
                 schema_item.setText(0, schema)
                 schema_item.setData(0, Qt.UserRole, {"type": "schema", "name": schema})
                 schema_item.setFlags(schema_item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
                 schema_item.setCheckState(0, Qt.Unchecked)
-                
-                cursor.execute("""
-                    SELECT tablename FROM pg_tables WHERE schemaname = %s
-                    UNION
-                    SELECT viewname FROM pg_views WHERE schemaname = %s
-                    ORDER BY 1
-                """, (schema, schema))
-                tables = [row[0] for row in cursor.fetchall()]
-                
+
                 for table in tables:
                     table_item = QTreeWidgetItem(schema_item)
                     table_item.setText(0, table)
                     table_item.setData(0, Qt.UserRole, {"type": "table", "schema": schema, "name": table})
                     table_item.setFlags(table_item.flags() | Qt.ItemIsUserCheckable)
                     table_item.setCheckState(0, Qt.Unchecked)
-                    
+
+        except ConnectionError as conn_err:
+            QMessageBox.warning(self, "Connection Error", str(conn_err))
         except Exception as e:
             QMessageBox.critical(self, "Error Populating Tree", f"An error occurred:\n{str(e)}\n\nTraceback:\n{traceback.format_exc()}")
-        finally:
-            if conn:
-                try:
-                    db.return_pooled_postgres_connection(conn_data, conn=conn)
-                except Exception:
-                    pass
 
     def handle_item_changed(self, item, column):
         self.objects_tree.blockSignals(True)

@@ -3,6 +3,7 @@
 
 from functools import partial
 from ui.feature_flags import is_feature_enabled
+from ui.shortcuts import Shortcuts
 from widgets.connection_manager.context_menus._helpers import action, add_properties_statistics_actions, submenu
 
 
@@ -23,7 +24,7 @@ class TriggerMenuBuilder:
         create_sub.addAction(act)
 
         menu.addSeparator()
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut="F5")
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
         menu.addAction(act)
         
@@ -31,7 +32,7 @@ class TriggerMenuBuilder:
         act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=True))
         menu.addAction(act)
 
-        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut="Alt+Shift+S")
+        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
         )
@@ -45,7 +46,7 @@ class TriggerMenuBuilder:
             )
             menu.addAction(act)
 
-        act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_query_tool(item_data)
         )
@@ -73,7 +74,7 @@ class TriggerMenuBuilder:
 
         menu.addSeparator()
 
-        act = action(self.manager, "Query Tool", "msc.file-code", shortcut="Alt+Shift+Q")
+        act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_query_tool(item_data)
         )
@@ -102,7 +103,7 @@ class TriggerMenuBuilder:
 
         menu.addSeparator()
 
-        act = action(self.manager, "Drop Trigger", "mdi.delete-outline", shortcut="Alt+Shift+D")
+        act = action(self.manager, "Drop Trigger", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.delete_trigger(item_data, display_name)
         )

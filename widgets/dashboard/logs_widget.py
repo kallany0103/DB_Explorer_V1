@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from db import get_postgres_server_logs
+from db.connectors import is_postgres
 
 
 # Column definitions
@@ -210,8 +211,7 @@ class LogsWidget(QWidget):
         if not conn_data:
             return
             
-        db_type = str(conn_data.get("db_type", "")).lower()
-        if "postgres" not in db_type:
+        if not is_postgres(conn_data.get("db_type")):
             return
             
         host = str(conn_data.get("host", "")).lower()
@@ -487,8 +487,14 @@ class LogsWidget(QWidget):
     # Model helpers
 
     def _add_model_row(self, entry: dict, update_ui: bool = True):
-        ts = entry.get("timestamp", datetime.datetime.now())
-        ts_str = ts.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + " +06" if isinstance(ts, datetime.datetime) else str(ts)
+        ts = entry.get("timestamp", datetime.datetime.now().astimezone())
+        if isinstance(ts, datetime.datetime):
+            ts_local = ts.astimezone() if ts.tzinfo is None else ts
+            offset = ts_local.strftime("%z")
+            offset_str = f" {offset[:3]}" if offset else ""
+            ts_str = ts_local.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + offset_str
+        else:
+            ts_str = str(ts)
         status  = entry.get("status", "")
         dur_f   = f"{entry.get('duration', 0):.3f}"
         rows    = str(entry.get("rows", ""))

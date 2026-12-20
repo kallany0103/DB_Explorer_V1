@@ -22,6 +22,8 @@ from PySide6.QtGui import (
     QMouseEvent,
 )
 
+from app_info import APP_COPYRIGHT, APP_NAME, APP_SUBTITLE, APP_VERSION
+
 _PROGRESS_BAR_H = 3
 
 
@@ -66,11 +68,11 @@ class SplashScreen(QDialog):
         center_layout = QVBoxLayout()
         center_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        title_label = QLabel("Universal SQL Client")
+        title_label = QLabel(APP_NAME)
         title_label.setObjectName("splashTitle")
         title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        subtitle_label = QLabel("Advanced Multi-Database IDE")
+        subtitle_label = QLabel(APP_SUBTITLE)
         subtitle_label.setObjectName("splashSubtitle")
         subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -88,11 +90,11 @@ class SplashScreen(QDialog):
 
         info_row = QHBoxLayout()
 
-        copyright_label = QLabel("© 2026 Universal Datafluent BD. All rights reserved.")
+        copyright_label = QLabel(APP_COPYRIGHT)
         copyright_label.setObjectName("splashCopyright")
         copyright_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
-        version_label = QLabel("v1.44.10")
+        version_label = QLabel(f"v{APP_VERSION}")
         version_label.setObjectName("splashVersion")
         version_label.setAlignment(Qt.AlignmentFlag.AlignRight)
 

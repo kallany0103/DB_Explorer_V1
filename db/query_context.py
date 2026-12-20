@@ -1,5 +1,12 @@
 import re
 
+from db.constants import (
+    ORACLE_SYSTEM_NAME_PREFIXES as _ORACLE_SYSTEM_NAME_PREFIXES,
+    ORACLE_SYSTEM_OWNERS as _ORACLE_SYSTEM_OWNERS,
+    PG_SYSTEM_SCHEMAS as _PG_SYSTEM_SCHEMAS,
+)
+from db.connectors import is_flat_file, is_oracle, is_postgres, normalize_connector_code
+
 
 IDENTIFIER_PATTERN = r'"[^"]+"|\[[^\]]+\]|`[^`]+`|[A-Za-z_][\w$]*'
 
@@ -10,22 +17,6 @@ IDENTIFIER_PATTERN = r'"[^"]+"|\[[^\]]+\]|`[^`]+`|[A-Za-z_][\w$]*'
 
 # PostgreSQL: relkind values that are writable base tables
 _PG_WRITABLE_RELKINDS = frozenset({"r", "p"})  # ordinary table, partitioned table
-
-# PostgreSQL: system schemas whose objects are always read-only
-_PG_SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema", "pg_toast"})
-
-# Oracle: owners whose objects are always treated as system / read-only
-_ORACLE_SYSTEM_OWNERS = frozenset({
-    "SYS", "SYSTEM", "DBSNMP", "OUTLN", "MDSYS", "ORDSYS", "EXFSYS",
-    "WMSYS", "CTXSYS", "XDB", "ANONYMOUS", "WKSYS", "SYSMAN", "MDDATA",
-    "DMSYS", "TSMSYS", "OJVMSYS", "GSMADMIN_INTERNAL", "APPQOSSYS",
-    "DBSFWUSER", "GGSYS", "DVF", "DVSYS", "LBACSYS", "REMOTE_SCHEDULER_AGENT",
-})
-
-# Oracle: table-name prefixes that indicate system objects (upper-cased before check)
-_ORACLE_SYSTEM_NAME_PREFIXES = (
-    "V$", "GV$", "ALL_", "DBA_", "USER_", "CDB_", "NLS_",
-)
 CLAUSE_BOUNDARY_KEYWORDS = (
     "where",
     "group by",
@@ -214,15 +205,15 @@ def resolve_object_writability(schema, table, code, conn):
     # Returns: {"is_writable": bool, "reason": str, "reason_code": str}
     # reason_code: "view" | "mview" | "foreign_table" | "sequence" |
     #              "system_catalog" | "system_object" | "csv" | "servicenow" | "unknown"
-    code_upper = (code or "").upper()
-    if code_upper in ("CSV", "EXCEL"):
+    code_upper = normalize_connector_code(code)
+    if is_flat_file(code_upper):
         label = "Excel" if code_upper == "EXCEL" else "CSV"
         return {"is_writable": False, "reason": f"{label} data source is a static file snapshot", "reason_code": code_upper.lower()}
     if code_upper == "SERVICENOW":
         return {"is_writable": False, "reason": "ServiceNow results cannot be modified through the result grid", "reason_code": "servicenow"}
-    if code_upper in ("POSTGRES", "POSTGRESQL"):
+    if is_postgres(code_upper):
         return _check_postgres_writability(schema, table, conn)
-    if code_upper in ("ORACLE", "ORACLE_DB", "ORACLE_FA"):
+    if is_oracle(code_upper):
         return _check_oracle_writability(schema, table, conn)
     # SQLite: single-table selects are always writable
     return {"is_writable": True, "reason": "", "reason_code": ""}

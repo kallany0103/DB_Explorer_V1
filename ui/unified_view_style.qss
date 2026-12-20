@@ -201,6 +201,17 @@ QTreeWidget#uvSourcesTree::item:selected {
 
 QTreeWidget#uvSourcesTree::branch {
     background-color: transparent;
+    border-image: none;
+}
+
+QTreeWidget#uvSourcesTree::branch:has-children:closed {
+    border-image: none;
+    image: url(assets/tree-chevron-right.svg);
+}
+
+QTreeWidget#uvSourcesTree::branch:has-children:open {
+    border-image: none;
+    image: url(assets/tree-chevron-down.svg);
 }
 
 QTreeWidget#uvSourcesTree::branch:selected,
@@ -219,4 +230,46 @@ QLabel#uvStatusPillText {
     color: #1e40af;
     font-size: 8.5pt;
     font-weight: 400;
+}
+
+QTableWidget#uvTable {
+    background-color: #ffffff;
+    alternate-background-color: #f8fafc;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    gridline-color: #eef1f5;
+    color: #111827;
+    font-weight: 400;
+}
+
+QTableWidget#uvTable::item {
+    padding: 2px 6px;
+    font-weight: 400;
+}
+
+QTableWidget#uvTable QHeaderView::section {
+    background-color: #f8fafc;
+    color: #374151;
+    border: none;
+    border-right: 1px solid #e5e7eb;
+    border-bottom: 1px solid #e5e7eb;
+    padding: 4px 8px;
+    font-weight: 400;
+}
+
+QTableWidget#uvTable QTableCornerButton::section {
+    background-color: #f8fafc;
+    border: none;
+    border-right: 1px solid #e5e7eb;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+QScrollArea#uvCompScroll,
+QWidget#uvCompContainer,
+QWidget#uvCompRow,
+QScrollArea#uvJoinsScroll,
+QWidget#uvJoinsContainer,
+QWidget#uvJoinRow {
+    background-color: #ffffff;
+    border: none;
 }

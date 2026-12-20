@@ -3,6 +3,8 @@ import json
 import re
 import sqlite3 as sqlite
 import datetime
+from db.connectors import is_oracle, is_postgres, normalize_connector_code
+from db.constants import DEFAULT_POSTGRES_PORT
 from db.db_connections import DB_FILE, create_postgres_connection
 from ui.feature_flags import import_feature_symbol
 
@@ -488,6 +490,46 @@ def delete_data_source(data_source_id):
         conn.commit()
 
 
+def upsert_unified_view(
+    connection_id: int,
+    view_name: str,
+    schema_name: str,
+    select_sql: str,
+) -> None:
+    """Stores or updates a virtual Unified View SQL definition in hierarchy.db."""
+    target_schema = (schema_name or "uds_views").strip()
+    cleaned_sql = (select_sql or "").strip().rstrip(";")
+    with sqlite.connect(DB_FILE) as conn:
+        conn.execute(
+            """
+            INSERT INTO usf_unified_views (connection_id, view_name, schema_name, select_sql)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(connection_id, schema_name, view_name)
+            DO UPDATE SET select_sql = excluded.select_sql
+            """,
+            (connection_id, view_name.strip(), target_schema, cleaned_sql),
+        )
+        conn.commit()
+
+
+def delete_unified_view(
+    connection_id: int,
+    view_name: str,
+    schema_name: str = "uds_views",
+) -> None:
+    """Deletes a virtual Unified View definition from hierarchy.db."""
+    target_schema = (schema_name or "uds_views").strip()
+    with sqlite.connect(DB_FILE) as conn:
+        conn.execute(
+            """
+            DELETE FROM usf_unified_views
+            WHERE connection_id = ? AND schema_name = ? AND view_name = ?
+            """,
+            (connection_id, target_schema, view_name.strip()),
+        )
+        conn.commit()
+
+
 def _sanitize_identifier(name: str) -> str:
     """Sanitizes an input string to be a safe SQL identifier."""
     cleaned = re.sub(r'[^a-zA-Z0-9_]', '_', str(name or "")).strip('_')
@@ -515,7 +557,7 @@ def _execute_import_foreign_schema(cur, server_name: str, local_schema: str, def
                 else:
                     continue
 
-                if tbl_n and tbl_n not in ("emp_ft", "epm_f", "epm_foreign"):
+                if tbl_n:
                     schema_groups.setdefault(rem_s, []).append(tbl_n)
 
             for rem_schema, tbl_list in schema_groups.items():
@@ -534,20 +576,12 @@ def _execute_import_foreign_schema(cur, server_name: str, local_schema: str, def
             # Empty list [] -> user explicitly unchecked all tables -> skip import
             pass
     else:
-        # Full schema import (excluding default dummy tables)
-        try:
-            cur.execute(f"""
-                IMPORT FOREIGN SCHEMA "{default_remote_schema}"
-                EXCEPT ("emp_ft", "epm_f", "epm_foreign")
-                FROM SERVER "{server_name}"
-                INTO "{local_schema}";
-            """)
-        except Exception:
-            cur.execute(f"""
-                IMPORT FOREIGN SCHEMA "{default_remote_schema}"
-                FROM SERVER "{server_name}"
-                INTO "{local_schema}";
-            """)
+        # Full schema import
+        cur.execute(f"""
+            IMPORT FOREIGN SCHEMA "{default_remote_schema}"
+            FROM SERVER "{server_name}"
+            INTO "{local_schema}";
+        """)
 
 
 def create_postgres_fdw_source(pg_conn_data: dict, ds_data: dict):
@@ -886,7 +920,7 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
     """
     import time
     import sqlite3
-    source_type = (ds_data.get("source_type") or ds_data.get("db_type") or "POSTGRES").upper()
+    source_type = normalize_connector_code(ds_data.get("source_type") or ds_data.get("db_type") or "POSTGRES")
     start_time = time.time()
 
     if source_type == "SQLITE":
@@ -903,14 +937,14 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
         except Exception as e:
             return False, f"SQLite connection failed: {e}", 0.0
 
-    elif source_type in ("CSV", "FILE", "FLAT_FILE"):
+    elif source_type == "CSV":
         file_path = ds_data.get("file_path") or ds_data.get("db_path")
         if not file_path or not os.path.exists(file_path):
             return False, f"CSV file or directory not found: '{file_path}'", 0.0
         elapsed_ms = round((time.time() - start_time) * 1000, 1)
         return True, "CSV file/directory accessible and healthy.", elapsed_ms
 
-    elif source_type in ("EXCEL", "XLSX"):
+    elif source_type == "EXCEL":
         file_path = ds_data.get("file_path") or ds_data.get("db_path")
         if not file_path or not os.path.exists(file_path):
             return False, f"Excel file or directory not found: '{file_path}'", 0.0
@@ -922,10 +956,10 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
         except Exception as e:
             return False, f"Excel source check failed: {e}", 0.0
 
-    elif source_type in ("POSTGRES", "POSTGRESQL"):
+    elif is_postgres(source_type):
         target_conn = {
             'host': ds_data.get("host"),
-            'port': ds_data.get("port") or 5432,
+            'port': ds_data.get("port") or DEFAULT_POSTGRES_PORT,
             'database': ds_data.get("database") or "postgres",
             'user': ds_data.get("user") or ds_data.get("username"),
             'password': ds_data.get("password"),
@@ -952,7 +986,7 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
         except Exception as e:
             return False, f"PostgreSQL ping error: {e}", 0.0
 
-    elif source_type in ("ORACLE", "ORACLE_DB", "ORACLE_FA"):
+    elif is_oracle(source_type):
         try:
             from db.duckdb_manager import DuckDBManager
             ok, msg = DuckDBManager.test_uds_oracle_connection(ds_data)
@@ -960,7 +994,6 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
             return ok, msg, elapsed_ms
         except Exception as e:
             return False, f"Oracle connection error: {e}", 0.0
-            return False, f"Oracle ping error: {e}", 0.0
 
     elif source_type == "SERVICENOW":
         from db.servicenow_metadata import test_servicenow_connection

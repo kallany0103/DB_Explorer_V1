@@ -7,7 +7,9 @@ from pathlib import Path
 
 import platformdirs
 
-_APP_NAME = "Universal SQL Client"
+from app_info import APP_NAME
+
+_APP_NAME = APP_NAME
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 

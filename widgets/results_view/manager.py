@@ -16,6 +16,14 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction
 )
+from ui.constants import (
+    DEFAULT_QUERY_TIMEOUT_MS,
+    DEFAULT_RESULT_CHUNK_PROFILES,
+    PROCESS_REFRESH_DEBOUNCE_MS,
+    RESULT_CHUNK_BACKPRESSURE_MS,
+    RESULT_CHUNK_IDLE_INTERVAL_MS,
+    RESULT_CHUNK_INACTIVE_TAB_MS,
+)
 from ui.icons import AppIcons, get_icon
 
 from db.query_context import resolve_writable_table_context
@@ -76,18 +84,13 @@ class ResultsManager(QObject):
         # Internal state
         self.tab_timers = {}
         self.running_queries = {}
-        self.QUERY_TIMEOUT = 300000  # Default 5 minutes
-        self.result_chunk_profiles = [
-            {"max_rows": 2000, "initial_rows": 2000, "batch_rows": 2000},
-            {"max_rows": 20000, "initial_rows": 500, "batch_rows": 500},
-            {"max_rows": 100000, "initial_rows": 400, "batch_rows": 900},
-            {"max_rows": None, "initial_rows": 300, "batch_rows": 1200},
-        ]
+        self.QUERY_TIMEOUT = DEFAULT_QUERY_TIMEOUT_MS
+        self.result_chunk_profiles = copy.deepcopy(DEFAULT_RESULT_CHUNK_PROFILES)
         self._default_result_chunk_profiles = copy.deepcopy(self.result_chunk_profiles)
-        self.result_chunk_backpressure_ms = 30
-        self.result_chunk_idle_interval_ms = 0
-        self.result_chunk_inactive_tab_ms = 60
-        self.process_refresh_debounce_ms = 50
+        self.result_chunk_backpressure_ms = RESULT_CHUNK_BACKPRESSURE_MS
+        self.result_chunk_idle_interval_ms = RESULT_CHUNK_IDLE_INTERVAL_MS
+        self.result_chunk_inactive_tab_ms = RESULT_CHUNK_INACTIVE_TAB_MS
+        self.process_refresh_debounce_ms = PROCESS_REFRESH_DEBOUNCE_MS
         self._default_result_chunk_backpressure_ms = self.result_chunk_backpressure_ms
         self._default_result_chunk_idle_interval_ms = self.result_chunk_idle_interval_ms
         self._default_result_chunk_inactive_tab_ms = self.result_chunk_inactive_tab_ms

@@ -5,11 +5,12 @@ Constants and style definitions for the DB Explorer embedded USQL tool.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
+from utils.app_paths import get_user_data_dir
+
 # App-data paths (no admin rights needed — user-writable by default)
-_APP_DATA_DIR: Path = Path(os.environ.get("APPDATA", "~")).expanduser() / "DBExplorer"
+_APP_DATA_DIR: Path = get_user_data_dir()
 _HISTORY_FILE: Path = _APP_DATA_DIR / "psql_history.json"
 
 # PTY I/O tuning
@@ -36,7 +37,7 @@ QWidget#term_header {
 QLabel#term_conn_lbl {
     font-family : "Cascadia Code", "Consolas", monospace;
     font-size   : 9pt;
-    font-weight : bold;
+    font-weight : 400;
     background  : transparent;
 }
 
@@ -47,7 +48,7 @@ QFrame#term_err_frame {
 }
 QLabel#term_err_lbl {
     color      : red;
-    font-weight: bold;
+    font-weight: 400;
     font-size  : 9pt;
     background : transparent;
     padding    : 4px 10px;

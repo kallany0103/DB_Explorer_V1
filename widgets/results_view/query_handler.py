@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QLabel, QLineEdit, QPushButton, QStackedWidget, QTextEdit, QWidget
 
 from db.query_context import resolve_writable_table_context
+from ui.constants import DEFAULT_RESULT_CHUNK_PROFILES
 from ui.messages_style import format_elapsed_time_hms
 from widgets.results_view.dbms_output import append_dbms_output
 from widgets.results_view.explain import ExplainVisualizer
@@ -20,28 +21,7 @@ from widgets.results_view.value_state import (
 )
 
 
-DEFAULT_CHUNK_PROFILES = [
-    {
-        "max_rows": 2000,
-        "initial_rows": 2000,
-        "batch_rows": 2000,
-    },
-    {
-        "max_rows": 20000,
-        "initial_rows": 500,
-        "batch_rows": 500,
-    },
-    {
-        "max_rows": 100000,
-        "initial_rows": 400,
-        "batch_rows": 900,
-    },
-    {
-        "max_rows": None,
-        "initial_rows": 300,
-        "batch_rows": 1200,
-    },
-]
+DEFAULT_CHUNK_PROFILES = DEFAULT_RESULT_CHUNK_PROFILES
 
 
 def _extract_object_type(query_upper, fallback="Object"):

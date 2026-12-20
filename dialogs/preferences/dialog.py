@@ -3,6 +3,9 @@
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
+
+from settings.ai_providers import AI_PROVIDERS, get_ai_provider
+from settings.user_settings import UserSettings
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -491,6 +494,16 @@ class PreferencesDialog(QDialog):
         item.setData(Qt.ItemDataRole.UserRole + 1, icon_name)
         self.category_list.addItem(item)
         return self.category_list.count() - 1
+
+    def select_category(self, label: str) -> bool:
+        """Select a settings category by its display label."""
+        target = label.strip().lower()
+        for idx in range(self.category_list.count()):
+            item = self.category_list.item(idx)
+            if item and item.text().strip().lower() == target:
+                self.category_list.setCurrentRow(idx)
+                return True
+        return False
 
     def _create_page(self, page_idx: int, title: str, subtitle: str = ""):
         scroll = QScrollArea()
@@ -1051,14 +1064,7 @@ class PreferencesDialog(QDialog):
         scroll, layout = self._create_page(idx, "AI Assistant")
 
         card = self._create_card(idx, layout, "Model & Provider")
-        self.ai_provider_combo = self._create_combo([
-            "OpenAI",
-            "Groq",
-            "Google Gemini",
-            "Anthropic Claude",
-            "Ollama (Local)",
-            "Custom (OpenAI-compatible)",
-        ])
+        self.ai_provider_combo = self._create_combo([p.name for p in AI_PROVIDERS])
         prov_idx = self.ai_provider_combo.findText(getattr(self.main_window, "ai_provider", "OpenAI"))
         if prov_idx >= 0:
             self.ai_provider_combo.setCurrentIndex(prov_idx)
@@ -1072,7 +1078,7 @@ class PreferencesDialog(QDialog):
         self.ai_api_key_edit = PasswordBox()
         self.ai_api_key_edit.setText(getattr(self.main_window, "ai_api_key", ""))
         self.ai_api_key_edit.setPlaceholderText("sk-... (optional for local Ollama)")
-        self._add_row(card, "API Key", "Stored locally in settings. Leave blank when using local Ollama.", self.ai_api_key_edit)
+        self._add_row(card, "API Key", "Stored securely in your OS credential store. Leave blank when using local Ollama.", self.ai_api_key_edit)
 
         self.ai_base_url_edit = QLineEdit()
         self.ai_base_url_edit.setText(getattr(self.main_window, "ai_base_url", ""))
@@ -1091,70 +1097,25 @@ class PreferencesDialog(QDialog):
         self.pages_stack.addWidget(scroll)
 
     def _on_ai_provider_changed(self, text: str) -> None:
-        if "Groq" in text:
-            if not self.ai_base_url_edit.text():
-                self.ai_base_url_edit.setPlaceholderText("https://api.groq.com/openai/v1")
-            if not self.ai_model_edit.text():
-                self.ai_model_edit.setPlaceholderText("llama-3.3-70b-versatile or qwen-qwq-32b")
-        elif "Ollama" in text:
-            if not self.ai_base_url_edit.text():
-                self.ai_base_url_edit.setPlaceholderText("http://localhost:11434/v1")
-            if not self.ai_model_edit.text():
-                self.ai_model_edit.setPlaceholderText("qwen2.5-coder:14b or llama3")
-        elif "Gemini" in text:
-            if not self.ai_model_edit.text():
-                self.ai_model_edit.setPlaceholderText("gemini-1.5-flash or gemini-2.0-flash")
-        elif "Anthropic" in text:
-            if not self.ai_model_edit.text():
-                self.ai_model_edit.setPlaceholderText("claude-3-5-sonnet-20241022")
-        else:
-            if not self.ai_model_edit.text():
-                self.ai_model_edit.setPlaceholderText("gpt-4o-mini")
+        spec = get_ai_provider(text)
+        if not self.ai_base_url_edit.text() and spec.default_base_url:
+            self.ai_base_url_edit.setPlaceholderText(spec.default_base_url)
+        if not self.ai_model_edit.text():
+            self.ai_model_edit.setPlaceholderText(spec.model_placeholder or spec.default_model)
 
     # ── Defaults & Values ───────────────────────────────────────────────
 
     def _build_default_settings(self) -> dict:
-        default_font = (
-            "Consolas"
-            if self.editor_font_combo.findText("Consolas") >= 0
-            else self.editor_font_combo.currentFont().family()
-        )
-        return {
-            "theme": "Grey (Default)",
-            "default_connection_id": None,
-            "confirm_tab_close": True,
-            "restore_session_on_startup": True,
-            "feature_flags": {
-                key: (FEATURE_SPEC_BY_KEY[key].default_enabled if key in FEATURE_SPEC_BY_KEY else True)
-                for key in self.feature_checks
-            },
-            "editor_font_family": default_font,
-            "editor_font_size": 10,
-            "editor_tab_size": 4,
-            "editor_word_wrap": False,
-            "editor_line_numbers": True,
-            "editor_autocomplete": True,
-            "editor_highlight_line": True,
-            "editor_keyword_casing": "UPPERCASE",
-            "editor_identifier_casing": "Preserve (As-is)",
-            "editor_auto_close_chars": True,
-            "editor_auto_indent": True,
-            "grid_null_text": "NULL",
-            "grid_datetime_format": "YYYY-MM-DD HH:mm:ss",
-            "grid_page_size": "100",
-            "grid_show_row_numbers": True,
-            "grid_copy_headers": True,
-            "pg_bin_path": "",
-            "oracle_bin_path": "",
-            "use_wsl": False,
-            "wsl_distro": None,
-            "query_timeout_sec": 300,
-            "default_row_limit": "No Limit",
-            "ai_provider": "OpenAI",
-            "ai_model": "",
-            "ai_api_key": "",
-            "ai_base_url": "",
+        defaults = UserSettings().model_dump()
+        defaults.pop("editor_auto_uppercase", None)
+        default_font = defaults["editor_font_family"]
+        if self.editor_font_combo.findText(default_font) < 0:
+            defaults["editor_font_family"] = self.editor_font_combo.currentFont().family()
+        defaults["feature_flags"] = {
+            key: (FEATURE_SPEC_BY_KEY[key].default_enabled if key in FEATURE_SPEC_BY_KEY else True)
+            for key in self.feature_checks
         }
+        return defaults
 
     def restore_defaults(self) -> None:
         """Restore all UI settings controls to recommended defaults."""

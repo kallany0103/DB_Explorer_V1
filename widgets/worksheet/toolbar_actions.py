@@ -1,6 +1,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from ui.icons import AppIcons, get_icon
+from ui.shortcuts import Shortcuts
 
 
 def build_worksheet_toolbar_actions(manager):
@@ -49,153 +50,153 @@ def build_worksheet_toolbar_actions(manager):
         get_icon(AppIcons.DESCRIBE_OBJECT), "Describe Object", manager
     )
     manager.ws_describe_object_action.setToolTip("Describe Table or Schema (F4)")
-    manager.ws_describe_object_action.setShortcut("F4")
+    manager.ws_describe_object_action.setShortcut(Shortcuts.DESCRIBE_OBJECT)
     manager.ws_describe_object_action.triggered.connect(main_window.describe_object)
 
     manager.ws_quick_describe_action = QAction(
         get_icon(AppIcons.QUICK_DESCRIBE), "Quick Describe", manager
     )
     manager.ws_quick_describe_action.setToolTip("Quick Describe (Ctrl+D)")
-    manager.ws_quick_describe_action.setShortcut("Ctrl+D")
+    manager.ws_quick_describe_action.setShortcut(Shortcuts.QUICK_DESCRIBE)
     manager.ws_quick_describe_action.triggered.connect(main_window.quick_describe)
 
     manager.ws_describe_action = QAction(
         get_icon(AppIcons.DESCRIBE_QUERY), "Describe (parse) select query", manager
     )
     manager.ws_describe_action.setToolTip("Describe (parse) select query (Shift+F4)")
-    manager.ws_describe_action.setShortcut("Shift+F4")
+    manager.ws_describe_action.setShortcut(Shortcuts.DESCRIBE_QUERY)
     manager.ws_describe_action.triggered.connect(main_window.describe_query)
 
     manager.ws_explain_ai_action = QAction(
         get_icon(AppIcons.EXPLAIN_AI), "Explain code using AI", manager
     )
     manager.ws_explain_ai_action.setToolTip("Explain code using AI (Ctrl+Alt+E)")
-    manager.ws_explain_ai_action.setShortcut("Ctrl+Alt+E")
+    manager.ws_explain_ai_action.setShortcut(Shortcuts.EXPLAIN_AI)
     manager.ws_explain_ai_action.triggered.connect(main_window.explain_code_using_ai)
 
     manager.ws_optimize_action = QAction(
         get_icon(AppIcons.OPTIMIZE_QUERY), "Optimize SQL", manager
     )
     manager.ws_optimize_action.setToolTip("Optimize SQL (Ctrl+Alt+O)")
-    manager.ws_optimize_action.setShortcut("Ctrl+Alt+O")
+    manager.ws_optimize_action.setShortcut(Shortcuts.OPTIMIZE_SQL)
     manager.ws_optimize_action.triggered.connect(main_window.optimize_query)
 
     manager.ws_optimize_batch_action = QAction(
         get_icon(AppIcons.OPTIMIZE_BATCH), "Optimize Script Workload", manager
     )
     manager.ws_optimize_batch_action.setToolTip("Optimize Entire Script Workload (Ctrl+Shift+O)")
-    manager.ws_optimize_batch_action.setShortcut("Ctrl+Shift+O")
+    manager.ws_optimize_batch_action.setShortcut(Shortcuts.OPTIMIZE_BATCH)
     manager.ws_optimize_batch_action.triggered.connect(manager.optimize_workload_script)
 
     manager.ws_undo_action = QAction(
         get_icon(AppIcons.UNDO), "Undo", manager
     )
-    manager.ws_undo_action.setShortcut("Ctrl+Z")
+    manager.ws_undo_action.setShortcut(Shortcuts.UNDO)
     manager.ws_undo_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_undo_action.triggered.connect(main_window.undo_text)
 
     manager.ws_redo_action = QAction(
         get_icon(AppIcons.REDO), "Redo", manager
     )
-    manager.ws_redo_action.setShortcut("Ctrl+Y")
+    manager.ws_redo_action.setShortcut(Shortcuts.REDO)
     manager.ws_redo_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_redo_action.triggered.connect(main_window.redo_text)
 
     manager.ws_cut_action = QAction(
         get_icon(AppIcons.CUT), "Cut", manager
     )
-    manager.ws_cut_action.setShortcut("Ctrl+X")
+    manager.ws_cut_action.setShortcut(Shortcuts.CUT)
     manager.ws_cut_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_cut_action.triggered.connect(main_window.cut_text)
 
     manager.ws_copy_action = QAction(
         get_icon(AppIcons.COPY), "Copy", manager
     )
-    manager.ws_copy_action.setShortcut("Ctrl+C")
+    manager.ws_copy_action.setShortcut(Shortcuts.COPY)
     manager.ws_copy_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_copy_action.triggered.connect(main_window.copy_text)
 
     manager.ws_paste_action = QAction(
         get_icon(AppIcons.PASTE), "Paste", manager
     )
-    manager.ws_paste_action.setShortcut("Ctrl+V")
+    manager.ws_paste_action.setShortcut(Shortcuts.PASTE)
     manager.ws_paste_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_paste_action.triggered.connect(main_window.paste_text)
 
     manager.ws_select_all_action = QAction(
         get_icon(AppIcons.SELECT_ALL), "Select ALL", manager
     )
-    manager.ws_select_all_action.setShortcut("Ctrl+A")
+    manager.ws_select_all_action.setShortcut(Shortcuts.SELECT_ALL)
     manager.ws_select_all_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_select_all_action.triggered.connect(main_window.select_all_text)
 
     manager.ws_find_action = QAction(
         get_icon(AppIcons.FIND), "Find", manager
     )
-    manager.ws_find_action.setShortcut("Ctrl+F")
+    manager.ws_find_action.setShortcut(Shortcuts.FIND)
     manager.ws_find_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_find_action.triggered.connect(lambda: main_window.open_find_dialog(False))
 
     manager.ws_replace_action = QAction(
         get_icon(AppIcons.REPLACE), "Replace", manager
     )
-    manager.ws_replace_action.setShortcut("Ctrl+H")
+    manager.ws_replace_action.setShortcut(Shortcuts.REPLACE)
     manager.ws_replace_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_replace_action.triggered.connect(lambda: main_window.open_find_dialog(True))
 
     manager.ws_goto_line_action = QAction(
         get_icon(AppIcons.GOTO_LINE), "Goto Line", manager
     )
-    manager.ws_goto_line_action.setShortcut("Ctrl+G")
+    manager.ws_goto_line_action.setShortcut(Shortcuts.GOTO_LINE)
     manager.ws_goto_line_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_goto_line_action.triggered.connect(main_window.goto_line)
 
     manager.ws_comment_block_action = QAction(
         get_icon(AppIcons.COMMENT), "Comment Block", manager
     )
-    manager.ws_comment_block_action.setShortcut("Ctrl+/")
+    manager.ws_comment_block_action.setShortcut(Shortcuts.COMMENT_BLOCK)
     manager.ws_comment_block_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_comment_block_action.triggered.connect(main_window.comment_block)
 
     manager.ws_uncomment_block_action = QAction(
         get_icon(AppIcons.UNCOMMENT), "Uncomment Block", manager
     )
-    manager.ws_uncomment_block_action.setShortcut("Ctrl+Shift+/")
+    manager.ws_uncomment_block_action.setShortcut(Shortcuts.UNCOMMENT_BLOCK)
     manager.ws_uncomment_block_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_uncomment_block_action.triggered.connect(main_window.uncomment_block)
 
     manager.ws_upper_case_action = QAction(
         get_icon(AppIcons.UPPERCASE), "Upper Case", manager
     )
-    manager.ws_upper_case_action.setShortcut("Ctrl+Shift+U")
+    manager.ws_upper_case_action.setShortcut(Shortcuts.UPPER_CASE)
     manager.ws_upper_case_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_upper_case_action.triggered.connect(main_window.upper_case_text)
 
     manager.ws_lower_case_action = QAction(
         get_icon(AppIcons.LOWERCASE), "Lower Case", manager
     )
-    manager.ws_lower_case_action.setShortcut("Ctrl+Shift+L")
+    manager.ws_lower_case_action.setShortcut(Shortcuts.LOWER_CASE)
     manager.ws_lower_case_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_lower_case_action.triggered.connect(main_window.lower_case_text)
 
     manager.ws_initial_caps_action = QAction(
         get_icon(AppIcons.INITIAL_CAPS), "Initial Caps", manager
     )
-    manager.ws_initial_caps_action.setShortcut("Ctrl+I")
+    manager.ws_initial_caps_action.setShortcut(Shortcuts.INITIAL_CAPS)
     manager.ws_initial_caps_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_initial_caps_action.triggered.connect(main_window.initial_caps_text)
 
     manager.ws_clear_all_action = QAction(
         get_icon(AppIcons.CLEAR_ALL), "Clear All", manager
     )
-    manager.ws_clear_all_action.setShortcut("F7")
+    manager.ws_clear_all_action.setShortcut(Shortcuts.CLEAR_ALL)
     manager.ws_clear_all_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_clear_all_action.triggered.connect(main_window.clear_query_text)
 
     manager.ws_format_sql_action = QAction(
         get_icon(AppIcons.FORMAT_SQL), "Format SQL", manager
     )
-    manager.ws_format_sql_action.setShortcut("Ctrl+Shift+F")
+    manager.ws_format_sql_action.setShortcut(Shortcuts.FORMAT_SQL)
     manager.ws_format_sql_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
     manager.ws_format_sql_action.triggered.connect(main_window.format_sql_text)
 
