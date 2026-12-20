@@ -19,11 +19,6 @@ from dialogs.connections import (
     ServiceNowConnectionDialog,
     UDSConnectionDialog,
     UnifiedConnectionDialog,
-    PostgresDataSourceDialog,
-    SQLiteDataSourceDialog,
-    OracleDataSourceDialog,
-    CSVDataSourceDialog,
-    ServiceNowDataSourceDialog,
 )
 
 from dialogs.schema_objects import (
@@ -77,11 +72,6 @@ __all__ = [
     "ServiceNowConnectionDialog",
     "UDSConnectionDialog",
     "UnifiedConnectionDialog",
-    "PostgresDataSourceDialog",
-    "SQLiteDataSourceDialog",
-    "OracleDataSourceDialog",
-    "CSVDataSourceDialog",
-    "ServiceNowDataSourceDialog",
 
     # Schema Objects
     "CreateTableDialog",
