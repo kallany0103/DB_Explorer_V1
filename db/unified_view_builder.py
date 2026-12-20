@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import re
 
+from db.connectors import is_flat_file, normalize_connector_code
+
 
 _SIMPLE_IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 VALID_JOIN_TYPES = ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN")
@@ -49,12 +51,11 @@ class SourceTableNode:
 
     def qualified_name(self) -> str:
         """Return the DuckDB reference matching UDP mounting rules (2-part for flat files/main, 3-part otherwise)."""
-        stype = (self.source_type or "").upper()
-        is_flat = stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX")
+        stype = normalize_connector_code(self.source_type)
+        is_flat = is_flat_file(stype)
         is_two_part_main = (self.schema_name or "main") == "main" and stype in (
             "SQLITE",
             "SERVICENOW",
-            "ORACLE",
             "ORACLE_DB",
         )
         if is_flat or is_two_part_main or not self.schema_name:
