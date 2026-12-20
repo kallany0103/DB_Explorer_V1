@@ -2,7 +2,7 @@
 import os
 import json
 import sqlite3 as sqlite
-from db.db_bootstrap import DEFAULT_CONNECTION_TYPES
+from db.connectors import CATEGORY_PLANE, CONNECTOR_REGISTRY, get_connector_sort_key
 from db.db_connections import (
     DB_FILE,
     PooledPostgresConnection,
@@ -12,16 +12,10 @@ from db.db_connections import (
 from db.type_utils import normalize_type  # noqa: F401 – re-exported for backward compatibility
 from workers.signals import tracker
 
-_CONNECTION_TYPE_ORDER = {
-    code.upper(): idx for idx, (code, _) in enumerate(DEFAULT_CONNECTION_TYPES)
-}
-
 
 def _connection_type_sort_key(row: tuple) -> tuple[int, str]:
-    """Return sort key ordering built-in connection types by DEFAULT_CONNECTION_TYPES."""
-    code = (row[1] or "").upper()
-    name = (row[2] or "").lower()
-    return (_CONNECTION_TYPE_ORDER.get(code, len(_CONNECTION_TYPE_ORDER)), name)
+    """Return sort key ordering built-in connection types by the connector registry."""
+    return get_connector_sort_key(row[1], row[2] or "")
 
 def get_all_connections_from_db():
     """Returns a list of dicts with full hierarchical connection info from usf_connections table."""
@@ -637,18 +631,20 @@ def _resolve_linked_connection_fields(cursor, ds_entry: dict, linked_conn_id: in
 
 def get_saved_connections_for_uds() -> list[dict]:
     """Returns all saved non-UDS connections for the UDS 'Link Existing Connection' picker."""
+    plane_codes = tuple(s.code.upper() for s in CONNECTOR_REGISTRY if s.category == CATEGORY_PLANE)
+    placeholders = ", ".join("?" for _ in plane_codes)
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.execute("""
+        c.execute(f"""
             SELECT c.id, c.name, c.short_name, c.host, c."database", c."user", c.password,
                    c.port, c.dsn, c.db_path, c.instance_url, c.role, c.config_json,
                    c.auth_type, c.ssl_mode, t.code, t.name, g.name
             FROM usf_connections c
             JOIN usf_connection_groups g ON g.id = c.connection_group_id
             JOIN usf_connection_types t ON t.id = g.connection_type_id
-            WHERE UPPER(t.code) != 'UDP'
+            WHERE UPPER(t.code) NOT IN ({placeholders})
             ORDER BY t.name, c.name
-        """)
+        """, plane_codes)
         results = []
         for row in c.fetchall():
             (cid, name, short_name, host, db_name, user, pwd, port, dsn, db_path,
@@ -822,7 +818,7 @@ def get_uds_tables(host_conn_data, cached_schema_data=None):
             for ft in entry.get('foreign_tables', []):
                 t_name = ft.get('table_name')
                 s_name = ft.get('schema_name', 'public')
-                if not t_name or t_name in ('emp_ft', 'epm_f', 'epm_foreign'):
+                if not t_name:
                     continue
                 key = (ds_name.lower(), t_name.lower())
                 if key not in seen_tables:
@@ -856,8 +852,6 @@ def get_uds_tables(host_conn_data, cached_schema_data=None):
                     """)
                     rows = cur.fetchall()
                     for server_name, schema_name, table_name in rows:
-                        if table_name in ('emp_ft', 'epm_f', 'epm_foreign'):
-                            continue
                         server_name = server_name or "Unknown Server"
                         ds_label = srv_display.get(server_name) or server_name
 
@@ -1031,3 +1025,31 @@ def get_uds_tables(host_conn_data, cached_schema_data=None):
                         })
 
     return tables
+
+
+def get_unified_views_by_connection(connection_id: int) -> list[dict]:
+    """Returns stored virtual Unified View definitions for a UDP connection."""
+    with sqlite.connect(DB_FILE) as conn:
+        c = conn.cursor()
+        c.execute(
+            """
+            SELECT id, connection_id, view_name, schema_name, select_sql
+            FROM usf_unified_views
+            WHERE connection_id = ?
+            ORDER BY schema_name, view_name
+            """,
+            (connection_id,),
+        )
+        rows = c.fetchall()
+    return [
+        {
+            "id": r[0],
+            "connection_id": r[1],
+            "view_name": r[2],
+            "schema_name": r[3],
+            "select_sql": r[4],
+            "object_type": "VIEW",
+            "is_virtual": True,
+        }
+        for r in rows
+    ]
