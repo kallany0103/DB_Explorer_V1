@@ -288,8 +288,8 @@ class SQLPlusToolWidget(QWidget):
         if main_win and hasattr(main_win, "open_preferences"):
             main_win.open_preferences()
             pref_dlg = getattr(main_win, "_preferences_dialog", None)
-            if pref_dlg and hasattr(pref_dlg, "category_list"):
-                pref_dlg.category_list.setCurrentRow(4)
+            if pref_dlg and hasattr(pref_dlg, "select_category"):
+                pref_dlg.select_category("Database Tools")
 
     def _conn_label_text(self) -> str:
         c = self._conn
