@@ -1,5 +1,4 @@
 import json
-import os
 from PySide6.QtCore import Qt, QTimer
 from workers.connection_workers import SyncForeignSchemaWorker
 from PySide6.QtWidgets import (
@@ -15,11 +14,11 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QWidget,
 )
-from PySide6.QtGui import QIcon
 from PySide6.QtCore import QSize
 
 from ui.components import PrimaryButton, SecondaryButton, ToastNotification, ConfirmDialog, PasswordBox
 from ui.feature_flags import is_connection_type_enabled
+from ui.icons import get_database_icon
 import db
 from dialogs.connections import (
     CSVConnectionDialog,
@@ -138,53 +137,9 @@ class ConnectionTypeSelectorDialog(QDialog):
             
             btn.setText(display_name)
             
-            # Ultra-robust Map code to icon logic
-            raw_name = t.get("name", "").lower().strip()
-            raw_code = t.get("code", "").lower().strip()
-            lookup = f"{raw_name} {raw_code}"
-            
-            code = None
-            # Check for Oracle Fusion first (more specific)
-            if any(x in lookup for x in ['fusion', 'fuision', 'erp']):
-                if any(x in lookup for x in ['oracle', 'oracel', 'orace']):
-                    code = "oracle_fusion"
-            # Check for standard Oracle
-            if not code and any(x in lookup for x in ['oracle', 'oracel', 'orace']):
-                code = "oracle"
-            
-            # Check for other types
-            if not code:
-                if 'postgres' in lookup:
-                    code = "postgresql"
-                elif 'servicenow' in lookup:
-                    code = "servicenow"
-                elif 'sqlite' in lookup:
-                    code = "sqlite"
-                elif 'csv' in lookup:
-                    code = "csv"
-                elif 'udp' in lookup or 'unified' in lookup:
-                    code = "unified_data_source"
-                else:
-                    # Generic cleanup
-                    code = raw_code.replace(" ", "_") if raw_code else raw_name.replace(" ", "_")
-            
-            icon_path = db.resource_path(f"assets/{code}.svg")
-            
-            # Final fallback: if specifically mapped as oracle but file missing, try to find it
-            if not os.path.exists(icon_path):
-                # Try relative as secondary fallback
-                if os.path.exists(f"assets/{code}.svg"):
-                    icon_path = f"assets/{code}.svg"
-
-            if os.path.exists(icon_path):
-                btn.setIcon(QIcon(icon_path))
-            else:
-                # If everything fails, try one more time with the code directly
-                alt_path = db.resource_path(f"assets/{raw_code}.svg")
-                if os.path.exists(alt_path):
-                    btn.setIcon(QIcon(alt_path))
-                else:
-                    btn.setIcon(QIcon(db.resource_path("assets/database.svg"))) # Fallback
+            raw_code = t.get("code", "")
+            raw_name = t.get("name", "")
+            btn.setIcon(get_database_icon(raw_code or raw_name))
 
             btn.setFixedSize(150, 120)
             btn.clicked.connect(lambda checked, type_info=t: self._on_type_selected(type_info))
