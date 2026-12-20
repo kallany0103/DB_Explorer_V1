@@ -13,8 +13,16 @@ Supports:
 from typing import Dict, Any, List, Optional
 import httpx
 
+from settings.ai_providers import (
+    DEFAULT_AI_MAX_TOKENS,
+    DEFAULT_AI_TEMPERATURE,
+    DEFAULT_AI_TIMEOUT_SEC,
+    DEFAULT_ANTHROPIC_VERSION,
+    get_ai_provider,
+)
 
-SYSTEM_PROMPT = """You are an expert Database Architect and SQL Performance Tuning Assistant (similar to Toad for Oracle's AI assistant).
+
+SYSTEM_PROMPT = """You are an expert Database Architect and SQL Performance Tuning Assistant.
 Your goal is to clearly and concisely explain the provided SQL query and assist the developer.
 
 When asked to explain a query, structure your response cleanly with markdown and include:
@@ -59,34 +67,23 @@ def explain_query_ai(
     else:
         actual_user_message = f"Please explain this {db_type} SQL code:\n```sql\n{sql}\n```"
 
+    spec = get_ai_provider(provider)
     try:
-        if "gemini" in provider.lower():
-            return _call_gemini(api_key, model or "gemini-1.5-flash", actual_user_message, chat_history)
-        elif "claude" in provider.lower() or "anthropic" in provider.lower():
-            return _call_anthropic(api_key, model or "claude-3-5-sonnet-20241022", actual_user_message, chat_history)
-        elif "groq" in provider.lower():
-            endpoint = base_url if base_url else "https://api.groq.com/openai/v1"
-            if not endpoint.endswith("/v1") and not endpoint.endswith("/v1/"):
-                endpoint = endpoint.rstrip("/") + "/v1"
-            return _call_openai_compatible(
-                api_key=api_key,
-                base_url=endpoint,
-                model=model or "qwen/qwen3.8-27b",
-                user_message=actual_user_message,
-                chat_history=chat_history
-            )
+        if spec.api_kind == "gemini":
+            return _call_gemini(api_key, model or spec.default_model, actual_user_message, chat_history)
+        elif spec.api_kind == "anthropic":
+            return _call_anthropic(api_key, model or spec.default_model, actual_user_message, chat_history)
         else:
-            # OpenAI or OpenAI-compatible (Ollama, vLLM, LMStudio, Azure OpenAI)
-            endpoint = base_url if base_url else "https://api.openai.com/v1"
+            endpoint = base_url if base_url else spec.default_base_url
             if not endpoint.endswith("/v1") and not endpoint.endswith("/v1/"):
                 endpoint = endpoint.rstrip("/") + "/v1"
-            default_model = "llama3" if is_local_ollama else "gpt-4o-mini"
+            default_model = "llama3" if is_local_ollama else spec.default_model
             return _call_openai_compatible(
                 api_key=api_key or "ollama",
                 base_url=endpoint,
                 model=model or default_model,
                 user_message=actual_user_message,
-                chat_history=chat_history
+                chat_history=chat_history,
             )
     except Exception as e:
         error_msg = str(e)
@@ -114,10 +111,10 @@ def _call_openai_compatible(
     payload = {
         "model": model,
         "messages": messages,
-        "temperature": 0.2,
+        "temperature": DEFAULT_AI_TEMPERATURE,
     }
 
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=DEFAULT_AI_TIMEOUT_SEC) as client:
         try:
             resp = client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
@@ -141,8 +138,9 @@ def _call_gemini(
     user_message: str,
     chat_history: Optional[List[Dict[str, str]]] = None
 ) -> str:
-    clean_model = model if model else "gemini-1.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"
+    gemini_spec = get_ai_provider("Google Gemini")
+    clean_model = model if model else gemini_spec.default_model
+    url = f"{gemini_spec.default_base_url}/{clean_model}:generateContent?key={api_key}"
 
     contents = []
     if chat_history:
@@ -161,11 +159,11 @@ def _call_gemini(
     payload = {
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.2
+            "temperature": DEFAULT_AI_TEMPERATURE
         }
     }
 
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=DEFAULT_AI_TIMEOUT_SEC) as client:
         resp = client.post(url, json=payload)
         resp.raise_for_status()
         data = resp.json()
@@ -183,10 +181,11 @@ def _call_anthropic(
     user_message: str,
     chat_history: Optional[List[Dict[str, str]]] = None
 ) -> str:
-    url = "https://api.anthropic.com/v1/messages"
+    anthropic_spec = get_ai_provider("Anthropic Claude")
+    url = anthropic_spec.default_base_url
     headers = {
         "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": DEFAULT_ANTHROPIC_VERSION,
         "content-type": "application/json"
     }
 
@@ -197,14 +196,14 @@ def _call_anthropic(
     messages.append({"role": "user", "content": user_message})
 
     payload = {
-        "model": model or "claude-3-5-sonnet-20241022",
+        "model": model or anthropic_spec.default_model,
         "system": SYSTEM_PROMPT,
         "messages": messages,
-        "max_tokens": 2048,
-        "temperature": 0.2
+        "max_tokens": DEFAULT_AI_MAX_TOKENS,
+        "temperature": DEFAULT_AI_TEMPERATURE
     }
 
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=DEFAULT_AI_TIMEOUT_SEC) as client:
         resp = client.post(url, headers=headers, json=payload)
         resp.raise_for_status()
         data = resp.json()
