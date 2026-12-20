@@ -1,5 +1,4 @@
 import os
-import json
 import sqlite3 as sqlite
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
@@ -804,6 +803,13 @@ class UDSSchemaWorker(QRunnable):
                             }
 
             unified_views = []
+            seen_uv: set[tuple[str, str]] = set()
+            if conn_id:
+                for uv in db.get_unified_views_by_connection(conn_id):
+                    key = (str(uv.get("schema_name", "")).lower(), str(uv.get("view_name", "")).lower())
+                    if key not in seen_uv:
+                        seen_uv.add(key)
+                        unified_views.append(uv)
             uds_db_path = DuckDBManager.get_uds_duckdb_path(conn_id) if conn_id else ""
             if cached_sources or (uds_db_path and os.path.exists(uds_db_path)):
                 uds_conn, statuses = DuckDBManager.create_uds_session(self.conn_data, data_sources=cached_sources)
@@ -824,11 +830,14 @@ class UDSSchemaWorker(QRunnable):
                     if cat_name not in attached_aliases:
                         for sch_name in ("main", "uds_views"):
                             for obj in sch_dict.get(sch_name, []):
-                                unified_views.append({
-                                    "view_name": obj["name"],
-                                    "schema_name": sch_name,
-                                    "object_type": obj["type"],
-                                })
+                                key = (str(sch_name).lower(), str(obj["name"]).lower())
+                                if key not in seen_uv:
+                                    seen_uv.add(key)
+                                    unified_views.append({
+                                        "view_name": obj["name"],
+                                        "schema_name": sch_name,
+                                        "object_type": obj["type"],
+                                    })
 
             data_sources_result = [entries_by_id[id(ds)] for ds in raw_data_sources if id(ds) in entries_by_id]
 
@@ -896,211 +905,14 @@ class ImportConnectionsWorker(QRunnable):
         self.data = data
         self.signals = ImportWorkerSignals()
 
-    def _insert_connection(self, c, conn_data, group_id):
-        cfg_json = conn_data.get("config_json")
-        if isinstance(cfg_json, dict):
-            cfg_json = json.dumps(cfg_json)
-        elif not cfg_json:
-            cfg_json = "{}"
-        auth_type = conn_data.get("auth_type")
-        ssl_mode = conn_data.get("ssl_mode")
-
-        if conn_data.get("db_path"):
-            c.execute(
-                "INSERT INTO usf_connections (name, short_name, connection_group_id, db_path, config_json, auth_type, ssl_mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (conn_data.get("name"), conn_data.get("short_name"), group_id, conn_data.get("db_path"), cfg_json, auth_type, ssl_mode),
-            )
-        elif conn_data.get("instance_url"):
-            c.execute(
-                'INSERT INTO usf_connections (name, short_name, connection_group_id, instance_url, "user", password, config_json, auth_type, ssl_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (conn_data.get("name"), conn_data.get("short_name"), group_id,
-                 conn_data.get("instance_url"), conn_data.get("user"), conn_data.get("password"),
-                 cfg_json, auth_type, ssl_mode),
-            )
-        else:
-            c.execute(
-                'INSERT INTO usf_connections (name, short_name, connection_group_id, host, "database", "user", password, port, dsn, role, config_json, auth_type, ssl_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (conn_data.get("name"), conn_data.get("short_name"), group_id,
-                 conn_data.get("host"), conn_data.get("database"), conn_data.get("user"),
-                 conn_data.get("password"), conn_data.get("port"), conn_data.get("dsn"),
-                 conn_data.get("role", "Normal"), cfg_json, auth_type, ssl_mode),
-            )
-
-    def _update_connection(self, c, conn_id, conn_data):
-        cfg_json = conn_data.get("config_json")
-        if isinstance(cfg_json, dict):
-            cfg_json = json.dumps(cfg_json)
-        elif not cfg_json:
-            cfg_json = "{}"
-        auth_type = conn_data.get("auth_type")
-        ssl_mode = conn_data.get("ssl_mode")
-
-        if conn_data.get("db_path"):
-            c.execute("UPDATE usf_connections SET short_name=?, db_path=?, config_json=?, auth_type=?, ssl_mode=? WHERE id=?",
-                      (conn_data.get("short_name"), conn_data.get("db_path"), cfg_json, auth_type, ssl_mode, conn_id))
-        elif conn_data.get("instance_url"):
-            c.execute('UPDATE usf_connections SET short_name=?, instance_url=?, "user"=?, password=?, config_json=?, auth_type=?, ssl_mode=? WHERE id=?',
-                      (conn_data.get("short_name"), conn_data.get("instance_url"), conn_data.get("user"), conn_data.get("password"),
-                       cfg_json, auth_type, ssl_mode, conn_id))
-        else:
-            c.execute('UPDATE usf_connections SET short_name=?, host=?, "database"=?, "user"=?, password=?, port=?, dsn=?, role=?, config_json=?, auth_type=?, ssl_mode=? WHERE id=?',
-                      (conn_data.get("short_name"), conn_data.get("host"), conn_data.get("database"), conn_data.get("user"),
-                       conn_data.get("password"), conn_data.get("port"), conn_data.get("dsn"),
-                       conn_data.get("role", "Normal"), cfg_json, auth_type, ssl_mode, conn_id))
-
     def run(self):
-       
         try:
-            with sqlite.connect(DB_FILE) as conn:
-                conn.isolation_level = "DEFERRED"  
-                c = conn.cursor()
-                c.execute("BEGIN")
+            from db.connection_import import import_connections_hierarchy
 
-                for type_data in self.data:
-                    type_code = type_data.get('code')
-                    c.execute("SELECT id FROM usf_connection_types WHERE code = ?", (type_code,))
-                    type_row = c.fetchone()
-                    if not type_row:
-                        continue
-                    type_id = type_row[0]
-
-                    for group_data in type_data.get('usf_connection_groups', []):
-                        group_name = group_data.get('name')
-                        c.execute(
-                            "SELECT id FROM usf_connection_groups WHERE name = ? AND connection_type_id = ?",
-                            (group_name, type_id),
-                        )
-                        group_row = c.fetchone()
-                        if group_row:
-                            group_id = group_row[0]
-                        else:
-                            c.execute(
-                                "INSERT INTO usf_connection_groups (name, connection_type_id) VALUES (?, ?)",
-                                (group_name, type_id),
-                            )
-                            group_id = c.lastrowid
-
-                        for conn_data in group_data.get('usf_connections', []):
-                            if conn_data.get("db_path"):
-                                c.execute(
-                                    "SELECT id FROM usf_connections WHERE connection_group_id = ? AND name = ? AND short_name = ? AND db_path IS ?",
-                                    (group_id, conn_data.get('name'), conn_data.get('short_name'), conn_data.get('db_path'))
-                                )
-                            elif conn_data.get("instance_url"):
-                                c.execute(
-                                    'SELECT id FROM usf_connections WHERE connection_group_id = ? AND name = ? AND short_name = ? AND instance_url IS ? AND "user" IS ?',
-                                    (group_id, conn_data.get('name'), conn_data.get('short_name'), conn_data.get('instance_url'), conn_data.get('user'))
-                                )
-                            else:
-                                c.execute(
-                                    'SELECT id FROM usf_connections WHERE connection_group_id = ? AND name = ? AND short_name = ? AND host IS ? AND "database" IS ? AND "user" IS ? AND port IS ?',
-                                    (group_id, conn_data.get('name'), conn_data.get('short_name'), conn_data.get('host'), conn_data.get('database'), conn_data.get('user'), conn_data.get('port'))
-                                )
-                                
-                            row = c.fetchone()
-                            if row:
-                                self._update_connection(c, row[0], conn_data)
-                            else:
-                                self._insert_connection(c, conn_data, group_id)
-
-                conn.commit()
-
-                hierarchy_data = self._fetch_hierarchy(c)
-
+            hierarchy_data = import_connections_hierarchy(self.data, db_file=DB_FILE)
             self.signals.finished.emit(hierarchy_data)
         except Exception as e:
             self.signals.error.emit(str(e))
-
-    @staticmethod
-    def _fetch_hierarchy(c):
-        """Fetch full hierarchy using 3 flat queries instead of N+1 nested loops."""
-
-        c.execute("SELECT id, code, name FROM usf_connection_types")
-        type_rows = c.fetchall()
-
-        types_by_id   = {r[0]: {'id': r[0], 'code': r[1], 'name': r[2], 'usf_connection_groups': {}} for r in type_rows}
-        type_code_by_group_id = {}  
-
-        c.execute("SELECT id, name, connection_type_id FROM usf_connection_groups")
-        group_rows = c.fetchall()
-        groups_by_id = {}
-        for g_id, g_name, t_id in group_rows:
-            t_code = types_by_id[t_id]['code'] if t_id in types_by_id else ''
-            group_entry = {'id': g_id, 'name': g_name, 'usf_connections': {}}
-            groups_by_id[g_id] = group_entry
-            type_code_by_group_id[g_id] = t_code
-            if t_id in types_by_id:
-                types_by_id[t_id]['usf_connection_groups'][g_id] = group_entry
-
-        c.execute(
-            'SELECT id, name, short_name, host, "database", "user", password, port, dsn, '
-            '       db_path, instance_url, connection_group_id, role, config_json, auth_type, ssl_mode '
-            'FROM usf_connections'
-        )
-        conn_rows = c.fetchall()
-        conns_by_id = {}
-        for row in conn_rows:
-            conn_id, name, short_name, host, db, user, pwd, port, dsn, db_path, instance_url, g_id, role, cfg_json, a_type, s_mode = row
-            code = type_code_by_group_id.get(g_id, '')
-            conn_entry = {
-                "id": conn_id, "name": name, "short_name": short_name,
-                "host": host, "database": db, "user": user, "password": pwd,
-                "port": port, "dsn": dsn, "db_path": db_path,
-                "instance_url": instance_url, "db_type": code.lower(),
-                "role": role or "Normal",
-                "config_json": cfg_json or "{}",
-                "auth_type": a_type or "PASSWORD",
-                "ssl_mode": s_mode or "PREFER",
-                "usf_data_sources": [],
-            }
-            conns_by_id[conn_id] = conn_entry
-            if g_id in groups_by_id:
-                groups_by_id[g_id]['usf_connections'][conn_id] = conn_entry
-
-        c.execute(
-            """SELECT id, source_name, display_name, source_type, host, port,
-                      database_name, username, password, schema_name, service_url,
-                      file_path, config_json, linked_connection_id, alias, sync_mode,
-                      read_only, options_json, connection_id
-               FROM usf_data_sources
-               ORDER BY connection_id, COALESCE(alias, source_name)"""
-        )
-        for ds in c.fetchall():
-            (ds_id, ds_src, ds_disp, ds_type, ds_host, ds_port, ds_db,
-             ds_user, ds_pwd, ds_schema, ds_url, ds_fpath, ds_cfg,
-             ds_linked_id, ds_alias, ds_sync, ds_ro, ds_opts, conn_id) = ds
-            if conn_id in conns_by_id:
-                conns_by_id[conn_id]["usf_data_sources"].append({
-                    "id": ds_id, "connection_id": conn_id,
-                    "source_name": ds_src, "short_name": ds_src,
-                    "name": ds_disp, "display_name": ds_disp,
-                    "source_type": ds_type, "host": ds_host, "port": ds_port,
-                    "database": ds_db, "database_name": ds_db,
-                    "user": ds_user, "username": ds_user, "password": ds_pwd,
-                    "schema": ds_schema, "schema_name": ds_schema,
-                    "service_url": ds_url, "file_path": ds_fpath,
-                    "config_json": ds_cfg,
-                    "linked_connection_id": ds_linked_id,
-                    "alias": ds_alias or ds_src,
-                    "sync_mode": ds_sync or "live",
-                    "read_only": True if ds_ro is None else bool(ds_ro),
-                    "options_json": ds_opts or "{}",
-                    "db_type": (ds_type or "postgres").lower(),
-                })
-
-        result = []
-        for t_id, t_code, t_name in type_rows:
-            type_out = {'id': t_id, 'code': t_code, 'name': t_name, 'usf_connection_groups': []}
-            for g_id, g_name, g_type_id in group_rows:
-                if g_type_id != t_id:
-                    continue
-                g_node = groups_by_id[g_id]
-                type_out['usf_connection_groups'].append({
-                    'id': g_id, 'name': g_name,
-                    'usf_connections': list(g_node['usf_connections'].values()),
-                })
-            result.append(type_out)
-        return result
 
 
 # ── Sync Foreign Schema Worker ────────────────────────────────────────────────
