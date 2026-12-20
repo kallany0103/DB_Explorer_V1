@@ -362,7 +362,7 @@ class TableDetailsLoader:
                                     JOIN pg_class c ON c.oid = ft.ftrelid
                                     JOIN pg_namespace n ON n.oid = c.relnamespace
                                     JOIN pg_foreign_server s ON s.oid = ft.ftserver
-                                    WHERE s.srvname = %s AND c.relname NOT IN ('emp_ft', 'epm_f', 'epm_foreign')
+                                    WHERE s.srvname = %s
                                     ORDER BY c.relname;
                                     """,
                                     (server_name,),
@@ -1146,7 +1146,7 @@ class TableDetailsLoader:
                 sources = [ds_data] if ds_data else None
                 uds_conn = db.create_uds_connection(conn_data, data_sources=sources)
                 if not uds_conn:
-                    raise ConnectionError("Failed to open UDS workspace session")
+                    raise ConnectionError("Failed to open UDP workspace session")
                 return DuckDBManager.describe_uds_table(
                     uds_conn, ds_data, schema_name, table_name, qual
                 )
