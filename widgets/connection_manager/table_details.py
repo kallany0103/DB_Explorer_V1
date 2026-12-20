@@ -2,6 +2,7 @@ import re
 from ui.icons import get_icon
 
 import db
+from db.catalog import pg_queries
 from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.duckdb_manager import DuckDBManager
 from PySide6.QtCore import QObject, Qt
@@ -198,7 +199,7 @@ class TableDetailsLoader:
                     return self._with_pooled_pg(
                         conn_data,
                         "FDW",
-                        lambda cur: (cur.execute("SELECT fdwname FROM pg_foreign_data_wrapper ORDER BY fdwname;"), cur.fetchall())[1],
+                        lambda cur: (cur.execute(pg_queries.LIST_FDW_NAMES), cur.fetchall())[1],
                     )
 
                 def _apply_fdws(rows):
@@ -228,12 +229,7 @@ class TableDetailsLoader:
                         conn_data,
                         "FDW",
                         lambda cur: (
-                            cur.execute(
-                                "SELECT srvname FROM pg_foreign_server "
-                                "WHERE srvfdw = (SELECT oid FROM pg_foreign_data_wrapper WHERE fdwname = %s) "
-                                "ORDER BY srvname;",
-                                (fdw_name,),
-                            ),
+                            cur.execute(pg_queries.LIST_FOREIGN_SERVERS_FOR_FDW, (fdw_name,)),
                             cur.fetchall(),
                         )[1],
                     )
@@ -265,7 +261,7 @@ class TableDetailsLoader:
                         conn_data,
                         "FDW",
                         lambda cur: (
-                            cur.execute("SELECT usename FROM pg_user_mappings WHERE srvname = %s ORDER BY 1;", (srv_name,)),
+                            cur.execute(pg_queries.LIST_USER_MAPPINGS_FOR_SERVER, (srv_name,)),
                             cur.fetchall(),
                         )[1],
                     )
@@ -293,7 +289,7 @@ class TableDetailsLoader:
                     return self._with_pooled_pg(
                         conn_data,
                         "Extensions",
-                        lambda cur: (cur.execute("SELECT extname FROM pg_extension ORDER BY extname;"), cur.fetchall())[1],
+                        lambda cur: (cur.execute(pg_queries.LIST_EXTENSION_NAMES), cur.fetchall())[1],
                     )
 
                 def _apply_exts(rows):
@@ -320,7 +316,7 @@ class TableDetailsLoader:
                     return self._with_pooled_pg(
                         conn_data,
                         "Languages",
-                        lambda cur: (cur.execute("SELECT lanname FROM pg_language ORDER BY lanname;"), cur.fetchall())[1],
+                        lambda cur: (cur.execute(pg_queries.LIST_LANGUAGE_NAMES), cur.fetchall())[1],
                     )
 
                 def _apply_langs(rows):
