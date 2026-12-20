@@ -1,5 +1,6 @@
 import logging
 
+from ui.constants import DEFAULT_QUERY_TIMEOUT_MS
 from ui.icons import get_icon
 
 from PySide6.QtWidgets import (
@@ -17,6 +18,7 @@ from PySide6.QtGui import (
 )
 
 from ui.feature_flags import import_feature_symbol
+from db.connectors import supports_describe, supports_explain
 from db.transaction_session import TransactionSession
 from widgets.worksheet.code_editor import CodeEditor
 from widgets.worksheet.query.query_preparation import (
@@ -101,7 +103,7 @@ class WorksheetManager(QWidget):
         # State
         self.tab_timers = {}
         self.running_queries = {}
-        self.QUERY_TIMEOUT = 300000
+        self.QUERY_TIMEOUT = DEFAULT_QUERY_TIMEOUT_MS
         self.worksheet_icon_key = "msc.file-code"
         self.worksheet_icon_fallback_key = "msc.code"
         # Maps tab widget → TransactionSession (only present when a transaction is open)
@@ -620,13 +622,9 @@ class WorksheetManager(QWidget):
         code = ""
         if isinstance(conn_data, dict) and conn_data:
             code = _detect_db_code(conn_data)
-            is_describe_supported = bool(code in ("ORACLE", "ORACLE_DB", "ORACLE_FA", "POSTGRES", "POSTGRESQL", "SQLITE") or (
-                "ORACLE" in code or "POSTGRES" in code or "SQLITE" in code
-            ))
+            is_describe_supported = supports_describe(code)
             # Explain and live Optimization are only supported on PostgreSQL and Oracle
-            is_explain_supported = bool(code in ("ORACLE", "ORACLE_DB", "ORACLE_FA", "POSTGRES", "POSTGRESQL") or (
-                "ORACLE" in code or "POSTGRES" in code
-            ))
+            is_explain_supported = supports_explain(code)
             is_optimize_supported = is_explain_supported
 
         # 1. Update worksheet toolbar actions
