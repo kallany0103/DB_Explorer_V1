@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QCheckBox
 )
 from .base_properties import BasePropertiesDialog
-from . import pg_queries
+from db.catalog import pg_queries
 
 class LanguagePropertiesDialog(BasePropertiesDialog):
     def __init__(self, item_data, lan_name, parent=None):

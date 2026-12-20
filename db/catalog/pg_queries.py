@@ -1,4 +1,4 @@
-# dialogs/properties/pg_queries.py
+# db/catalog/pg_queries.py
 
 """
 Centralized PostgreSQL catalog queries for database object properties.

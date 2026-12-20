@@ -1,4 +1,4 @@
-# dialogs/properties/oracle_queries.py
+# db/catalog/oracle_queries.py
 
 """
 Centralized Oracle catalog queries for database object properties and statistics.

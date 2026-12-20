@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QStandardItemModel, QStandardItem
 from PySide6.QtCore import Qt
 from .base_properties import BasePropertiesDialog
-from . import pg_queries
+from db.catalog import pg_queries
 from widgets.inspector.properties_ui import DataTypeDelegate
 
 
