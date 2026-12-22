@@ -18,7 +18,7 @@ from PySide6.QtCore import Qt, QRect
 from ui.components import PrimaryButton, SecondaryButton, ToastNotification
 from workers.workers import WorkerThread
 import db
-from db.db_retrieval import get_groups_by_type
+from db.metadata.retrieval import get_groups_by_type
 
 
 class FitScrollArea(QScrollArea):
@@ -293,8 +293,18 @@ class BaseConnectionDialog(QDialog):
             self.password_input.editingFinished.connect(self._on_password_editing_finished)
             self._pwd_editing_connected = True
 
+    def _allows_direct_password_edit(self) -> bool:
+        """Allow editing saved passwords directly for connectors without server-side password reset."""
+        candidates = [
+            getattr(self, "selected_code", ""),
+            getattr(self, "db_type", ""),
+            (self.conn_data or {}).get("code", "") if isinstance(self.conn_data, dict) else "",
+            (self.conn_data or {}).get("db_type", "") if isinstance(self.conn_data, dict) else "",
+        ]
+        return any("SERVICENOW" in str(c or "").upper() for c in candidates)
+
     def _on_password_editing_finished(self):
-        if self._showing_pwd_warning:
+        if self._showing_pwd_warning or self._allows_direct_password_edit():
             return
         if self.is_editing and self.original_password is not None and hasattr(self, 'password_input'):
             if self.password_input.text() != self.original_password:
@@ -309,6 +319,8 @@ class BaseConnectionDialog(QDialog):
                 self._showing_pwd_warning = False
 
     def check_password_modification(self):
+        if self._allows_direct_password_edit():
+            return True
         if self._showing_pwd_warning:
             return False
         if self.is_editing and self.original_password is not None and hasattr(self, 'password_input'):
@@ -370,23 +382,24 @@ class BaseConnectionDialog(QDialog):
         if not new_data.get("id") and self.conn_data and "id" in self.conn_data:
             new_data["id"] = self.conn_data["id"]
 
+        code = str(new_data.get("code") or new_data.get("db_type") or "").upper()
         orig_pwd = str(self.original_password or "")
-        if str(new_data.get("password", "") or "") != orig_pwd:
-            QMessageBox.warning(
-                self,
-                "Reset Password",
-                "Password cannot be changed directly from Edit Connection.\n"
-                "Please use 'Change Password' to reset or change your password."
-            )
-            return
-        new_data["password"] = orig_pwd
+        if not self._allows_direct_password_edit():
+            if str(new_data.get("password", "") or "") != orig_pwd:
+                QMessageBox.warning(
+                    self,
+                    "Reset Password",
+                    "Password cannot be changed directly from Edit Connection.\n"
+                    "Please use 'Change Password' to reset or change your password."
+                )
+                return
+            new_data["password"] = orig_pwd
 
         self.save_btn.start_loading("Updating")
 
         def _worker_update():
             t0 = time.time()
             db.update_connection(new_data)
-            code = str(new_data.get("code") or new_data.get("db_type") or "").upper()
             if "ORACLE" in code:
                 db.invalidate_oracle_pool(new_data)
             elif "POSTGRES" in code:

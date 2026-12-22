@@ -32,15 +32,15 @@ from PySide6.QtWidgets import (
 )
 
 import db
-from db.db_retrieval import get_groups_by_type
-from db.duckdb_manager import DuckDBManager
+from db.metadata.retrieval import get_groups_by_type
+from db.engines.duckdb_manager import DuckDBManager
 from ui.components import CompactButton, PasswordBox
 from ui.feature_flags import import_feature_symbol
 from ui.icons import get_icon
 
-build_oracle_dsn = import_feature_symbol("connector_oracle", "db.oracle_utils", "build_oracle_dsn")
-find_default_tns_admin_dir = import_feature_symbol("connector_oracle", "db.oracle_utils", "find_default_tns_admin_dir")
-get_tns_names = import_feature_symbol("connector_oracle", "db.oracle_utils", "get_tns_names")
+build_oracle_dsn = import_feature_symbol("connector_oracle", "db.engines.oracle_utils", "build_oracle_dsn")
+find_default_tns_admin_dir = import_feature_symbol("connector_oracle", "db.engines.oracle_utils", "find_default_tns_admin_dir")
+get_tns_names = import_feature_symbol("connector_oracle", "db.engines.oracle_utils", "get_tns_names")
 
 
 def create_static_header(title: str) -> QWidget:
@@ -177,7 +177,7 @@ class BaseEngineForm(QWidget):
         if group_id is not None:
             self.group_id = group_id
         if not self.type_id and self.code:
-            from db.db_retrieval import get_connection_types
+            from db.metadata.retrieval import get_connection_types
             for t in get_connection_types():
                 t_code = str(t.get("code", "")).upper()
                 c_code = str(self.code).upper()
@@ -571,7 +571,7 @@ class OracleEngineForm(BaseEngineForm):
         mode = data.get("connection_mode")
         dsn = data.get("dsn", "")
         if not mode and dsn:
-            from db.oracle_utils import parse_oracle_dsn
+            from db.engines.oracle_utils import parse_oracle_dsn
             parsed = parse_oracle_dsn(dsn)
             parsed_mode = parsed.get("mode", "basic")
             if parsed_mode == "basic" and parsed.get("host"):
@@ -656,7 +656,7 @@ class OracleEngineForm(BaseEngineForm):
         Uses WorkerThread so the slow drive-scan does not block the UI.
         Shows a placeholder item while scanning.
         """
-        from db.oracle_utils import scan_oracle_client_dirs
+        from db.engines.oracle_utils import scan_oracle_client_dirs
         from workers.workers import WorkerThread
 
         self.client_combo.clear()
@@ -670,7 +670,7 @@ class OracleEngineForm(BaseEngineForm):
 
     def _on_scan_done(self, clients: list | None, error: Exception | None) -> None:
         """Populate the combo once the background scan has finished."""
-        from db.oracle_utils import normalize_client_path
+        from db.engines.oracle_utils import normalize_client_path
 
         self.client_combo.clear()
         self.client_combo.setEnabled(True)
@@ -698,7 +698,7 @@ class OracleEngineForm(BaseEngineForm):
 
     def _select_or_add_client(self, client_dir: str) -> None:
         """Select a client dir in the combo, adding it as a custom entry if not found."""
-        from db.oracle_utils import get_oci_dll_version, normalize_client_path
+        from db.engines.oracle_utils import get_oci_dll_version, normalize_client_path
 
         norm_target = normalize_client_path(client_dir)
         for i in range(self.client_combo.count()):
@@ -708,7 +708,7 @@ class OracleEngineForm(BaseEngineForm):
                 return
 
         # Not found — add as custom entry
-        from db.oracle_utils import get_registered_oracle_homes, get_pe_architecture
+        from db.engines.oracle_utils import get_registered_oracle_homes, get_pe_architecture
         from pathlib import Path as _Path
         norm_target = normalize_client_path(client_dir)
         reg_label = next(
@@ -732,7 +732,7 @@ class OracleEngineForm(BaseEngineForm):
 
     def _on_browse_client(self) -> None:
         """Let the user browse for a custom Oracle Client directory."""
-        from db.oracle_utils import is_valid_oracle_client_dir
+        from db.engines.oracle_utils import is_valid_oracle_client_dir
 
         folder = QFileDialog.getExistingDirectory(
             self,
@@ -784,7 +784,7 @@ class OracleEngineForm(BaseEngineForm):
         """Update status label based on whether sqlnet.ora exists for the selected client."""
         if not hasattr(self, "sqlnet_status_lbl") or not self.use_client_chk.isChecked():
             return
-        from db.oracle_utils import get_client_sqlnet_path
+        from db.engines.oracle_utils import get_client_sqlnet_path
 
         client_dir = self._get_current_client_dir()
         if not client_dir:
@@ -810,7 +810,7 @@ class OracleEngineForm(BaseEngineForm):
     def _open_sqlnet_editor(self) -> None:
         """Open the SQLNET Editor dialog for the currently selected client."""
         from dialogs.connections.sqlnet_editor_dialog import SqlnetEditorDialog
-        from db.oracle_utils import get_client_sqlnet_path
+        from db.engines.oracle_utils import get_client_sqlnet_path
 
         client_dir = self._get_current_client_dir()
         if not client_dir:
@@ -842,7 +842,7 @@ class OracleEngineForm(BaseEngineForm):
                     "• Uncheck 'Connect using Oracle Client' — a local client is not required for most connections.\n"
                     "• Or click '...' to select an Oracle Instant Client directory."
                 )
-            from db.oracle_utils import is_valid_oracle_client_dir
+            from db.engines.oracle_utils import is_valid_oracle_client_dir
             is_valid, missing = is_valid_oracle_client_dir(client_dir)
             if not is_valid:
                 is_arch = any("bit" in m.lower() or "architecture" in m.lower() for m in missing)
@@ -865,7 +865,7 @@ class OracleEngineForm(BaseEngineForm):
         if not ok:
             return False, msg
         d = self.get_data()
-        from db.oracle_utils import test_oracle_connection_isolated
+        from db.engines.oracle_utils import test_oracle_connection_isolated
         return test_oracle_connection_isolated(d)
 
 
@@ -1075,7 +1075,7 @@ class ServiceNowEngineForm(BaseEngineForm):
     def _format_instance_url(self) -> None:
         raw = self.instance_url_input.text().strip()
         if raw:
-            from db.servicenow_metadata import _normalize_instance_url
+            from db.engines.servicenow_metadata import _normalize_instance_url
             self.instance_url_input.setText(_normalize_instance_url(raw))
 
     def _on_auth_type_changed(self) -> None:
@@ -1091,7 +1091,7 @@ class ServiceNowEngineForm(BaseEngineForm):
 
     def get_data(self) -> dict[str, Any]:
         data = super().get_data()
-        from db.servicenow_metadata import _normalize_instance_url
+        from db.engines.servicenow_metadata import _normalize_instance_url
         auth_type = self.auth_type_combo.currentData() or "basic"
         data.update({
             "instance_url": _normalize_instance_url(self.instance_url_input.text().strip()),
@@ -1138,7 +1138,7 @@ class ServiceNowEngineForm(BaseEngineForm):
 
     def test_connection(self) -> tuple[bool, str]:
         try:
-            from db.servicenow_metadata import test_servicenow_connection
+            from db.engines.servicenow_metadata import test_servicenow_connection
             return test_servicenow_connection(self.get_data())
         except Exception as e:
             return False, str(e)
@@ -1302,7 +1302,7 @@ class ExcelEngineForm(BaseEngineForm):
             self.excel_preview_lbl.setToolTip("")
             return
         try:
-            from db.duckdb_manager import _discover_excel_sheets
+            from db.engines.duckdb_manager import _discover_excel_sheets
             sheets = _discover_excel_sheets(target)
         except Exception as exc:
             self.excel_preview_lbl.setText(str(exc))
