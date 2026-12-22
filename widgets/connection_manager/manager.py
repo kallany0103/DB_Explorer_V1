@@ -4,7 +4,7 @@ Package-native implementation used as the primary ConnectionManager entrypoint.
 """
 
 import traceback
-from PySide6.QtCore import Qt, QModelIndex, QTimer
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, Qt, QTimer
 from ui.icons import get_icon
 from PySide6.QtGui import QStandardItem
 from PySide6.QtWidgets import (
@@ -80,6 +80,9 @@ class ConnectionManager(QWidget):
         self._schema_tree_model = SchemaTreeModel(self)
         self._current_conn_id = None
         self._skip_expansion_restore = False
+        self._schema_reload_pending = 0
+        self._reset_hold = 0
+        self._reset_collapse_index = None
 
         self.init_ui()
         self.load_data()
@@ -330,7 +333,7 @@ class ConnectionManager(QWidget):
         if hasattr(db, "invalidate_uds_pool"):
             db.invalidate_uds_pool(conn_id)
 
-    def refresh_single_uds_data_source(self, conn_id, ds_id, collapse=False):
+    def refresh_single_uds_data_source(self, conn_id, ds_id, collapse=False, collapse_index=None):
         """Refresh/reconnect only the targeted UDS data source without reloading the whole UDS connection."""
         if conn_id is None or ds_id is None:
             return
@@ -367,7 +370,19 @@ class ConnectionManager(QWidget):
         _update_explorer_item()
 
         ds_label = ds_data.get("display_name") or ds_data.get("name") or "Data Source"
-        self.status.showMessage(f"Refreshing '{ds_label}'...", 3000)
+        reset_index = None
+        if collapse:
+            if collapse_index is not None and collapse_index.isValid():
+                reset_index = QPersistentModelIndex(collapse_index)
+            else:
+                source_index = self._find_schema_source_index(ds_id)
+                if source_index.isValid():
+                    reset_index = QPersistentModelIndex(source_index)
+            if reset_index is not None:
+                self._collapse_schema_subtree(reset_index)
+        self.status.showMessage(
+            f"{'Resetting' if collapse else 'Refreshing'} '{ds_label}'...", 3000
+        )
 
         # Spin the matching node in Database Schema if visible (QStandardItemModel only)
         schema_ds_item = None
@@ -406,7 +421,10 @@ class ConnectionManager(QWidget):
                         break
             if self._current_conn_id == conn_id:
                 self.schema_loader.populate_single_uds_data_source(conn_data, entry, collapse=collapse)
-            self.status.showMessage(f"Data Source '{ds_label}' refreshed.", 3000)
+                if reset_index is not None:
+                    self._collapse_schema_subtree(reset_index)
+            done_verb = "reset" if collapse else "refreshed"
+            self.status.showMessage(f"Data Source '{ds_label}' {done_verb}.", 3000)
 
         def _on_err(msg):
             if worker in self._active_schema_workers:
@@ -423,6 +441,9 @@ class ConnectionManager(QWidget):
         """Reload the Unified Views node from the persistent UDP DuckDB workspace."""
         conn_data = item_data.get("conn_data") or {}
         conn_id = conn_data.get("id") or self._current_conn_id
+        reset_index = QPersistentModelIndex(index) if collapse and index is not None and index.isValid() else None
+        if reset_index is not None:
+            self._collapse_schema_subtree(reset_index)
         if hasattr(self, "_schema_spinner"):
             self._schema_spinner.start(item)
         self.status.showMessage("Refreshing Unified Views...", 3000)
@@ -440,10 +461,13 @@ class ConnectionManager(QWidget):
             uds_model = getattr(self, "_schema_tree_model", None)
             if uds_model is not None and self.schema_tree.model() is uds_model:
                 uds_model._update_unified_views_in_place(conn_data, unified_views)
-                if not collapse and index.isValid():
+                if reset_index is not None:
+                    self._collapse_schema_subtree(reset_index)
+                elif index.isValid():
                     self.schema_tree.expand(index)
                 self.tree_helpers.update_schema_column_widths()
-            self.status.showMessage("Unified Views refreshed.", 3000)
+            done_verb = "reset" if collapse else "refreshed"
+            self.status.showMessage(f"Unified Views {done_verb}.", 3000)
 
         def _on_err(msg):
             if worker in self._active_schema_workers:
@@ -535,22 +559,25 @@ class ConnectionManager(QWidget):
     
     def _full_refresh(self, collapse=False):
         """Full refresh fallback - reloads entire Object Explorer."""
+        if collapse:
+            self._skip_expansion_restore = True
         self._save_tree_expansion_state()
         self._save_schema_tree_expansion_state(self._current_conn_id)
-        
+
+        self.load_data()
         if collapse:
             self.tree.collapseAll()
             self.schema_tree.collapseAll()
-        
-        self.load_data()
-        self._restore_tree_expansion_state()
-        self._restore_schema_tree_expansion_state(self._current_conn_id)
+            self._skip_expansion_restore = False
+        else:
+            self._restore_tree_expansion_state()
+            self._restore_schema_tree_expansion_state(self._current_conn_id)
         
         current_index = self.tree.currentIndex()
         if current_index.isValid():
-            self.item_clicked(current_index)
-                
-        self.status.showMessage("Object Explorer refreshed.", 3000)
+            self.item_clicked(current_index, skip_restore=collapse)
+
+        self.status.showMessage("Object Explorer refreshed." if not collapse else "Object Explorer reset.", 3000)
     
     def refresh_schema_tree_item(self, index, collapse=False):
         """Scoped refresh for schema tree items."""
@@ -577,7 +604,7 @@ class ConnectionManager(QWidget):
         if node_type == 'data_source':
             conn_id = item_data.get('connection_id') or self._current_conn_id
             ds_id = item_data.get('id')
-            self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
+            self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse, collapse_index=index)
             return
 
         if node_type == 'unified_views_root':
@@ -589,7 +616,7 @@ class ConnectionManager(QWidget):
             conn_id = ds_data.get('connection_id') or self._current_conn_id
             ds_id = ds_data.get('id')
             if conn_id is not None and ds_id is not None:
-                self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
+                self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse, collapse_index=index)
                 return
 
         def _spin_and_reload(target_index, target_item):
@@ -600,6 +627,18 @@ class ConnectionManager(QWidget):
             if target_item is not None:
                 self._schema_spinner.stop()
 
+        def _reload(target_index, target_item):
+            if collapse:
+                self._arm_tree_reset(target_index)
+            else:
+                self._clear_tree_reset()
+            try:
+                _spin_and_reload(target_index, target_item)
+            finally:
+                if collapse:
+                    self._release_tree_reset()
+
+        verb = "reset" if collapse else "refreshed"
         _GROUPS_THAT_REFRESH_PARENT = (
             'schema_group',
             'columns_group',
@@ -621,30 +660,21 @@ class ConnectionManager(QWidget):
                     parent_data = parent_item.data(Qt.ItemDataRole.UserRole) if parent_item else None
                     parent_label = parent_item.text() if parent_item else ""
                 if parent_data:
-                    self._skip_expansion_restore = collapse
-                    _spin_and_reload(parent_index, parent_item)
-                    if collapse:
-                        QTimer.singleShot(300, lambda: self.schema_tree.collapse(parent_index) if parent_index.isValid() else None)
-                        QTimer.singleShot(600, lambda: setattr(self, '_skip_expansion_restore', False))
-                    self.status.showMessage(f"Parent '{parent_label}' refreshed.", 3000)
+                    _reload(parent_index, parent_item)
+                    self.status.showMessage(f"Parent '{parent_label}' {verb}.", 3000)
                     return
 
-        self._skip_expansion_restore = collapse
-        _spin_and_reload(index, item)
-
-        if collapse and node_type not in _GROUPS_THAT_REFRESH_PARENT:
-            QTimer.singleShot(300, lambda: self.schema_tree.collapse(index) if index.isValid() else None)
-            QTimer.singleShot(600, lambda: setattr(self, '_skip_expansion_restore', False))
+        _reload(index, item)
 
         table_name = item_data.get('table_name', '')
         if table_name:
-            self.status.showMessage(f"Table '{display_name}' refreshed.", 3000)
+            self.status.showMessage(f"Table '{display_name}' {verb}.", 3000)
         elif node_type == 'schema':
-            self.status.showMessage(f"Schema '{display_name}' refreshed.", 3000)
+            self.status.showMessage(f"Schema '{display_name}' {verb}.", 3000)
         elif node_type == 'schema_group':
-            self.status.showMessage(f"Group '{display_name}' refreshed.", 3000)
+            self.status.showMessage(f"Group '{display_name}' {verb}.", 3000)
         else:
-            self.status.showMessage(f"Item '{display_name}' refreshed.", 3000)
+            self.status.showMessage(f"Item '{display_name}' {verb}.", 3000)
 
     def toggle_explorer_search(self):
         self.tree_helpers.toggle_explorer_search()
@@ -796,10 +826,88 @@ class ConnectionManager(QWidget):
 
     def _restore_schema_tree_expansion_state(self, conn_id=None):
         if self._skip_expansion_restore:
+            self._collapse_pending_reset()
             return
         target_id = conn_id or self._current_conn_id
         if target_id:
             self.tree_helpers.restore_schema_tree_expansion_state(target_id)
+
+    def _find_schema_source_index(self, ds_id):
+        """Return the schema-tree index for a Unified Data Plane data source."""
+        model = self.schema_tree.model() if hasattr(self, "schema_tree") else None
+        if model is None or ds_id is None:
+            return QModelIndex()
+        for row in range(model.rowCount()):
+            index = model.index(row, 0)
+            if index.data(Qt.ItemDataRole.UserRole + 1) == ds_id:
+                return index
+            item_data = index.data(Qt.ItemDataRole.UserRole) or {}
+            if isinstance(item_data, dict) and item_data.get("type") == "data_source" and item_data.get("id") == ds_id:
+                return index
+        return QModelIndex()
+
+    def _collapse_schema_subtree(self, index) -> None:
+        """Collapse *index* and every expanded descendant so the branch stays closed."""
+        if index is None:
+            return
+        resolved = QModelIndex(index) if isinstance(index, QPersistentModelIndex) else index
+        if resolved is None or not resolved.isValid():
+            return
+        tree = self.schema_tree
+        model = tree.model()
+        if model is None:
+            return
+        blocked = tree.blockSignals(True)
+        try:
+            def walk(parent):
+                for row in range(model.rowCount(parent)):
+                    child = model.index(row, 0, parent)
+                    if not child.isValid():
+                        continue
+                    if model.rowCount(child):
+                        walk(child)
+                    if tree.isExpanded(child):
+                        tree.collapse(child)
+
+            walk(resolved)
+        finally:
+            tree.blockSignals(blocked)
+        tree.collapse(resolved)
+
+    def _collapse_pending_reset(self) -> None:
+        target = self._reset_collapse_index
+        if target is not None:
+            self._collapse_schema_subtree(target)
+
+    def _clear_tree_reset(self) -> None:
+        self._skip_expansion_restore = False
+        self._reset_collapse_index = None
+
+    def _arm_tree_reset(self, index) -> None:
+        """Remember *index* and collapse it so a reload cannot restore its expansion."""
+        self._skip_expansion_restore = True
+        self._reset_hold += 1
+        if index is not None and index.isValid():
+            self._reset_collapse_index = QPersistentModelIndex(index)
+        else:
+            self._reset_collapse_index = None
+        self._collapse_pending_reset()
+
+    def _release_tree_reset(self) -> None:
+        self._reset_hold = max(0, self._reset_hold - 1)
+        self._collapse_pending_reset()
+        if self._reset_hold == 0 and self._schema_reload_pending <= 0:
+            self._clear_tree_reset()
+
+    def _begin_schema_reload(self) -> None:
+        self._schema_reload_pending += 1
+
+    def _finish_schema_reload(self) -> None:
+        self._schema_reload_pending = max(0, self._schema_reload_pending - 1)
+        if self._skip_expansion_restore:
+            self._collapse_pending_reset()
+            if self._reset_hold == 0 and self._schema_reload_pending == 0:
+                self._clear_tree_reset()
 
     def delete_connection(self, item):
         conn_data = item.data(Qt.ItemDataRole.UserRole)

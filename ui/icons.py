@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import os
-import sys
 from typing import Any, Optional, Union
-from PySide6.QtGui import QIcon, QPalette
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
 import qtawesome as qta
+
+from db import resource_path
 
 
 # --- Semantic Palette Constants ---
@@ -86,6 +89,36 @@ class AppIcons:
     SETTINGS = ("msc.gear", None)
 
 
+_SVG_ICON_MAP: dict[str, str] = {
+    "reset_tree": "assets/reset_tree.svg",
+}
+
+
+def _load_svg_icon(rel_path: str, color: str) -> QIcon:
+    """Load an SVG icon from assets/ and tint its stroke to *color*."""
+    abs_path = resource_path(rel_path)
+    if not os.path.exists(abs_path):
+        return QIcon()
+    try:
+        with open(abs_path, encoding="utf-8") as fh:
+            svg_text = fh.read().replace("#4b5563", color)
+        renderer = QSvgRenderer(QByteArray(svg_text.encode("utf-8")))
+        if not renderer.isValid():
+            return QIcon(abs_path)
+        icon = QIcon()
+        for size in (16, 24, 32):
+            pixmap = QPixmap(size, size)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            renderer.render(painter)
+            painter.end()
+            icon.addPixmap(pixmap)
+        return icon
+    except Exception:
+        return QIcon(abs_path)
+
+
 _icon_cache: dict[tuple[str, str], QIcon] = {}
 
 _FALLBACK_GLYPHS: dict[str, str] = {
@@ -111,7 +144,7 @@ _LEGACY_MAP: dict[str, str] = {
     "mdi.magnify": "msc.search",
     "mdi.refresh": "msc.sync",
     "mdi.sync": "msc.sync",
-    "mdi.arrow-collapse-all": "msc.collapse-all",
+    "mdi.arrow-collapse-all": "reset_tree",
     "mdi.database-cog": "msc.settings",
     "mdi.eye-plus": "msc.eye",
     "mdi.script-text-outline": "msc.file-code",
@@ -246,6 +279,13 @@ def get_icon(
     if not kwargs and cache_key in _icon_cache:
         return _icon_cache[cache_key]
 
+    svg_rel_path = _SVG_ICON_MAP.get(glyph_name)
+    if svg_rel_path:
+        icon = _load_svg_icon(svg_rel_path, resolved_color)
+        if not kwargs:
+            _icon_cache[cache_key] = icon
+        return icon
+
     try:
         icon = qta.icon(glyph_name, color=resolved_color, **kwargs)
     except Exception:
@@ -321,8 +361,7 @@ def get_database_icon(item_data: Any) -> QIcon:
 
     rel_path = _DB_ICON_MAP.get(code)
     if rel_path:
-        base_dir = getattr(sys, '_MEIPASS', os.path.abspath("."))
-        abs_path = os.path.join(base_dir, rel_path)
+        abs_path = resource_path(rel_path)
         if os.path.exists(abs_path):
             return QIcon(abs_path)
 
