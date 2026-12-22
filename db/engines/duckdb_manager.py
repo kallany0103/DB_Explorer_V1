@@ -825,7 +825,7 @@ class DuckDBManager:
             v_sql = uv.get("select_sql")
             if not v_name or not v_sql:
                 continue
-            v_schema = uv.get("schema_name") or "uds_views"
+            v_schema = uv.get("schema_name") or "main"
             try:
                 DuckDBManager.create_or_replace_unified_view(
                     uds_conn=conn,
@@ -1293,11 +1293,11 @@ class DuckDBManager:
         ]
 
     @staticmethod
-    def ensure_uds_views_schema(uds_conn: duckdb.DuckDBPyConnection, schema_name: str = "uds_views") -> None:
+    def ensure_uds_views_schema(uds_conn: duckdb.DuckDBPyConnection, schema_name: str = "main") -> None:
         """Create the target schema in the UDP DuckDB workspace if it does not exist."""
         from db.engines.unified_view_builder import quote_ident
 
-        target_schema = (schema_name or "uds_views").strip()
+        target_schema = (schema_name or "main").strip()
         if target_schema.lower() != "main":
             uds_conn.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_ident(target_schema)}")
 
@@ -1331,7 +1331,7 @@ class DuckDBManager:
         cleaned = (select_sql or "").strip().rstrip(";")
         if not cleaned:
             raise ValueError("SQL definition is empty.")
-        target_schema = (schema_name or "uds_views").strip()
+        target_schema = (schema_name or "main").strip()
         DuckDBManager.ensure_uds_views_schema(uds_conn, target_schema)
         kind = "TABLE" if is_cached else "VIEW"
         ddl = f"CREATE OR REPLACE {kind} {quote_ident(target_schema)}.{quote_ident(view_name)} AS\n{cleaned}"

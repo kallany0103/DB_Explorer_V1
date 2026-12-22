@@ -10,7 +10,7 @@ DEFAULT_ORACLE_SERVICE = "ORCL"
 
 # Metadata & workspace paths / schema names
 HIERARCHY_DB_RELPATH = "databases/hierarchy.db"
-DEFAULT_UDS_VIEWS_SCHEMA = "uds_views"
+DEFAULT_UDS_VIEWS_SCHEMA = "main"
 
 # Cloud PostgreSQL host suffixes that auto-enable SSL mode 'require'
 CLOUD_SSL_DOMAINS: tuple[str, ...] = (

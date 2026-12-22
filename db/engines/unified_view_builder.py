@@ -105,7 +105,7 @@ class UnifiedViewSpec:
     """Complete specification for generating a DuckDB Unified View."""
 
     view_name: str = "unified_view_1"
-    schema_name: str = "uds_views"
+    schema_name: str = "main"
     is_cached: bool = False
     nodes: list[SourceTableNode] = field(default_factory=list)
     joins: list[JoinEdge] = field(default_factory=list)
@@ -257,7 +257,7 @@ def build_create_view_sql(spec: UnifiedViewSpec) -> str:
     select_sql = build_select_sql(spec)
     if not select_sql:
         return ""
-    schema = quote_ident(spec.schema_name or "uds_views")
+    schema = quote_ident(spec.schema_name or "main")
     view = quote_ident(spec.view_name or "unified_view_1")
     kind = "TABLE" if spec.is_cached else "VIEW"
     return f"CREATE OR REPLACE {kind} {schema}.{view} AS\n{select_sql};"
