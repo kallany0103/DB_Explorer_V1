@@ -218,8 +218,17 @@ def open_help_url(main_window, url_string):
 
 
 def update_thread_pool_status(main_window):
-    active = main_window.thread_pool.activeThreadCount()
-    max_threads = main_window.thread_pool.maxThreadCount()
+    pools = [
+        pool
+        for pool in (
+            getattr(main_window, "thread_pool", None),
+            getattr(main_window, "schema_thread_pool", None),
+            getattr(main_window, "export_thread_pool", None),
+        )
+        if pool is not None
+    ]
+    active = sum(pool.activeThreadCount() for pool in pools)
+    max_threads = sum(pool.maxThreadCount() for pool in pools)
     main_window.thread_pool_status_label.setText(
         f"ThreadPool: {active} active of {max_threads}"
     )

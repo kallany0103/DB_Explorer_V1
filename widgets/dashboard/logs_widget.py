@@ -229,12 +229,17 @@ class LogsWidget(QWidget):
             return
 
         if self._worker and self._worker.isRunning():
-            self._worker.terminate()
-            self._worker.wait()
-            
-        self._worker = ServerLogsWorker(conn_data)
-        self._worker.finished.connect(self._on_server_logs_fetched)
-        self._worker.start()
+            try:
+                self._worker.finished.disconnect(self._on_server_logs_fetched)
+            except Exception:
+                pass
+            if not self._worker.wait(250):
+                self._worker.requestInterruption()
+
+        worker = ServerLogsWorker(conn_data)
+        self._worker = worker
+        worker.finished.connect(self._on_server_logs_fetched)
+        worker.start()
 
     def cleanup(self):
         """Wait for any active server logs fetch thread to finish before teardown."""

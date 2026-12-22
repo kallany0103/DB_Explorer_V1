@@ -28,8 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from db import resource_path
-from db.duckdb_manager import DuckDBManager, _discover_excel_sheets
-from db.oracle_utils import uses_oracle_client
+from db.engines.duckdb_manager import DuckDBManager
+from db.engines.oracle_utils import uses_oracle_client
 from ui.components import CompactButton, ToastNotification
 from ui.icons import get_icon
 from widgets.psql_tool.constants import _APP_DATA_DIR, _HISTORY_FILE, _STYLE
@@ -82,7 +82,7 @@ def _get_uds_data_sources(conn_data: dict[str, Any]) -> list[dict[str, Any]]:
     """Return configured UDS data sources for *conn_data*."""
     conn_id = conn_data.get("id")
     if conn_id:
-        from db.db_retrieval import get_data_sources_by_connection
+        from db.metadata.retrieval import get_data_sources_by_connection
 
         return get_data_sources_by_connection(conn_id)
     return conn_data.get("usf_data_sources") or []
@@ -122,92 +122,12 @@ _DISPLAY_TYPE_MAP: dict[str, str] = {
 
 def _build_databases_query(conn_data: dict[str, Any]) -> str:
     """Build the .databases SQL query mapping each mounted alias to its true source type."""
-    when_clauses: list[str] = []
-    for ds in _get_uds_data_sources(conn_data):
-        alias = DuckDBManager.sanitize_alias(
-            ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
-        )
-        raw_type = (ds.get("source_type") or ds.get("db_type") or "").upper()
-        display_type = _DISPLAY_TYPE_MAP.get(raw_type, raw_type.lower() if raw_type else "")
-        if alias and display_type:
-            esc_alias = DuckDBManager._escape_sql_literal(alias)
-            esc_type = DuckDBManager._escape_sql_literal(display_type)
-            when_clauses.append(f"WHEN '{esc_alias}' THEN '{esc_type}'")
-
-    fallback_expr = "CASE WHEN type = 'oracle_scanner' THEN 'oracle' ELSE type END"
-    type_expr = (
-        f"CASE database_name {' '.join(when_clauses)} ELSE {fallback_expr} END"
-        if when_clauses
-        else fallback_expr
-    )
-    return (
-        f"SELECT database_name AS source, {type_expr} AS type "
-        "FROM duckdb_databases() "
-        "WHERE NOT internal AND database_name != 'memory' ORDER BY database_name;"
-    )
+    return DuckDBManager.build_uds_sources_list_sql(_get_uds_data_sources(conn_data), _DISPLAY_TYPE_MAP)
 
 
 def _build_uds_init_sql(conn_data: dict[str, Any]) -> str:
     """Build startup SQL to attach all configured UDS sources."""
-    data_sources = _get_uds_data_sources(conn_data)
-    oracle_ext = DuckDBManager.resolve_uds_oracle_extension(data_sources)
-
-    lines: list[str] = []
-    for ds in data_sources:
-        alias = DuckDBManager.sanitize_alias(
-            ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
-        )
-        source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
-        sync_mode = (ds.get("sync_mode") or "live").lower()
-
-        if source_type in ("CSV", "FILE", "FLAT_FILE"):
-            lines.append(f"ATTACH ':memory:' AS \"{alias}\";")
-            opts = DuckDBManager._parse_source_options(ds)
-            all_varchar = bool(opts.get("all_varchar", False))
-            try:
-                csv_files = DuckDBManager._discover_csv_files(ds)
-            except FileNotFoundError:
-                csv_files = []
-            for orig_name, path_str in csv_files:
-                tbl_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_name)
-                escaped = path_str.replace("\\", "/").replace("'", "''")
-                if all_varchar:
-                    lines.append(
-                        f'CREATE OR REPLACE VIEW "{alias}"."main"."{tbl_name}" AS '
-                        f"SELECT {projection} FROM read_csv_auto('{escaped}', all_varchar=true);"
-                    )
-                else:
-                    lines.append(
-                        f'CREATE OR REPLACE VIEW "{alias}"."main"."{tbl_name}" AS '
-                        f"SELECT {projection} FROM read_csv_auto('{escaped}', all_varchar=false, sample_size=2048);"
-                    )
-        elif source_type in ("EXCEL", "XLSX"):
-            f_path = ds.get("file_path") or ds.get("db_path") or ""
-            if f_path and os.path.exists(f_path):
-                opts = DuckDBManager._parse_source_options(ds)
-                lines.append("INSTALL excel; LOAD excel;")
-                lines.append(f"ATTACH ':memory:' AS \"{alias}\";")
-                for orig_view, resolved_path, sheet_name in _discover_excel_sheets(f_path):
-                    view_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_view)
-                    esc_path = resolved_path.replace("\\", "/").replace("'", "''")
-                    esc_sheet = DuckDBManager._escape_sql_literal(sheet_name)
-                    lines.append(
-                        f'CREATE OR REPLACE VIEW "{alias}"."main"."{view_name}" AS '
-                        f"SELECT {projection} FROM read_xlsx('{esc_path}', sheet='{esc_sheet}', header=true);"
-                    )
-        elif source_type in ("ORACLE", "ORACLE_DB") and sync_mode == "cached":
-            lines.append(f'CREATE SCHEMA IF NOT EXISTS "{alias}";')
-        elif source_type == "SERVICENOW":
-            # Attached on-demand per query so dlt syncs never hit Windows file locks while idle.
-            continue
-        elif source_type == "SQLITE":
-            db_path = ds.get("db_path") or ds.get("file_path") or ""
-            if db_path and os.path.exists(db_path):
-                lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False))
-        else:
-            lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False, oracle_ext=oracle_ext))
-
-    return "\n".join([".bail off", ".mode trash", *lines, ".mode box", ".timer on"])
+    return DuckDBManager.build_uds_cli_init_sql(_get_uds_data_sources(conn_data))
 
 
 class USQLToolWidget(QWidget):

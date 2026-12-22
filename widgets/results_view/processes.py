@@ -1,7 +1,9 @@
-import datetime
-import sqlite3 as sqlite
-
-from db.db_connections import DB_FILE
+from db.metadata.processes import (
+    list_processes,
+    mark_process_error,
+    mark_process_finished,
+    record_process_started,
+)
 from PySide6.QtCore import Qt, QTimer, QSortFilterProxyModel
 from PySide6.QtGui import QColor, QPalette, QStandardItem, QStandardItemModel, QFont
 from PySide6.QtWidgets import (
@@ -298,93 +300,17 @@ def handle_process_started(manager, process_id, data):
                         break
 
     manager.switch_to_processes_view()
-
-    conn = sqlite.connect(DB_FILE)
-    cursor = conn.cursor()
-    if target_conn_id:
-        cursor.execute(
-            """
-            DELETE FROM usf_processes
-            WHERE status = 'Running'
-              AND server = (
-                  SELECT short_name FROM usf_connections WHERE id = ?
-               )
-            """,
-            (target_conn_id,),
-        )
-
-    cursor.execute(
-        """
-        INSERT OR REPLACE INTO usf_processes
-        (pid, process_name, type, status, server, object, time_taken, start_time, end_time, details)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            process_id,
-            data.get("process_name", ""),
-            data.get("type", ""),
-            "Running",
-            data.get("server", ""),
-            data.get("object", ""),
-            0.0,
-            datetime.datetime.now().strftime("%Y-%m-%d, %I:%M:%S %p"),
-            "",
-            data.get("details", ""),
-        ),
-    )
-    conn.commit()
-    conn.close()
-
+    record_process_started(process_id, data, target_conn_id=target_conn_id)
     _request_processes_refresh(manager)
 
 
 def handle_process_finished(manager, process_id, message, time_taken, row_count):
-    status = "Successful"
-    conn = sqlite.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        UPDATE usf_processes
-        SET status = ?, 
-            time_taken = ?, 
-            end_time = ?, 
-            details = CASE 
-                WHEN type LIKE '%Backup%' OR type LIKE '%Restore%' THEN details 
-                ELSE ? 
-            END
-        WHERE pid = ?
-        """,
-        (
-            status,
-            time_taken,
-            datetime.datetime.now().strftime("%Y-%m-%d, %I:%M:%S %p"),
-            message,
-            process_id,
-        ),
-    )
-    conn.commit()
-    conn.close()
+    mark_process_finished(process_id, message, time_taken)
     _request_processes_refresh(manager)
 
 
 def handle_process_error(manager, process_id, error_message):
-    conn = sqlite.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        UPDATE usf_processes
-        SET status = ?, end_time = ?, details = ?
-        WHERE pid = ?
-        """,
-        (
-            "Error",
-            datetime.datetime.now().strftime("%Y-%m-%d, %I:%M:%S %p"),
-            error_message,
-            process_id,
-        ),
-    )
-    conn.commit()
-    conn.close()
+    mark_process_error(process_id, error_message)
     _request_processes_refresh(manager)
 
 
@@ -405,19 +331,7 @@ def refresh_processes_view(manager):
     if not processes_view or not model:
         return
 
-    conn = sqlite.connect(DB_FILE)
-    cursor = conn.cursor()
-
-    cursor.execute(
-        """
-        SELECT pid, process_name, type, status, server, object, time_taken, start_time, end_time, details
-        FROM usf_processes
-        ORDER BY start_time DESC
-        """
-    )
-
-    data = cursor.fetchall()
-    conn.close()
+    data = list_processes()
 
     active_filter = getattr(current_tab, "process_status_filter", "ALL")
     status_counts = {key: 0 for key in manager.PROCESS_STATUS_META.keys()}
