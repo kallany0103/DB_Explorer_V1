@@ -208,10 +208,10 @@ class ExplorerMenuBuilder:
         act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item))
         menu.addAction(act)
 
-        # Terminal submenu — show only enabled terminal tools (not for UDP/CSV/EXCEL/SERVICENOW)
+        # Terminal submenu — show only enabled terminal tools (not for UDP/CSV/EXCEL/SERVICENOW/SQLITE)
         psql_on = is_feature_enabled(self.manager, "terminal_psql")
         sqlplus_on = is_feature_enabled(self.manager, "terminal_sqlplus")
-        if code not in ("UDP", "CSV", "EXCEL", "SERVICENOW") and (psql_on or sqlplus_on):
+        if code not in ("UDP", "CSV", "EXCEL", "SERVICENOW", "SQLITE") and (psql_on or sqlplus_on):
             term_sub = submenu(menu, "Terminal", "mdi.console")
 
             if psql_on:
@@ -333,12 +333,13 @@ class ExplorerMenuBuilder:
 
             return
 
-        menu.addSeparator()
-        
-        # Search Objects Dialog
-        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
-        act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
-        menu.addAction(act)
+        if code != "SQLITE":
+            menu.addSeparator()
+
+            # Search Objects Dialog
+            act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
+            act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
+            menu.addAction(act)
         
         if is_feature_enabled(self.manager, "erd_designer"):
             menu.addSeparator()
