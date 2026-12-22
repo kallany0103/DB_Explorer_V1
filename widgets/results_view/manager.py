@@ -26,7 +26,7 @@ from ui.constants import (
 )
 from ui.icons import AppIcons, get_icon
 
-from db.query_context import resolve_writable_table_context
+from db.inspection.query_context import resolve_writable_table_context
 from widgets.results_view.notifications import add_connection_event
 import widgets.results_view.clipboard as clipboard
 import widgets.results_view.output_tabs as output_tabs

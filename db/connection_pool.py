@@ -12,7 +12,9 @@ Benefits:
 - Automatic connection recycling and health checks
 """
 
+import json
 import os
+from pathlib import Path
 import threading
 import time
 import psycopg2
@@ -479,6 +481,7 @@ def close_all_pools():
         _oracle_connection_pools.clear()
 
     invalidate_uds_pool()
+    invalidate_flat_file_pool()
         
     logger.info("All connection pools closed")
 
@@ -588,7 +591,7 @@ def get_or_create_oracle_pool(conn_params: Dict,
         if pool_key not in _oracle_connection_pools:
             import oracledb as _oracledb  # noqa: PLC0415  lazy — must not move to top-level
 
-            from db.oracle_utils import get_last_thick_mode_error, init_oracle_thick_mode, uses_oracle_client
+            from db.engines.oracle_utils import get_last_thick_mode_error, init_oracle_thick_mode, uses_oracle_client
 
             client_dir = conn_params.get("oracle_client_dir")
             if uses_oracle_client(conn_params):
@@ -617,10 +620,10 @@ def get_or_create_oracle_pool(conn_params: Dict,
                     port = conn_params.get("port") or 1521
                     service_name = conn_params.get("service_name") or conn_params.get("database")
                     db_type = conn_params.get("oracle_db_type") or conn_params.get("database_type") or "service_name"
-                    from db.oracle_utils import build_oracle_dsn
+                    from db.engines.oracle_utils import build_oracle_dsn
                     dsn = build_oracle_dsn(host, port, service_name, db_type=db_type)
 
-            from db.oracle_utils import find_default_tns_admin_dir, get_oracle_auth_mode
+            from db.engines.oracle_utils import find_default_tns_admin_dir, get_oracle_auth_mode
             mode = get_oracle_auth_mode(conn_params.get("role"))
 
             pool_kwargs: Dict[str, Any] = {
@@ -653,6 +656,12 @@ def get_or_create_oracle_pool(conn_params: Dict,
 _uds_session_pools: Dict[Any, Dict[str, Any]] = {}
 _uds_pools_lock = threading.RLock()
 _uds_conn_locks: Dict[Any, threading.RLock] = {}
+UDP_FAILED_SOURCE_COOLDOWN_SEC = 30.0
+
+_flat_file_session_pools: Dict[Tuple[str, str], Dict[str, Any]] = {}
+_flat_file_pools_lock = threading.RLock()
+_CSV_EXTENSIONS = (".csv",)
+_EXCEL_EXTENSIONS = (".xlsx", ".xlsm")
 
 
 def _get_uds_conn_lock(conn_id: Any) -> threading.RLock:
@@ -666,7 +675,7 @@ def _get_uds_conn_lock(conn_id: Any) -> threading.RLock:
 
 def _uds_source_signature(ds: Dict[str, Any]) -> Tuple[Any, ...]:
     """Return a hashable signature of a UDS data source's connection config."""
-    from db.oracle_utils import uses_oracle_client
+    from db.engines.oracle_utils import uses_oracle_client
 
     opts = ds.get("options") if isinstance(ds.get("options"), dict) else ds.get("options_json") or ""
     use_client = uses_oracle_client(ds)
@@ -791,12 +800,12 @@ def get_pooled_uds_session(
     data_sources: list[Dict[str, Any]] | None = None,
 ) -> Tuple[Any, Dict[str, Dict[str, Any]]]:
     """Borrow a pooled UDS DuckDB session for *conn_data*, mounting any missing sources."""
-    from db.duckdb_manager import DuckDBManager
+    from db.engines.duckdb_manager import DuckDBManager
 
     conn_id = conn_data.get("id") if isinstance(conn_data, dict) else None
     if data_sources is None:
         if conn_id:
-            from db.db_retrieval import get_data_sources_by_connection
+            from db.metadata.retrieval import get_data_sources_by_connection
             data_sources = get_data_sources_by_connection(conn_id)
         else:
             data_sources = (conn_data or {}).get("usf_data_sources") or []
@@ -846,21 +855,40 @@ def get_pooled_uds_session(
         if entry is None:
             proxy, statuses = DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
             mounted: Dict[str, Tuple[Any, ...]] = {}
+            failed: Dict[str, Tuple[Tuple[Any, ...], float, Dict[str, Any]]] = {}
+            sn_verified: Dict[str, Tuple[Any, ...]] = {}
+            now = time.monotonic()
             for ds in data_sources:
                 alias = DuckDBManager.sanitize_alias(
                     ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
                 )
+                sig = _uds_source_signature(ds)
                 st_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+                st = statuses.get(alias, {})
                 if st_type == "SERVICENOW":
-                    if statuses.get(alias, {}).get("ok"):
+                    if st.get("ok"):
                         sn_aliases.append(alias)
-                elif statuses.get(alias, {}).get("ok"):
-                    mounted[alias] = _uds_source_signature(ds)
-            entry = {"proxy": proxy, "mounted": mounted, "oracle_ext": needed_oracle_ext}
+                        sn_verified[alias] = sig
+                    else:
+                        failed[alias] = (sig, now, st)
+                elif st.get("ok"):
+                    mounted[alias] = sig
+                else:
+                    failed[alias] = (sig, now, st)
+            entry = {
+                "proxy": proxy,
+                "mounted": mounted,
+                "failed": failed,
+                "sn_verified": sn_verified,
+                "oracle_ext": needed_oracle_ext,
+            }
             with _uds_pools_lock:
                 _uds_session_pools[conn_id] = entry
         else:
             proxy = entry["proxy"]
+            failed_map = entry.setdefault("failed", {})
+            sn_verified_map = entry.setdefault("sn_verified", {})
+            now = time.monotonic()
             session_ext = entry.get("oracle_ext") or needed_oracle_ext
             if entry.get("oracle_ext") is None and needed_oracle_ext is not None:
                 entry["oracle_ext"] = needed_oracle_ext
@@ -868,18 +896,192 @@ def get_pooled_uds_session(
                 alias = DuckDBManager.sanitize_alias(
                     ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
                 )
+                sig = _uds_source_signature(ds)
                 st_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+                prev_fail = failed_map.get(alias)
+                if (
+                    prev_fail is not None
+                    and prev_fail[0] == sig
+                    and (now - prev_fail[1]) < UDP_FAILED_SOURCE_COOLDOWN_SEC
+                ):
+                    statuses[alias] = dict(prev_fail[2])
+                    continue
                 if st_type == "SERVICENOW":
-                    st = DuckDBManager.mount_uds_source(proxy, ds, oracle_ext=session_ext)
+                    already_verified = sn_verified_map.get(alias) == sig
+                    st = DuckDBManager.mount_uds_source(
+                        proxy,
+                        ds,
+                        oracle_ext=session_ext,
+                        skip_sn_ping=already_verified,
+                    )
                     statuses[alias] = st
                     if st.get("ok"):
                         sn_aliases.append(alias)
+                        sn_verified_map[alias] = sig
+                        failed_map.pop(alias, None)
+                    else:
+                        failed_map[alias] = (sig, now, st)
                 elif alias not in entry["mounted"]:
                     st = DuckDBManager.mount_uds_source(proxy, ds, oracle_ext=session_ext)
                     statuses[alias] = st
                     if st.get("ok"):
-                        entry["mounted"][alias] = _uds_source_signature(ds)
+                        entry["mounted"][alias] = sig
+                        failed_map.pop(alias, None)
+                    else:
+                        failed_map[alias] = (sig, now, st)
                 else:
                     statuses[alias] = {"ok": True, "error": None, "mode": "Pooled", "latency_ms": 0.0}
 
         return PooledUDSConnection(proxy, conn_id, tuple(sn_aliases)), statuses
+
+
+# ==============================================================================
+# Flat-File (CSV / Excel) DuckDB Session Pool
+# ==============================================================================
+
+
+class PooledDuckDBConnection:
+    """Wrapper around a pooled in-memory DuckDB session whose close() keeps it alive."""
+
+    def __init__(self, proxy: Any) -> None:
+        self._proxy = proxy
+        self._closed = False
+        self._active_cursor: Any = None
+
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        raw_conn = getattr(self._proxy, "_conn", None)
+        if raw_conn is not None and hasattr(raw_conn, "cursor"):
+            cur = raw_conn.cursor(*args, **kwargs)
+            self._active_cursor = cur
+            return cur
+        return self._proxy.cursor(*args, **kwargs)
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self._proxy.execute(*args, **kwargs)
+
+    def interrupt(self) -> None:
+        cur = self._active_cursor
+        if cur is not None and hasattr(cur, "interrupt"):
+            try:
+                cur.interrupt()
+                return
+            except Exception:
+                pass
+        if hasattr(self._proxy, "interrupt"):
+            self._proxy.interrupt()
+
+    def close(self) -> None:
+        self._closed = True
+        self._active_cursor = None
+
+    def __enter__(self) -> "PooledDuckDBConnection":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._proxy, name)
+
+
+def _flat_file_snapshot(path_str: str, exts: Tuple[str, ...]) -> Tuple[Tuple[str, int, int], ...]:
+    """Return a (name, mtime_ns, size) tuple for all matching files at *path_str*."""
+    target = Path(path_str)
+    if not target.exists():
+        return ()
+    items = [target] if target.is_file() else sorted(target.iterdir())
+    snap: list[Tuple[str, int, int]] = []
+    for item in items:
+        if not item.is_file() or item.name.startswith("~$"):
+            continue
+        if item.suffix.lower() not in exts:
+            continue
+        try:
+            st = item.stat()
+        except OSError:
+            continue
+        snap.append((item.name, st.st_mtime_ns, st.st_size))
+    return tuple(snap)
+
+
+def _get_pooled_flat_file_session(
+    kind: str,
+    path_str: str,
+    exts: Tuple[str, ...],
+    factory: Any,
+    options: Dict[str, Any] | None = None,
+) -> PooledDuckDBConnection:
+    resolved = str(Path(path_str).resolve())
+    opts_dict = options if isinstance(options, dict) else {}
+    opts_sig = json.dumps(opts_dict, sort_keys=True, default=str) if opts_dict else ""
+    pool_key = (kind, resolved)
+    snapshot = _flat_file_snapshot(resolved, exts)
+
+    with _flat_file_pools_lock:
+        entry = _flat_file_session_pools.get(pool_key)
+        if entry is not None:
+            healthy = entry["snapshot"] == snapshot and entry.get("opts_sig", "") == opts_sig
+            if healthy:
+                try:
+                    entry["proxy"].execute("SELECT 1").fetchone()
+                except Exception:
+                    healthy = False
+            if healthy:
+                return PooledDuckDBConnection(entry["proxy"])
+            _flat_file_session_pools.pop(pool_key, None)
+            try:
+                entry["proxy"].close()
+            except Exception:
+                pass
+
+        proxy = factory(resolved, options=opts_dict) if opts_dict else factory(resolved)
+        _flat_file_session_pools[pool_key] = {
+            "proxy": proxy,
+            "snapshot": snapshot,
+            "opts_sig": opts_sig,
+        }
+        return PooledDuckDBConnection(proxy)
+
+
+def get_pooled_csv_session(
+    path_str: str,
+    options: Dict[str, Any] | None = None,
+) -> PooledDuckDBConnection:
+    """Return a pooled DuckDB session for a CSV file or folder, auto-reloading on file changes."""
+    from db.engines.duckdb_manager import DuckDBManager
+
+    return _get_pooled_flat_file_session(
+        "CSV", path_str, _CSV_EXTENSIONS, DuckDBManager.create_csv_session, options=options
+    )
+
+
+def get_pooled_excel_session(
+    path_str: str,
+    options: Dict[str, Any] | None = None,
+) -> PooledDuckDBConnection:
+    """Return a pooled DuckDB session for an Excel file or folder, auto-reloading on file changes."""
+    from db.engines.duckdb_manager import DuckDBManager
+
+    return _get_pooled_flat_file_session(
+        "EXCEL", path_str, _EXCEL_EXTENSIONS, DuckDBManager.create_excel_session, options=options
+    )
+
+
+def invalidate_flat_file_pool(path_str: str | None = None) -> bool:
+    """Close and evict cached CSV/Excel DuckDB session(s) for *path_str* (or all if None)."""
+    target = str(Path(path_str).resolve()) if path_str else None
+    with _flat_file_pools_lock:
+        if target is None:
+            entries = list(_flat_file_session_pools.values())
+            _flat_file_session_pools.clear()
+        else:
+            entries = []
+            for key in [k for k in _flat_file_session_pools if k[1] == target]:
+                entries.append(_flat_file_session_pools.pop(key))
+
+    for entry in entries:
+        try:
+            entry["proxy"].close()
+        except Exception:
+            pass
+    return bool(entries)

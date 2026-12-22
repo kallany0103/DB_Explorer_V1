@@ -1,16 +1,18 @@
 import os
 import sqlite3 as sqlite
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 from db.db_connections import DB_FILE
 import db
-from db.schema_retrieval import _subprocess_fetch_servicenow_schema
+from db.catalog import oracle_queries, pg_queries, sqlite_queries
+from db.inspection.schema_retrieval import _subprocess_fetch_servicenow_schema
 
 
 class SchemaWorkerSignals(QObject):
     finished = Signal(object)
     error = Signal(object)
+    source_loaded = Signal(object)
 
 
 class SQLiteSchemaWorker(QRunnable):
@@ -32,12 +34,7 @@ class SQLiteSchemaWorker(QRunnable):
         try:
             conn = sqlite.connect(db_path)
             cursor = conn.cursor()
-            cursor.execute(
-                "SELECT name, type FROM sqlite_master "
-                "WHERE type IN ('table', 'view') "
-                "AND name NOT LIKE 'sqlite_%' "
-                "ORDER BY type, name;"
-            )
+            cursor.execute(sqlite_queries.LIST_TABLES_AND_VIEWS)
             rows = cursor.fetchall()
             try:
                 self.signals.finished.emit({"conn_data": self.conn_data, "rows": rows})
@@ -86,12 +83,7 @@ class PostgresSchemaWorker(QRunnable):
                 return
 
             cursor = conn.cursor()
-            cursor.execute(
-                "SELECT nspname FROM pg_namespace "
-                "WHERE nspname NOT LIKE 'pg_%%' "
-                "AND nspname != 'information_schema' "
-                "ORDER BY nspname;"
-            )
+            cursor.execute(pg_queries.LIST_USER_SCHEMA_NAMES)
             schemas = [row[0] for row in cursor.fetchall()]
             if self._canceled:
                 return
@@ -134,10 +126,18 @@ class CsvSchemaWorker(QRunnable):
             return
 
         try:
-            csv_files = [f for f in os.listdir(folder_path) if f.lower().endswith(".csv")]
-            csv_files.sort()
+            schema = db.get_csv_schema(self.conn_data)
+            csv_files = (
+                sorted(schema.keys())
+                if schema
+                else sorted(f for f in os.listdir(folder_path) if f.lower().endswith(".csv"))
+            )
             try:
-                self.signals.finished.emit({"conn_data": self.conn_data, "files": csv_files})
+                self.signals.finished.emit({
+                    "conn_data": self.conn_data,
+                    "files": csv_files,
+                    "schema": schema,
+                })
             except RuntimeError:
                 pass
         except Exception as exc:
@@ -193,7 +193,7 @@ class ServiceNowSchemaWorker(QRunnable):
         if self._canceled:
             return
         try:
-            from db.servicenow_metadata import fetch_servicenow_tables
+            from db.engines.servicenow_metadata import fetch_servicenow_tables
             raw_tables = fetch_servicenow_tables(self.conn_data)
             if self._canceled:
                 return
@@ -350,16 +350,27 @@ class ServiceNowTableDetailsWorker(QRunnable):
 
     def run(self):
         try:
-            from db.servicenow_metadata import fetch_servicenow_columns
+            from db.engines.servicenow_metadata import fetch_servicenow_columns
             cols = fetch_servicenow_columns(self.conn_data, self.table_name)
             columns = [c["name"] for c in cols] if cols else []
+            col_details = cols if cols else []
             if not columns:
                 conn = db.create_servicenow_connection(self.conn_data)
                 if conn:
                     try:
                         cursor = conn.cursor()
-                        cursor.execute(f"PRAGMA table_info('{self.table_name}')")
-                        columns = [col[1] for col in cursor.fetchall()]
+                        cursor.execute(sqlite_queries.pragma_table_info(self.table_name))
+                        rows = cursor.fetchall()
+                        columns = [row[1] for row in rows]
+                        col_details = [
+                            {
+                                "name": row[1],
+                                "label": row[1],
+                                "type": str(row[2] or "") if len(row) > 2 else "",
+                                "pk": bool(row[5]) if len(row) > 5 else False,
+                            }
+                            for row in rows
+                        ]
                     except Exception:
                         pass
                     finally:
@@ -371,7 +382,7 @@ class ServiceNowTableDetailsWorker(QRunnable):
                         "conn_data": self.conn_data,
                         "table_name": self.table_name,
                         "columns": columns,
-                        "column_details": cols if cols else [{"name": c, "label": c, "type": ""} for c in columns],
+                        "column_details": col_details,
                     }
                 )
             except RuntimeError:
@@ -395,7 +406,7 @@ class ServiceNowSyncWorker(QRunnable):
 
     def run(self):
         try:
-            from db.servicenow_dlt import sync_servicenow_table
+            from db.engines.servicenow_dlt import sync_servicenow_table
             db_path = sync_servicenow_table(self.conn_data, self.table_name, limit=self.limit)
             try:
                 self.signals.finished.emit({
@@ -451,12 +462,7 @@ class OracleSchemaWorker(QRunnable):
                 return
 
             cursor = conn.cursor()
-            placeholders = ",".join(f"'{t}'" for t in self._OBJECT_TYPES)
-            cursor.execute(
-                f"SELECT DISTINCT owner FROM all_objects "
-                f"WHERE object_type IN ({placeholders}) "
-                f"ORDER BY owner"
-            )
+            cursor.execute(oracle_queries.list_owners_for_object_types(self._OBJECT_TYPES))
             schemas = [row[0] for row in cursor.fetchall()]
 
             try:
@@ -478,7 +484,7 @@ class OracleSchemaWorker(QRunnable):
 
 def _build_uds_ds_entry(ds: dict, catalog: dict, status_info: dict) -> dict:
     """Build a normalized schema-tree entry dict for a single UDS data source."""
-    from db.duckdb_manager import DuckDBManager
+    from db.engines.duckdb_manager import DuckDBManager
 
     sys_schemas = {"information_schema", "pg_catalog", "system", "temp"}
     alias = DuckDBManager.sanitize_alias(
@@ -569,12 +575,7 @@ def _fetch_live_pg_objects(ds: dict) -> list[tuple[str, str, str]]:
         return []
     try:
         cur = pg_conn.cursor()
-        cur.execute(
-            "SELECT table_schema::text, table_name::text, table_type::text "
-            "FROM information_schema.tables "
-            "WHERE table_type IN ('BASE TABLE', 'VIEW') "
-            "ORDER BY table_schema, table_name"
-        )
+        cur.execute(pg_queries.LIST_TABLES_AND_VIEWS_SIMPLE)
         return [
             (str(s), str(t), "VIEW" if str(tt).upper() == "VIEW" else "TABLE")
             for s, t, tt in cur.fetchall()
@@ -597,7 +598,7 @@ def _resolve_selected_view_keys(ds: dict, source_type: str) -> set[tuple[str, st
                 if obj_type == "VIEW"
             }
         if source_type in ("ORACLE", "ORACLE_DB"):
-            from db.duckdb_manager import DuckDBManager
+            from db.engines.duckdb_manager import DuckDBManager
 
             ora_objs = DuckDBManager.list_uds_oracle_objects(ds, hide_sys=False)
             return {
@@ -613,7 +614,7 @@ def _resolve_selected_view_keys(ds: dict, source_type: str) -> set[tuple[str, st
 
 def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
     """Connect and introspect a single UDS data source (live or cached)."""
-    from db.duckdb_manager import DuckDBManager
+    from db.engines.duckdb_manager import DuckDBManager
 
     sync_mode = (ds.get("sync_mode") or "live").lower()
     selected = ds.get("selected_tables") or []
@@ -772,7 +773,7 @@ class UDSSchemaWorker(QRunnable):
             return
         uds_conn = None
         try:
-            from db.duckdb_manager import DuckDBManager
+            from db.engines.duckdb_manager import DuckDBManager
 
             conn_id = self.conn_data.get("id")
             raw_data_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
@@ -784,23 +785,36 @@ class UDSSchemaWorker(QRunnable):
             entries_by_id: dict[int, dict] = {}
 
             if live_sources:
-                with ThreadPoolExecutor(max_workers=min(4, len(live_sources))) as pool:
+                pool = ThreadPoolExecutor(max_workers=min(4, len(live_sources)))
+                try:
                     futures = {pool.submit(_load_single_uds_source_entry, self.conn_data, ds): ds for ds in live_sources}
-                    for fut, ds in futures.items():
+                    for fut in as_completed(futures):
                         if self._canceled:
+                            pool.shutdown(wait=False, cancel_futures=True)
                             return
+                        ds = futures[fut]
                         try:
-                            entries_by_id[id(ds)] = fut.result(timeout=30)
+                            entry = fut.result(timeout=30)
                         except Exception as ds_exc:
                             ds_copy = dict(ds)
                             ds_copy["is_healthy"] = False
                             ds_copy["health_error"] = f"Timed out or failed: {ds_exc}"
                             ds_copy["mode_label"] = "Error"
-                            entries_by_id[id(ds)] = {
+                            entry = {
                                 "ds_data": ds_copy,
                                 "schemas": {},
                                 "foreign_tables": [],
                             }
+                        entries_by_id[id(ds)] = entry
+                        try:
+                            self.signals.source_loaded.emit({
+                                "conn_data": self.conn_data,
+                                "entry": entry,
+                            })
+                        except RuntimeError:
+                            pass
+                finally:
+                    pool.shutdown(wait=not self._canceled, cancel_futures=self._canceled)
 
             unified_views = []
             seen_uv: set[tuple[str, str]] = set()
@@ -815,11 +829,21 @@ class UDSSchemaWorker(QRunnable):
                 uds_conn, statuses = DuckDBManager.create_uds_session(self.conn_data, data_sources=cached_sources)
                 catalog = DuckDBManager.list_uds_catalog(uds_conn, hide_system=False)
                 for ds in cached_sources:
+                    if self._canceled:
+                        return
                     alias = DuckDBManager.sanitize_alias(
                         ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
                     )
                     st = statuses.get(alias, {"ok": False, "error": "Not mounted", "mode": "Error"})
-                    entries_by_id[id(ds)] = _build_uds_ds_entry(ds, catalog, st)
+                    entry = _build_uds_ds_entry(ds, catalog, st)
+                    entries_by_id[id(ds)] = entry
+                    try:
+                        self.signals.source_loaded.emit({
+                            "conn_data": self.conn_data,
+                            "entry": entry,
+                        })
+                    except RuntimeError:
+                        pass
                 attached_aliases = {
                     DuckDBManager.sanitize_alias(
                         d.get("alias") or d.get("short_name") or d.get("source_name") or d.get("name") or "source"
@@ -907,7 +931,7 @@ class ImportConnectionsWorker(QRunnable):
 
     def run(self):
         try:
-            from db.connection_import import import_connections_hierarchy
+            from db.metadata.connection_import import import_connections_hierarchy
 
             hierarchy_data = import_connections_hierarchy(self.data, db_file=DB_FILE)
             self.signals.finished.emit(hierarchy_data)

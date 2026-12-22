@@ -6,7 +6,7 @@ import logging
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import duckdb
-from db.duckdb_manager import DuckDBManager
+from db.engines.duckdb_manager import DuckDBManager
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +216,7 @@ def _build_dlt_source(
     """Constructs a declarative dlt REST API source for ServiceNow."""
     from dlt.sources.rest_api import rest_api_source
     from dlt.sources.helpers.rest_client.auth import HttpBasicAuth, BearerTokenAuth
-    from db.servicenow_metadata import (
+    from db.engines.servicenow_metadata import (
         _normalize_instance_url,
         _fetch_oauth_token,
         build_table_api_url,
@@ -302,7 +302,7 @@ def sync_servicenow_table(
 
     batch_limit = int(conn_data.get("page_size") or limit)
 
-    from db.servicenow_metadata import fetch_servicenow_columns
+    from db.engines.servicenow_metadata import fetch_servicenow_columns
     cols = fetch_servicenow_columns(conn_data, table_name)
     column_hints: Dict[str, Dict[str, str]] = {}
     if not cols:

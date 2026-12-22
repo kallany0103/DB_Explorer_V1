@@ -8,6 +8,7 @@ import db
 from .stats_tab import StatisticsTab
 import workers.inspector_stats as inspector_stats
 from ui.components import SecondaryButton
+from workers.task_runner import run_task
 
 
 
@@ -57,27 +58,42 @@ class ObjectStatisticsDialog(QDialog):
             return
 
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        conn = None
-        try:
-            conn = self.manager.connection_actions.get_connection(self.item_data)
-            if not conn and self.db_type == 'sqlite':
-                conn_data = self.item_data.get('conn_data') or self.item_data
-                conn = db.create_sqlite_connection(conn_data.get('db_path'))
-            if not conn:
-                raise ConnectionError(f"Failed to connect to {self.db_type} database.")
-            cursor = conn.cursor()
+        item_data = dict(self.item_data)
+        conn_data = dict(item_data.get('conn_data') or item_data)
+        db_type = self.db_type
+        obj_name = self.obj_name
 
-            result = inspector_stats.fetch_statistics_results(cursor, self.item_data, self.obj_name)
-            first = True
-            for item in result.get("stats", []):
-                self.stats_view.display_data(item["columns"], item["rows"], append=not first)
-                first = False
-            if not result.get("stats"):
+        def _fetch():
+            conn = None
+            try:
+                if db_type == 'sqlite':
+                    conn = db.create_sqlite_connection(conn_data.get('db_path'))
+                else:
+                    pg_conn_data = {key: conn_data.get(key) for key in ('host', 'port', 'database', 'user', 'password')}
+                    conn = db.create_postgres_connection(**pg_conn_data)
+                if not conn:
+                    raise ConnectionError(f"Failed to connect to {db_type} database.")
+                cursor = conn.cursor()
+                return inspector_stats.fetch_statistics_results(cursor, item_data, obj_name)
+            finally:
+                if conn:
+                    conn.close()
+
+        def _on_success(result):
+            QApplication.restoreOverrideCursor()
+            stats = result.get("stats") or []
+            for idx, item in enumerate(stats):
+                self.stats_view.display_data(item["columns"], item["rows"], append=(idx > 0))
+            if not stats:
                 self.stats_view.display_data([], [])
 
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to load statistics:\n{e}")
-        finally:
-            if conn:
-                conn.close()
+        def _on_error(err):
             QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Error", f"Failed to load statistics:\n{err}")
+
+        run_task(
+            _fetch,
+            on_success=_on_success,
+            on_error=_on_error,
+            parent=self,
+        )

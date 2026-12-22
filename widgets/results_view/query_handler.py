@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QSortFilterProxyModel
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QLabel, QLineEdit, QPushButton, QStackedWidget, QTextEdit, QWidget
 
-from db.query_context import resolve_writable_table_context
+from db.inspection.query_context import resolve_writable_table_context
 from ui.constants import DEFAULT_RESULT_CHUNK_PROFILES
 from ui.messages_style import format_elapsed_time_hms
 from widgets.results_view.dbms_output import append_dbms_output
@@ -439,10 +439,11 @@ def handle_query_result(
         output_container = table_view.parentWidget()
         banner = output_container.findChild(QFrame, "readonly_banner") if output_container else None
         if banner:
-            if not output_state["is_editable"] and output_state.get("readonly_reason"):
+            if not output_state["is_editable"]:
+                reason = output_state.get("readonly_reason") or "This result set does not support inline editing"
                 label = banner.findChild(QLabel, "readonly_banner_label")
                 if label:
-                    label.setText(f"Read-Only: {output_state['readonly_reason']}. Editing is disabled.")
+                    label.setText(f"Read-Only: {reason}.")
                 banner.show()
             else:
                 banner.hide()

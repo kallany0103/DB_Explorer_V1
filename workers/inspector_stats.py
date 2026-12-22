@@ -3,6 +3,8 @@
 
 import os
 
+from db.catalog import sqlite_queries
+
 from db.connectors import is_oracle as is_oracle_code, normalize_connector_code
 import db.catalog.pg_queries as pg_queries
 import db.catalog.oracle_queries as oracle_queries
@@ -207,7 +209,7 @@ def _fetch_sqlite_pragmas(cursor) -> dict:
     }
     for pragma_name in ("page_size", "page_count", "freelist_count", "encoding", "journal_mode"):
         try:
-            cursor.execute(f"PRAGMA {pragma_name}")
+            cursor.execute(sqlite_queries.pragma_value(pragma_name))
             row = cursor.fetchone()
             if row:
                 res[pragma_name] = str(row[0]).upper() if pragma_name == "journal_mode" else row[0]
@@ -220,20 +222,20 @@ def _fetch_sqlite_db_stats(cursor, db_path: str | None, pragmas: dict) -> dict:
     """Gather overall database statistics for SQLite connection node."""
     tbl_count, view_count, idx_count, auto_vac, user_ver = 0, 0, 0, "NONE", 0
     try:
-        cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        cursor.execute(sqlite_queries.COUNT_TABLES)
         r = cursor.fetchone()
         tbl_count = r[0] if r else 0
-        cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='view'")
+        cursor.execute(sqlite_queries.COUNT_VIEWS)
         r = cursor.fetchone()
         view_count = r[0] if r else 0
-        cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'")
+        cursor.execute(sqlite_queries.COUNT_INDEXES)
         r = cursor.fetchone()
         idx_count = r[0] if r else 0
-        cursor.execute("PRAGMA auto_vacuum")
+        cursor.execute(sqlite_queries.PRAGMA_AUTO_VACUUM)
         r = cursor.fetchone()
         if r:
             auto_vac = {0: "NONE", 1: "FULL", 2: "INCREMENTAL"}.get(r[0], str(r[0]))
-        cursor.execute("PRAGMA user_version")
+        cursor.execute(sqlite_queries.PRAGMA_USER_VERSION)
         r = cursor.fetchone()
         user_ver = r[0] if r else 0
     except Exception:
@@ -264,17 +266,16 @@ def _fetch_sqlite_table_stats(cursor, table_name: str, db_path: str | None, prag
     """Gather table-level statistics for a SQLite table or view."""
     is_view = False
     try:
-        cursor.execute("SELECT type FROM sqlite_master WHERE name = ?", (table_name,))
+        cursor.execute(sqlite_queries.GET_OBJECT_TYPE, (table_name,))
         r = cursor.fetchone()
         is_view = bool(r and r[0] == "view")
     except Exception:
         pass
 
-    safe_tbl = str(table_name).replace('"', '""')
     row_count = "N/A"
     if not is_view:
         try:
-            cursor.execute(f'SELECT count(*) FROM "{safe_tbl}"')
+            cursor.execute(sqlite_queries.count_rows(table_name))
             r = cursor.fetchone()
             row_count = r[0] if r else 0
         except Exception:
@@ -282,7 +283,7 @@ def _fetch_sqlite_table_stats(cursor, table_name: str, db_path: str | None, prag
 
     cols_count, pk_cols = 0, []
     try:
-        cursor.execute(f'PRAGMA table_info("{safe_tbl}")')
+        cursor.execute(sqlite_queries.pragma_table_info(table_name))
         c_rows = cursor.fetchall()
         cols_count = len(c_rows)
         pk_cols = [str(r[1]) for r in c_rows if r[5]]
@@ -291,9 +292,9 @@ def _fetch_sqlite_table_stats(cursor, table_name: str, db_path: str | None, prag
 
     idx_count, fk_count = 0, 0
     try:
-        cursor.execute(f'PRAGMA index_list("{safe_tbl}")')
+        cursor.execute(sqlite_queries.pragma_index_list(table_name))
         idx_count = len(cursor.fetchall())
-        cursor.execute(f'PRAGMA foreign_key_list("{safe_tbl}")')
+        cursor.execute(sqlite_queries.pragma_foreign_key_list(table_name))
         fk_count = len(set(r[0] for r in cursor.fetchall()))
     except Exception:
         pass

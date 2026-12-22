@@ -78,7 +78,7 @@ from widgets.worksheet.utils import renumber_tabs as renumber_tabs_action, handl
 from widgets.app_shell.file_ops import open_find_dialog as open_find_dialog_action
 from widgets.worksheet.toolbar_actions import build_worksheet_toolbar_actions
 
-_detect_db_code = import_feature_symbol("object_describe", "db.object_describe", "_detect_db_code")
+_detect_db_code = import_feature_symbol("object_describe", "db.inspection.object_describe", "_detect_db_code")
 
 logger = logging.getLogger(__name__)
 

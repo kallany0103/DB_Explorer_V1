@@ -4,10 +4,10 @@ import sqlglot
 from sqlglot import exp
 
 from db.connectors import is_flat_file, is_oracle, is_postgres, normalize_connector_code
-from db.duckdb_manager import DuckDBManager
-from db.query_context import resolve_writable_table_context
-from db.servicenow_metadata import fetch_servicenow_columns
-from db.type_utils import normalize_type
+from db.engines.duckdb_manager import DuckDBManager
+from db.inspection.query_context import resolve_writable_table_context
+from db.engines.servicenow_metadata import fetch_servicenow_columns
+from db.inspection.type_utils import normalize_type
 
 
 PG_COMMON_OID_MAP = {
@@ -231,8 +231,8 @@ def _resolve_sqlite_column_specs(conn, query, description):
 
 
 def _resolve_oracle_column_specs(conn, query, description):
-    from db.query_describe import _format_oracle_type
-    from db.query_context import resolve_writable_table_context
+    from db.inspection.query_describe import _format_oracle_type
+    from db.inspection.query_context import resolve_writable_table_context
 
     specs = []
     for desc in description:

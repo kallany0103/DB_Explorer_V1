@@ -195,7 +195,7 @@ def _fetch_db_words(conn_data):
 
         elif code == "SERVICENOW":
             try:
-                from db.servicenow_metadata import fetch_servicenow_tables
+                from db.engines.servicenow_metadata import fetch_servicenow_tables
                 raw = fetch_servicenow_tables(conn_data)
                 return [], [t[0] for t in raw], {}, {}
             except Exception as e:
@@ -360,7 +360,7 @@ def fetch_columns(conn_data, table_name):
 
         elif code == "SERVICENOW":
             try:
-                from db.servicenow_metadata import fetch_servicenow_columns
+                from db.engines.servicenow_metadata import fetch_servicenow_columns
                 cols = fetch_servicenow_columns(conn_data, table_name)
                 return [c["name"] for c in cols]
             except Exception:

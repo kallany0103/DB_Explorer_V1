@@ -30,7 +30,7 @@ from ui.icons import AppIcons, get_icon
 from ui.components import LoadingOverlay, SecondaryButton, SearchBox
 from ui.dialog_utils import fit_dialog_to_screen
 from workers.workers import WorkerThread
-from db.object_describe import describe_database_object
+from db.inspection.object_describe import describe_database_object
 from dialogs.tools.query_describe_dialog import DescribeHighlighter
 from widgets.results_view.output_tabs import FlatSelectionDelegate
 

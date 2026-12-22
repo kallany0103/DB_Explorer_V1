@@ -265,9 +265,9 @@ def get_servicenow_schema(conn_info, table_name=None):
     """
     Retrieves metadata for ServiceNow tables using REST metadata and local DuckDB cache.
     """
-    from db.servicenow_metadata import fetch_servicenow_tables, fetch_servicenow_columns
-    from db.servicenow_dlt import get_synced_tables
-    from db.duckdb_manager import DuckDBManager
+    from db.engines.servicenow_metadata import fetch_servicenow_tables, fetch_servicenow_columns
+    from db.engines.servicenow_dlt import get_synced_tables
+    from db.engines.duckdb_manager import DuckDBManager
 
     schema_data = {}
     target_tables = [table_name] if table_name else []

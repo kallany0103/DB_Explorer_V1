@@ -4,8 +4,28 @@ import time
 import uuid
 
 import db
-from db.connectors import is_oracle, is_postgres, normalize_connector_code
+from db.connectors import is_postgres, normalize_connector_code
+from db.inspection.ddl_builders import (
+    build_drop_extension_sql,
+    build_drop_fdw_sql,
+    build_drop_language_sql,
+    build_drop_routine_sql,
+    build_drop_schema_sql,
+    build_drop_sequence_sql,
+    build_drop_server_sql,
+    build_drop_user_mapping_sql,
+    build_truncate_table_sql,
+)
+from db.inspection.introspection import build_count_rows_sql, format_uds_qualified_name
+from db.inspection.query_builders import (
+    build_curated_select_template,
+    build_export_select_query,
+    build_open_table_query,
+    build_select_all_template,
+    build_table_rows_query,
+)
 from ui.icons import get_icon
+from workers.task_runner import run_task
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QStandardItem
 from PySide6.QtWidgets import (
@@ -91,6 +111,33 @@ class ConnectionActions:
         dlg = SchemaDiffDialog(self.manager)
         dlg.exec()
 
+    def _run_ddl_action(self, db_type: str, conn_data: dict, sql: str, on_success, error_prefix: str) -> None:
+        """Open a DB connection, execute DDL, commit, and close off the GUI thread."""
+        def _exec():
+            if db_type == 'oracle':
+                conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+            elif db_type == 'sqlite':
+                conn = db.create_sqlite_connection(conn_data.get('db_path'))
+            else:
+                conn = db.create_postgres_connection(conn_data)
+            if not conn:
+                raise ConnectionError("Failed to establish database connection.")
+            try:
+                cursor = conn.cursor()
+                cursor.execute(sql)
+                conn.commit()
+                cursor.close()
+            finally:
+                conn.close()
+
+        run_task(
+            _exec,
+            on_success=lambda _res: on_success(),
+            on_error=lambda err: QMessageBox.critical(self.manager, "Error", f"{error_prefix}:\n{err}"),
+            thread_pool=getattr(self.manager, "thread_pool", None),
+            parent=self.manager,
+        )
+
     def get_connection(self, item_data):
         """Returns a database connection based on db_type."""
         db_type = normalize_connector_code(item_data.get('db_type'))
@@ -105,10 +152,7 @@ class ConnectionActions:
     @staticmethod
     def _format_uds_qualified_name(item_data: dict) -> str | None:
         """Return a dot-separated double-quoted UDS table reference, or None."""
-        qualified_name = item_data.get("qualified_name") if item_data else None
-        if not qualified_name:
-            return None
-        return ".".join(f'"{part}"' for part in str(qualified_name).split("."))
+        return format_uds_qualified_name(item_data)
 
     def count_table_rows(self, item_data, table_name):
         if not item_data:
@@ -117,19 +161,7 @@ class ConnectionActions:
         conn_data = dict(item_data.get('conn_data', {}))
         db_type = normalize_connector_code(conn_data.get('code') or item_data.get('db_type'))
         conn_data['code'] = db_type
-
-        uds_qual = self._format_uds_qualified_name(item_data) if db_type == 'UDP' else None
-        if uds_qual:
-            query = f'SELECT COUNT(*) FROM {uds_qual};'
-        elif is_postgres(db_type) or db_type == 'UDP':
-            schema = item_data.get("schema_name", "public")
-            schema_quoted = f'"{schema}"'
-            # Handle Materialized Views separately if needed, but COUNT(*) is the same
-            query = f'SELECT COUNT(*) FROM {schema_quoted}."{table_name}";'
-        elif db_type == 'CSV':
-            query = f'SELECT COUNT(*) FROM [{table_name}]'
-        else:
-            query = f'SELECT COUNT(*) FROM "{table_name}";'
+        query = build_count_rows_sql(db_type, item_data, table_name)
 
         self.manager.status_message_label.setText(f"Counting rows for {table_name}...")
 
@@ -147,7 +179,9 @@ class ConnectionActions:
                 current_tab, cd, q, res, cols, specs, rc, et, isq
             )
         )
-        signals.error.connect(self.handle_count_error)
+        signals.error.connect(
+            lambda _cd, _q, _rc, _et, err_msg: self.handle_count_error(err_msg)
+        )
         retain_worker_signals(self.manager, signals)
         self.manager.thread_pool.start(runnable)
 
@@ -200,22 +234,7 @@ class ConnectionActions:
                 break
 
         db_type = normalize_connector_code(item_data.get("db_type") or conn_data.get("code"))
-        if db_type == "UDP" and item_data.get("qualified_name"):
-            qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
-            new_tab.table_name = qual
-            query = f'SELECT * FROM {qual};'
-        else:
-            schema = item_data.get("schema_name")
-            if (is_postgres(db_type) or db_type == "UDP") and not schema:
-                schema = "public"
-
-            if schema:
-                schema_quoted = f'"{schema}"'
-                new_tab.table_name = f'{schema_quoted}.{table_name}'
-                query = f'SELECT * FROM {schema_quoted}."{table_name}";'
-            else:
-                new_tab.table_name = table_name
-                query = f'SELECT * FROM "{table_name}";'
+        new_tab.table_name, query = build_open_table_query(db_type, item_data, table_name)
         query_editor.setPlainText(query)
 
         self.manager.tab_widget.setCurrentWidget(new_tab)
@@ -414,10 +433,7 @@ class ConnectionActions:
                         t_item.setEditable(False)
 
                         tag = " • Cached" if is_cached else ""
-                        if lbl and lbl.lower() != table_name.lower():
-                            t_type_text = f"Table ({lbl}){tag}"
-                        else:
-                            t_type_text = f"Table{tag}"
+                        t_type_text = f"Table{tag}"
 
                         tip_lines = [f"ServiceNow Table: {table_name}"]
                         if lbl and lbl.lower() != table_name.lower():
@@ -472,25 +488,7 @@ class ConnectionActions:
         if not item_data or not table_name:
             return
 
-        db_type = (item_data.get("db_type") or "").lower()
-        if db_type == "servicenow":
-            common_cols = {
-                "incident": ["number", "short_description", "state", "priority", "caller_id", "assigned_to", "sys_created_on"],
-                "problem": ["number", "short_description", "state", "priority", "assigned_to", "sys_created_on"],
-                "change_request": ["number", "short_description", "type", "state", "priority", "assigned_to", "sys_created_on"],
-                "task": ["number", "short_description", "state", "priority", "assigned_to", "sys_created_on"],
-                "sys_user": ["user_name", "first_name", "last_name", "email", "active", "sys_created_on"],
-                "sys_user_group": ["name", "description", "active"],
-                "cmdb_ci": ["name", "ip_address", "operational_status", "sys_class_name", "sys_created_on"],
-            }
-            cols = common_cols.get(table_name.lower())
-            if not cols:
-                cols = ["sys_id", "number", "short_description", "sys_created_on"] if any(k in table_name.lower() for k in ("task", "incident", "request")) else ["*"]
-            col_str = ",\n    ".join(cols) if cols != ["*"] else "*"
-            query = f"SELECT\n    {col_str}\nFROM {table_name}\nLIMIT 1000;\n"
-        else:
-            target = self._format_uds_qualified_name(item_data) if db_type == "udp" else None
-            query = f"SELECT *\nFROM {target or table_name}\nLIMIT 100;\n"
+        query = build_curated_select_template(item_data, table_name)
 
         new_tab = self.manager.add_tab()
         conn_data = item_data.get("conn_data")
@@ -511,9 +509,7 @@ class ConnectionActions:
         if not item_data or not table_name:
             return
         code = normalize_connector_code((item_data.get("conn_data") or {}).get("code") or item_data.get("db_type"))
-        limit_val = 1000 if code == "SERVICENOW" else 100
-        target = (self._format_uds_qualified_name(item_data) if code == "UDP" else None) or table_name
-        query = f"SELECT *\nFROM {target}\nLIMIT {limit_val};\n"
+        query = build_select_all_template(code, item_data, table_name)
         new_tab = self.manager.add_tab()
         conn_data = item_data.get("conn_data")
         if conn_data:
@@ -564,41 +560,13 @@ class ConnectionActions:
 
         code = normalize_connector_code(conn_data.get('code') or item_data.get('db_type'))
         conn_data['code'] = code
-        if code == 'UDP' and item_data.get("qualified_name"):
-            qual = ".".join(f'"{part}"' for part in str(item_data["qualified_name"]).split("."))
-            new_tab.table_name = qual
-            query = f'SELECT * FROM {qual}'
-        elif is_postgres(code) or code == 'UDP':
-            schema = item_data.get("schema_name", "public")
-            schema_quoted = f'"{schema}"'
-            new_tab.table_name = f'{schema_quoted}.{table_name}'
-            query = f'SELECT * FROM {schema_quoted}."{table_name}"'
-        elif code == 'SQLITE':
-            new_tab.table_name = f'{table_name}'
-            query = f'SELECT * FROM {table_name}'
-        elif code == 'CSV':
-            new_tab.table_name = f'[{table_name}]'
-            query = f'SELECT * FROM {table_name}'
-        elif code == 'EXCEL':
-            new_tab.table_name = table_name
-            query = f'SELECT * FROM "{table_name}"'
-        elif code == 'SERVICENOW':
-            new_tab.table_name = table_name
-            query = f'SELECT * FROM {table_name}'
-        elif is_oracle(code):
-            new_tab.table_name = table_name
-            query = f'SELECT * FROM {table_name}'
-        else:
-            self.manager.show_error_popup(f"Unsupported db_type: {code}")
+        try:
+            new_tab.table_name, query = build_table_rows_query(
+                code, item_data, table_name, limit=limit, order=order
+            )
+        except ValueError as exc:
+            self.manager.show_error_popup(str(exc))
             return
-
-        if order:
-            query += f" ORDER BY 1 {order.upper()}"
-        if limit:
-            if code in ('ORACLE', 'ORACLE_DB'):
-                query += f" FETCH FIRST {limit} ROWS ONLY"
-            else:
-                query += f" LIMIT {limit}"
 
         if code not in ('ORACLE', 'ORACLE_DB'):
             query += ";"
@@ -646,11 +614,11 @@ class ConnectionActions:
         self.manager._save_schema_tree_expansion_state()
         _db_type = conn_data.get('db_type') if conn_data else None
         if _db_type == 'postgres':
-            self.manager.schema_loader.load_postgres_schema(conn_data)
+            self.manager.load_postgres_schema(conn_data)
         elif _db_type == 'sqlite':
-            self.manager.schema_loader.load_sqlite_schema(conn_data)
+            self.manager.load_sqlite_schema(conn_data)
         elif _db_type == 'csv':
-            self.manager.schema_loader.load_csv_schema(conn_data)
+            self.manager.load_csv_schema(conn_data)
         elif _db_type == 'servicenow':
             self.manager.load_servicenow_schema(conn_data)
 
@@ -759,45 +727,45 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            conn = None
-            sql = ""
-            if db_type == 'postgres':
-                conn = db.create_postgres_connection(conn_data)
-                schema_quoted = f'"{schema_name}"' if schema_name else ""
-                full_name = f'{schema_quoted}."{real_table_name}"' if schema_quoted else f'"{real_table_name}"'
-                if is_mview:
-                    drop_cmd = "DROP MATERIALIZED VIEW"
-                elif is_view:
-                    drop_cmd = "DROP VIEW"
-                else:
-                    drop_cmd = "DROP TABLE"
-                    
-                cascade_cmd = " CASCADE" if cascade else ""
-                sql = f"{drop_cmd} {full_name}{cascade_cmd};"
-            elif db_type == 'sqlite':
-                conn = db.create_sqlite_connection(conn_data.get('db_path'))
-                drop_cmd = "DROP VIEW" if is_view else "DROP TABLE"
-                sql = f'{drop_cmd} "{real_table_name}";'
-            elif db_type == 'csv':
-                folder_path = conn_data.get("db_path")
-                file_path = os.path.join(folder_path, real_table_name)
+        if db_type == 'postgres':
+            schema_quoted = f'"{schema_name}"' if schema_name else ""
+            full_name = f'{schema_quoted}."{real_table_name}"' if schema_quoted else f'"{real_table_name}"'
+            if is_mview:
+                drop_cmd = "DROP MATERIALIZED VIEW"
+            elif is_view:
+                drop_cmd = "DROP VIEW"
+            else:
+                drop_cmd = "DROP TABLE"
+            cascade_cmd = " CASCADE" if cascade else ""
+            sql = f"{drop_cmd} {full_name}{cascade_cmd};"
+            self._run_ddl_action(
+                db_type,
+                conn_data,
+                sql,
+                lambda: self._notify_deletion_success(table_name, object_type, sql, conn_data),
+                f"Failed to delete {object_type.lower()}",
+            )
+        elif db_type == 'sqlite':
+            drop_cmd = "DROP VIEW" if is_view else "DROP TABLE"
+            sql = f'{drop_cmd} "{real_table_name}";'
+            self._run_ddl_action(
+                db_type,
+                conn_data,
+                sql,
+                lambda: self._notify_deletion_success(table_name, object_type, sql, conn_data),
+                f"Failed to delete {object_type.lower()}",
+            )
+        elif db_type == 'csv':
+            folder_path = conn_data.get("db_path")
+            file_path = os.path.join(folder_path, real_table_name)
+            try:
                 if os.path.exists(file_path):
                     os.remove(file_path)
-                    self._notify_deletion_success(table_name, object_type, f"OS.REMOVE(\"{file_path}\")", conn_data)
+                    self._notify_deletion_success(table_name, object_type, f'OS.REMOVE("{file_path}")', conn_data)
                     return
-                raise Exception(f"File not found: {file_path}")
-
-            if conn and sql:
-                cursor = conn.cursor()
-                cursor.execute(sql)
-                conn.commit()
-                conn.close()
-
-                self._notify_deletion_success(table_name, object_type, sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete {object_type.lower()}:\n{e}")
+                raise FileNotFoundError(f"File not found: {file_path}")
+            except Exception as e:
+                QMessageBox.critical(self.manager, "Error", f"Failed to delete {object_type.lower()}:\n{e}")
 
     def truncate_table(self, item_data, table_name, cascade=False):
         """Truncate all rows from a table."""
@@ -824,31 +792,18 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            conn = None
-            sql = ""
-            if db_type == 'postgres':
-                conn = db.create_postgres_connection(conn_data)
-                schema_quoted = f'"{schema_name}"' if schema_name else ""
-                full_name = f'{schema_quoted}."{real_table_name}"' if schema_quoted else f'"{real_table_name}"'
-                cascade_cmd = " CASCADE" if cascade else ""
-                sql = f"TRUNCATE TABLE {full_name}{cascade_cmd};"
-            elif db_type == 'sqlite':
-                conn = db.create_sqlite_connection(conn_data.get('db_path'))
-                sql = f'DELETE FROM "{real_table_name}";'
-            
-            if conn and sql:
-                cursor = conn.cursor()
-                cursor.execute(sql)
-                conn.commit()
-                conn.close()
+        if db_type == 'postgres':
+            sql = build_truncate_table_sql(db_type, schema_name, real_table_name, cascade=cascade)
+        elif db_type == 'sqlite':
+            sql = build_truncate_table_sql(db_type, schema_name, real_table_name)
+        else:
+            return
 
-                self.manager.status.showMessage(f"Table '{table_name}' truncated.", 4000)
-                # We use _notify_deletion_success to show the SQL in the message view
-                self._notify_deletion_success(table_name, "Table Data", sql, conn_data)
+        def _on_truncated():
+            self.manager.status.showMessage(f"Table '{table_name}' truncated.", 4000)
+            self._notify_deletion_success(table_name, "Table Data", sql, conn_data)
 
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to truncate table:\n{e}")
+        self._run_ddl_action(db_type, conn_data, sql, _on_truncated, "Failed to truncate table")
 
     def delete_schema(self, item_data, schema_name, cascade=False):
         """Perform DROP SCHEMA or DROP SCHEMA CASCADE on a PostgreSQL connection."""
@@ -877,19 +832,14 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            sql = f'DROP SCHEMA "{schema_name}"{" CASCADE" if cascade else ""};'
-            
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
-            self._notify_deletion_success(schema_name, "Schema", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete schema:\n{e}")
+        sql = build_drop_schema_sql(schema_name, cascade=cascade)
+        self._run_ddl_action(
+            db_type,
+            conn_data,
+            sql,
+            lambda: self._notify_deletion_success(schema_name, "Schema", sql, conn_data),
+            "Failed to delete schema",
+        )
 
 
     def delete_sequence(self, item_data, sequence_name, cascade=False):
@@ -915,32 +865,33 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            db_type = item_data.get('db_type')
+        db_type = item_data.get('db_type')
+        if db_type == 'oracle':
+            owner = schema_name or conn_data.get('user', '')
+            sql = build_drop_sequence_sql(db_type, owner, sequence_name)
+        else:
+            sql = build_drop_sequence_sql(db_type, schema_name, sequence_name, cascade=cascade)
+
+        def _exec_drop_seq():
             if db_type == 'oracle':
-                owner = schema_name or conn_data.get('user', '')
-                full_name = f'"{owner}"."{sequence_name}"' if owner else f'"{sequence_name}"'
-                sql = f'DROP SEQUENCE {full_name}'
                 conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+            else:
+                conn = db.create_postgres_connection(conn_data)
+            try:
                 cursor = conn.cursor()
                 cursor.execute(sql)
                 conn.commit()
                 cursor.close()
-                conn.close()
-            else:
-                schema_quoted = f'"{schema_name}"' if schema_name else ""
-                full_name = f'{schema_quoted}."{sequence_name}"' if schema_quoted else f'"{sequence_name}"'
-                sql = f'DROP SEQUENCE {full_name}{" CASCADE" if cascade else ""};'
-                conn = db.create_postgres_connection(conn_data)
-                cursor = conn.cursor()
-                cursor.execute(sql)
-                conn.commit()
+            finally:
                 conn.close()
 
-            self._notify_deletion_success(sequence_name, "Sequence", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete sequence:\n{e}")
+        run_task(
+            _exec_drop_seq,
+            on_success=lambda _res: self._notify_deletion_success(sequence_name, "Sequence", sql, conn_data),
+            on_error=lambda err: QMessageBox.critical(self.manager, "Error", f"Failed to delete sequence:\n{err}"),
+            thread_pool=getattr(self.manager, "thread_pool", None),
+            parent=self.manager,
+        )
 
     def delete_function(self, item_data, function_name, cascade=False):
         """Perform DROP FUNCTION or DROP FUNCTION CASCADE on a PostgreSQL connection."""
@@ -968,32 +919,32 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
+        if db_type == 'oracle':
+            owner = schema_name or conn_data.get('user', '')
+            sql = build_drop_routine_sql(db_type, owner, function_name, table_type=table_type)
+        else:
+            sql = build_drop_routine_sql(db_type, schema_name, function_name, cascade=cascade)
+
+        def _exec_drop_fn():
             if db_type == 'oracle':
-                owner = schema_name or conn_data.get('user', '')
-                full_name = f'"{owner}"."{function_name}"' if owner else f'"{function_name}"'
-                drop_verb = "PACKAGE" if "PACKAGE" in table_type else ("PROCEDURE" if "PROCEDURE" in table_type else "FUNCTION")
-                sql = f'DROP {drop_verb} {full_name}'
                 conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+            else:
+                conn = db.create_postgres_connection(conn_data)
+            try:
                 cursor = conn.cursor()
                 cursor.execute(sql)
                 conn.commit()
                 cursor.close()
-                conn.close()
-            else:
-                schema_quoted = f'"{schema_name}"' if schema_name else ""
-                full_name = f'{schema_quoted}."{function_name}"' if schema_quoted else f'"{function_name}"'
-                sql = f'DROP FUNCTION {full_name}{" CASCADE" if cascade else ""};'
-                conn = db.create_postgres_connection(conn_data)
-                cursor = conn.cursor()
-                cursor.execute(sql)
-                conn.commit()
+            finally:
                 conn.close()
 
-            self._notify_deletion_success(function_name, label, sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete {label.lower()}:\n{e}")
+        run_task(
+            _exec_drop_fn,
+            on_success=lambda _res: self._notify_deletion_success(function_name, label, sql, conn_data),
+            on_error=lambda err: QMessageBox.critical(self.manager, "Error", f"Failed to delete {label.lower()}:\n{err}"),
+            thread_pool=getattr(self.manager, "thread_pool", None),
+            parent=self.manager,
+        )
 
     def delete_language(self, item_data, language_name, cascade=False):
         """Perform DROP LANGUAGE or DROP LANGUAGE CASCADE on a PostgreSQL connection."""
@@ -1017,19 +968,14 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            sql = f'DROP LANGUAGE "{language_name}"{" CASCADE" if cascade else ""};'
-            
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
-            self._notify_deletion_success(language_name, "Language", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete language:\n{e}")
+        sql = build_drop_language_sql(language_name, cascade=cascade)
+        self._run_ddl_action(
+            "postgres",
+            conn_data,
+            sql,
+            lambda: self._notify_deletion_success(language_name, "Language", sql, conn_data),
+            "Failed to delete language",
+        )
 
     def delete_trigger(self, item_data, trigger_name):
         """Perform DROP TRIGGER on a PostgreSQL connection."""
@@ -1053,22 +999,17 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            schema_quoted = f'"{schema_name}"' if schema_name else ""
-            table_quoted = f'"{table_name}"' if table_name else ""
-            full_name = f'{schema_quoted}.{table_quoted}' if schema_quoted else table_quoted
-            sql = f'DROP TRIGGER "{trigger_name}" ON {full_name};'
-
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
-            self._notify_deletion_success(trigger_name, "Trigger", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete trigger:\n{e}")
+        schema_quoted = f'"{schema_name}"' if schema_name else ""
+        table_quoted = f'"{table_name}"' if table_name else ""
+        full_name = f'{schema_quoted}.{table_quoted}' if schema_quoted else table_quoted
+        sql = f'DROP TRIGGER "{trigger_name}" ON {full_name};'
+        self._run_ddl_action(
+            "postgres",
+            conn_data,
+            sql,
+            lambda: self._notify_deletion_success(trigger_name, "Trigger", sql, conn_data),
+            "Failed to delete trigger",
+        )
 
     def enable_trigger(self, item_data, trigger_name, enable=True):
         """Enable or disable a trigger on a PostgreSQL table."""
@@ -1082,44 +1023,31 @@ class ConnectionActions:
         action_word = "enable" if enable else "disable"
         action_sql = "ENABLE" if enable else "DISABLE"
 
-        try:
-            schema_quoted = f'"{schema_name}"' if schema_name else ""
-            table_quoted = f'"{table_name}"' if table_name else ""
-            full_name = f'{schema_quoted}.{table_quoted}' if schema_quoted else table_quoted
-            sql = f'ALTER TABLE {full_name} {action_sql} TRIGGER "{trigger_name}";'
+        schema_quoted = f'"{schema_name}"' if schema_name else ""
+        table_quoted = f'"{table_name}"' if table_name else ""
+        full_name = f'{schema_quoted}.{table_quoted}' if schema_quoted else table_quoted
+        sql = f'ALTER TABLE {full_name} {action_sql} TRIGGER "{trigger_name}";'
 
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
+        def _on_toggled():
             self.manager.status.showMessage(f"Trigger '{trigger_name}' {action_word}d.", 4000)
             self.manager.status_message_label.setText(f"Trigger '{trigger_name}' {action_word}d.")
-
-            # Switch to message view and display the SQL run
             current_tab = self.manager.tab_widget.currentWidget()
             if current_tab:
                 message_view = current_tab.findChild(QPlainTextEdit, "message_view")
                 if not message_view:
                     message_view = current_tab.findChild(QTextEdit, "message_view")
                 results_stack = current_tab.findChild(QStackedWidget, "results_stacked_widget")
-
                 if message_view and results_stack:
                     results_stack.setCurrentIndex(1)
                     msg = f"{sql}\n\nQuery returned successfully."
                     message_view.setPlainText(msg)
-
-            # Refresh object explorer tree, preserving states
             self.manager._save_tree_expansion_state()
             self.manager.load_data()
             self.manager._restore_tree_expansion_state()
-            
             self.manager._save_schema_tree_expansion_state()
-            self.manager.schema_loader.load_postgres_schema(conn_data)
+            self.manager.load_postgres_schema(conn_data)
 
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to {action_word} trigger:\n{e}")
+        self._run_ddl_action("postgres", conn_data, sql, _on_toggled, f"Failed to {action_word} trigger")
 
     def show_trigger_properties(self, item_data, trigger_name):
         if not item_data:
@@ -1150,19 +1078,14 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            sql = f'DROP EXTENSION "{extension_name}"{" CASCADE" if cascade else ""};'
-            
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
-            self._notify_deletion_success(extension_name, "Extension", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete extension:\n{e}")
+        sql = build_drop_extension_sql(extension_name, cascade=cascade)
+        self._run_ddl_action(
+            "postgres",
+            conn_data,
+            sql,
+            lambda: self._notify_deletion_success(extension_name, "Extension", sql, conn_data),
+            "Failed to delete extension",
+        )
 
     def drop_fdw(self, item_data, cascade=False):
         """Perform DROP FOREIGN DATA WRAPPER on a PostgreSQL connection."""
@@ -1187,19 +1110,14 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            sql = f'DROP FOREIGN DATA WRAPPER "{fdw_name}"{" CASCADE" if cascade else ""};'
-            
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
-            self._notify_deletion_success(fdw_name, "Foreign Data Wrapper", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete FDW:\n{e}")
+        sql = build_drop_fdw_sql(fdw_name, cascade=cascade)
+        self._run_ddl_action(
+            "postgres",
+            conn_data,
+            sql,
+            lambda: self._notify_deletion_success(fdw_name, "Foreign Data Wrapper", sql, conn_data),
+            "Failed to delete FDW",
+        )
 
     def drop_foreign_server(self, item_data, cascade=False):
         """Perform DROP SERVER on a PostgreSQL connection."""
@@ -1224,19 +1142,14 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            sql = f'DROP SERVER "{server_name}"{" CASCADE" if cascade else ""};'
-            
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
-            self._notify_deletion_success(server_name, "Foreign Server", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete foreign server:\n{e}")
+        sql = build_drop_server_sql(server_name, cascade=cascade)
+        self._run_ddl_action(
+            "postgres",
+            conn_data,
+            sql,
+            lambda: self._notify_deletion_success(server_name, "Foreign Server", sql, conn_data),
+            "Failed to delete foreign server",
+        )
 
     def drop_user_mapping(self, item_data, cascade=False):
         """Perform DROP USER MAPPING on a PostgreSQL connection."""
@@ -1260,19 +1173,14 @@ class ConnectionActions:
         if reply == QMessageBox.StandardButton.No:
             return
 
-        try:
-            sql = f'DROP USER MAPPING FOR "{user_name}" SERVER "{server_name}";'
-            
-            conn = db.create_postgres_connection(conn_data)
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            conn.commit()
-            conn.close()
-
-            self._notify_deletion_success(f"{user_name} on {server_name}", "User Mapping", sql, conn_data)
-
-        except Exception as e:
-            QMessageBox.critical(self.manager, "Error", f"Failed to delete user mapping:\n{e}")
+        sql = build_drop_user_mapping_sql(user_name, server_name)
+        self._run_ddl_action(
+            "postgres",
+            conn_data,
+            sql,
+            lambda: self._notify_deletion_success(f"{user_name} on {server_name}", "User Mapping", sql, conn_data),
+            "Failed to delete user mapping",
+        )
 
 
 
@@ -1313,11 +1221,11 @@ class ConnectionActions:
         self.manager._save_schema_tree_expansion_state()
         _db_type = conn_data.get('db_type') if conn_data else None
         if _db_type == 'postgres':
-            self.manager.schema_loader.load_postgres_schema(conn_data)
+            self.manager.load_postgres_schema(conn_data)
         elif _db_type == 'sqlite':
-            self.manager.schema_loader.load_sqlite_schema(conn_data)
+            self.manager.load_sqlite_schema(conn_data)
         elif _db_type == 'csv':
-            self.manager.schema_loader.load_csv_schema(conn_data)
+            self.manager.load_csv_schema(conn_data)
         elif _db_type == 'servicenow':
             self.manager.load_servicenow_schema(conn_data)
 
@@ -1963,19 +1871,7 @@ SERVER "{data["server"]}"
         conn_data['code'] = (conn_data.get('code') or item_data.get('db_type') or '').upper()
 
         code = conn_data.get('code')
-
-        if code == 'UDP' and item_data.get('qualified_name'):
-            qual = ".".join(f'"{part}"' for part in str(item_data['qualified_name']).split("."))
-            query = f'SELECT * FROM {qual}'
-            object_name = str(item_data['qualified_name'])
-        elif code == 'POSTGRES':
-            schema_name = item_data.get('schema_name', 'public')
-            schema_quoted = f'"{schema_name}"'
-            query = f'SELECT * FROM {schema_quoted}.{table_name}'
-            object_name = f"{schema_name}.{table_name}"
-        else:
-            query = f'SELECT * FROM "{table_name}"'
-            object_name = table_name
+        object_name, query = build_export_select_query(code, item_data, table_name)
 
         full_process_id = str(uuid.uuid4())
         short_id = full_process_id[:8]
@@ -2169,7 +2065,7 @@ SERVER "{data["server"]}"
                 )
 
                 # Reload the schema tree
-                self.manager.schema_loader.load_postgres_schema(conn_data)
+                self.manager.load_postgres_schema(conn_data)
 
             except Exception as exc:
                 QMessageBox.critical(
@@ -2362,101 +2258,83 @@ SERVER "{data["server"]}"
         # Expand "Schemas"
         tree.expand(schemas_root.index())
         
-        if obj_type == "Trigger":
-            parts = name.split(" ON ")
-            trigger_name = parts[0] if len(parts) > 0 else name
-            table_name = parts[1] if len(parts) > 1 else None
-            
-            if not table_name:
+        def _find_child(parent, match_fn):
+            for i in range(parent.rowCount()):
+                child = parent.child(i)
+                if child and match_fn(child):
+                    return child
+            return None
+
+        def _when_loaded(node, on_ready, attempts=0):
+            try:
+                if node.model() is None:
+                    return
+                is_loading = node.rowCount() == 1 and node.child(0) is not None and node.child(0).text() == "Loading..."
+            except RuntimeError:
                 return
-                
-            # Navigate to Schema
-            schema_item = None
-            for i in range(schemas_root.rowCount()):
-                item = schemas_root.child(i)
-                if item and item.text() == schema:
-                    schema_item = item
-                    break
-            if not schema_item:
+            if not is_loading:
+                on_ready()
                 return
-            tree.expand(schema_item.index())
-            
-            # Load schema if not loaded
-            if schema_item.rowCount() == 1 and schema_item.child(0).text() == "Loading...":
-                self.manager.table_details_loader.load_tables_on_expand(schema_item.index(), sync=True)
-                
-            # Navigate to "Tables" group
-            tables_group = None
-            for i in range(schema_item.rowCount()):
-                item = schema_item.child(i)
-                if item and item.text() == "Tables":
-                    tables_group = item
-                    break
-            if not tables_group:
+            if attempts == 0:
+                self.manager.table_details_loader.load_tables_on_expand(node.index())
+            if attempts >= 250:
                 return
-            tree.expand(tables_group.index())
-            
-            if tables_group.rowCount() == 1 and tables_group.child(0).text() == "Loading...":
-                self.manager.table_details_loader.load_tables_on_expand(tables_group.index(), sync=True)
-                
-            # Navigate to the Table item
-            table_item = None
-            for i in range(tables_group.rowCount()):
-                item = tables_group.child(i)
-                if item and item.text() == table_name:
-                    table_item = item
-                    break
-            if not table_item:
-                return
-            tree.expand(table_item.index())
-            
-            # Expand table node if not loaded
-            if table_item.rowCount() == 1 and table_item.child(0).text() == "Loading...":
-                self.manager.table_details_loader.load_tables_on_expand(table_item.index(), sync=True)
-                
-            # Navigate to "Triggers" group folder
-            triggers_group = None
-            for i in range(table_item.rowCount()):
-                item = table_item.child(i)
-                # The text is "Triggers (count)", so we check if it starts with "Triggers"
-                if item and item.text().startswith("Triggers"):
-                    triggers_group = item
-                    break
-            if not triggers_group:
-                return
-            tree.expand(triggers_group.index())
-            
-            # Navigate to the Trigger item
-            target_item = None
-            for i in range(triggers_group.rowCount()):
-                item = triggers_group.child(i)
-                # The item text can be trigger_name or trigger_name + " (disabled)"
-                if item and (item.text() == trigger_name or item.text().startswith(trigger_name + " ")):
-                    target_item = item
-                    break
-                    
+            QTimer.singleShot(40, lambda: _when_loaded(node, on_ready, attempts + 1))
+
+        def _focus_item(target_item):
             if target_item:
                 tree.setCurrentIndex(target_item.index())
                 tree.scrollTo(target_item.index())
                 self.manager.main_window.activateWindow()
+
+        if obj_type == "Trigger":
+            parts = name.split(" ON ")
+            trigger_name = parts[0] if len(parts) > 0 else name
+            table_name = parts[1] if len(parts) > 1 else None
+            if not table_name:
+                return
+
+            schema_item = _find_child(schemas_root, lambda it: it.text() == schema)
+            if not schema_item:
+                return
+            tree.expand(schema_item.index())
+
+            def _after_schema_loaded():
+                tables_group = _find_child(schema_item, lambda it: it.text() == "Tables")
+                if not tables_group:
+                    return
+                tree.expand(tables_group.index())
+
+                def _after_tables_loaded():
+                    table_item = _find_child(tables_group, lambda it: it.text() == table_name)
+                    if not table_item:
+                        return
+                    tree.expand(table_item.index())
+
+                    def _after_table_loaded():
+                        triggers_group = _find_child(table_item, lambda it: it.text().startswith("Triggers"))
+                        if not triggers_group:
+                            return
+                        tree.expand(triggers_group.index())
+                        target_item = _find_child(
+                            triggers_group,
+                            lambda it: it.text() == trigger_name or it.text().startswith(trigger_name + " "),
+                        )
+                        _focus_item(target_item)
+
+                    _when_loaded(table_item, _after_table_loaded)
+
+                _when_loaded(tables_group, _after_tables_loaded)
+
+            _when_loaded(schema_item, _after_schema_loaded)
             return
 
         # 2. Find the specific Schema
-        schema_item = None
-        for i in range(schemas_root.rowCount()):
-            item = schemas_root.child(i)
-            if item and item.text() == schema:
-                schema_item = item
-                break
-        
+        schema_item = _find_child(schemas_root, lambda it: it.text() == schema)
         if not schema_item:
             return
-        
-        # Expand Schema
         tree.expand(schema_item.index())
-        
-        # 3. Handle object groups (if it's not a root-level object)
-        # We need to map object type to the group name (Tables, Views, etc.)
+
         group_map = {
             "Table": "Tables",
             "View": "Views",
@@ -2466,47 +2344,24 @@ SERVER "{data["server"]}"
             "Sequence": "Sequences",
             "Trigger Function": "Trigger Functions",
         }
-        
         target_group = group_map.get(obj_type)
         if not target_group:
             return
 
-        # Check if we need to load children (if they are still "Loading...")
-        if schema_item.rowCount() == 1 and schema_item.child(0).text() == "Loading...":
-            self.manager.table_details_loader.load_tables_on_expand(schema_item.index(), sync=True)
+        def _after_obj_schema_loaded():
+            group_node = _find_child(schema_item, lambda it: it.text() == target_group)
+            if not group_node:
+                return
+            tree.expand(group_node.index())
 
-        # Find the group node
-        group_node = None
-        for i in range(schema_item.rowCount()):
-            item = schema_item.child(i)
-            if item and item.text() == target_group:
-                group_node = item
-                break
-        
-        if not group_node:
-            return
-            
-        # Expand group
-        tree.expand(group_node.index())
-        
-        # Check if group needs loading
-        if group_node.rowCount() == 1 and group_node.child(0).text() == "Loading...":
-            self.manager.table_details_loader.load_tables_on_expand(group_node.index(), sync=True)
+            def _after_group_loaded():
+                target_item = _find_child(group_node, lambda it: it.text() == name)
+                _focus_item(target_item)
 
-        # 4. Find the object itself
-        target_name = name
-        
-        target_item = None
-        for i in range(group_node.rowCount()):
-            item = group_node.child(i)
-            if item and item.text() == target_name:
-                target_item = item
-                break
-        
-        if target_item:
-            tree.setCurrentIndex(target_item.index())
-            tree.scrollTo(target_item.index())
-            self.manager.main_window.activateWindow()
+            _when_loaded(group_node, _after_group_loaded)
+
+        _when_loaded(schema_item, _after_obj_schema_loaded)
+
     def open_backup_dialog(self, item_data):
         if not item_data:
             return

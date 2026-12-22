@@ -117,7 +117,7 @@ class FunctionPropertiesDialog(BasePropertiesDialog):
         try:
             # We need the OID to use pg_get_functiondef conveniently, or cast the signature
             # Using regprocedure cast is safer
-            cursor.execute("SELECT pg_get_functiondef(%s::regprocedure)", (f'"{self.schema_name}"."{self.func_signature}"',))
+            cursor.execute(pg_queries.GET_FUNCTION_DEF, (f'"{self.schema_name}"."{self.func_signature}"',))
             res = cursor.fetchone()
             if res:
                 self.sql_display.setText(res[0] + ";")

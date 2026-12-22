@@ -6,7 +6,7 @@ Provides query describe (parse) functionality for SELECT queries across database
 
 import re
 import db
-from db.result_metadata import (
+from db.inspection.result_metadata import (
     _description_value,
     _resolve_postgres_column_specs,
     _resolve_sqlite_column_specs,

@@ -49,16 +49,16 @@ def collect_enabled_packages(enabled_features: dict[str, bool]) -> tuple[list, l
 def excluded_modules_for_disabled_features(enabled_features: dict[str, bool]) -> list[str]:
     """Return module/package names to strip from the frozen executable."""
     feature_module_map: dict[str, list[str]] = {
-        'connector_postgres': ['psycopg2', 'db.postgres_utils', 'dialogs.connections.postgres_dialog', 'dialogs.connections.postgres_ds_dialog'],
+        'connector_postgres': ['psycopg2', 'db.engines.postgres_utils', 'dialogs.connections.postgres_dialog', 'dialogs.connections.postgres_ds_dialog'],
         'connector_sqlite': ['dialogs.connections.sqlite_dialog', 'dialogs.connections.sqlite_ds_dialog'],
-        'connector_oracle': ['oracledb', 'db.oracle_utils', 'dialogs.connections.oracle_dialog', 'dialogs.connections.oracle_ds_dialog', 'dialogs.connections.sqlnet_editor_dialog', 'utils.oracle_connection_tester'],
-        'connector_servicenow': ['dlt', 'db.servicenow_dlt', 'db.servicenow_metadata', 'dialogs.connections.servicenow_dialog', 'dialogs.connections.servicenow_ds_dialog'],
+        'connector_oracle': ['oracledb', 'db.engines.oracle_utils', 'dialogs.connections.oracle_dialog', 'dialogs.connections.oracle_ds_dialog', 'dialogs.connections.sqlnet_editor_dialog', 'utils.oracle_connection_tester'],
+        'connector_servicenow': ['dlt', 'db.engines.servicenow_dlt', 'db.engines.servicenow_metadata', 'dialogs.connections.servicenow_dialog', 'dialogs.connections.servicenow_ds_dialog'],
         'connector_csv': ['dialogs.connections.csv_dialog', 'dialogs.connections.csv_ds_dialog'],
         'unified_data_source': [
             'dialogs.connections.uds_dialog',
             'dialogs.cross_source_query_dialog',
             'dialogs.create_unified_view_dialog',
-            'db.unified_view_builder',
+            'db.engines.unified_view_builder',
             'widgets.unified_view',
             'workers.unified_view_workers',
         ],
@@ -67,11 +67,11 @@ def excluded_modules_for_disabled_features(enabled_features: dict[str, bool]) ->
         'erd_designer': ['widgets.erd'],
         'workspace_dashboard': ['widgets.dashboard'],
         'object_inspector': ['widgets.inspector', 'dialogs.properties', 'dialogs.statistics', 'workers.inspector_workers', 'workers.inspector_stats'],
-        'schema_compare': ['db.schema_diff_engine', 'dialogs.schema_diff_dialog', 'workers.schema_diff_worker'],
+        'schema_compare': ['db.inspection.schema_diff_engine', 'dialogs.schema_diff_dialog', 'workers.schema_diff_worker'],
         'backup_restore': ['widgets.backup_and_restore'],
         'terminal_psql': ['widgets.psql_tool', 'widgets.usql_tool'],
         'terminal_sqlplus': ['widgets.sqlplus_tool'],
-        'object_describe': ['db.object_describe', 'db.query_describe', 'dialogs.tools.describe_prompt_dialog', 'dialogs.tools.object_describe_dialog', 'dialogs.tools.query_describe_dialog', 'dialogs.tools.quick_describe_dialog'],
+        'object_describe': ['db.inspection.object_describe', 'db.inspection.query_describe', 'dialogs.tools.describe_prompt_dialog', 'dialogs.tools.object_describe_dialog', 'dialogs.tools.query_describe_dialog', 'dialogs.tools.quick_describe_dialog'],
         'auth_sso': ['auth', 'ui.account_menu', 'widgets.login_dialog', 'workers.google_login_worker', 'workers.avatar_worker'],
     }
     excludes: list[str] = []
@@ -79,7 +79,7 @@ def excluded_modules_for_disabled_features(enabled_features: dict[str, bool]) ->
         if not _is_enabled(key):
             excludes.extend(modules)
     if not _is_enabled('connector_servicenow') and not _is_enabled('unified_data_source') and not _is_enabled('connector_csv'):
-        excludes.extend(['duckdb', 'db.duckdb_manager'])
+        excludes.extend(['duckdb', 'db.engines.duckdb_manager'])
     if not _is_enabled('terminal_psql') and not _is_enabled('terminal_sqlplus'):
         excludes.extend(['winpty', 'widgets.tools.cli_launcher'])
     return sorted(set(excludes))

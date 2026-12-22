@@ -8,7 +8,7 @@ from typing import Any
 
 import db
 from db.connectors import is_oracle, is_postgres, normalize_connector_code
-from db.duckdb_manager import DuckDBManager, _discover_excel_sheets
+from db.engines.duckdb_manager import DuckDBManager, _discover_excel_sheets
 
 
 def _quote_sqlite_ident(name: str) -> str:
@@ -231,7 +231,7 @@ def fetch_source_schema_tree(source_payload: dict[str, Any]) -> dict[str, list[s
         sn_tables: list[str] = []
         if source_payload.get("instance_url"):
             try:
-                from db.servicenow_metadata import fetch_servicenow_tables
+                from db.engines.servicenow_metadata import fetch_servicenow_tables
                 raw_tables = fetch_servicenow_tables(source_payload)
                 sn_tables = [t[0] for t in raw_tables if t and t[0]]
             except Exception:
@@ -343,3 +343,40 @@ def get_postgres_function_ddl(conn_data: dict[str, Any], schema_name: str | None
                 pass
         if conn is not None:
             db.return_pooled_postgres_connection(conn_data, conn=conn)
+
+
+def format_uds_qualified_name(item_data: dict[str, Any] | None) -> str | None:
+    """Return a dot-separated double-quoted UDP table reference, or None."""
+    qualified_name = item_data.get("qualified_name") if item_data else None
+    if not qualified_name:
+        return None
+    parts = [
+        part.strip().strip('"').replace('"', '""')
+        for part in str(qualified_name).split(".")
+        if part.strip()
+    ]
+    if not parts:
+        return None
+    return ".".join(f'"{part}"' for part in parts)
+
+
+def build_count_rows_sql(
+    db_type: str,
+    item_data: dict[str, Any] | None,
+    table_name: str,
+) -> str:
+    """Build a ``SELECT COUNT(*)`` query for the given connector and table item."""
+    norm = normalize_connector_code(db_type)
+    uds_qual = format_uds_qualified_name(item_data) if norm == "UDP" else None
+    if uds_qual:
+        return f"SELECT COUNT(*) FROM {uds_qual};"
+    if is_postgres(norm) or norm == "UDP":
+        schema = (item_data or {}).get("schema_name", "public")
+        schema_quoted = '"' + str(schema).replace('"', '""') + '"'
+        table_quoted = '"' + str(table_name).replace('"', '""') + '"'
+        return f"SELECT COUNT(*) FROM {schema_quoted}.{table_quoted};"
+    raw_name = str(table_name)
+    if norm == "CSV" and raw_name.lower().endswith(".csv"):
+        raw_name = raw_name[:-4]
+    escaped_tbl = raw_name.replace('"', '""')
+    return f'SELECT COUNT(*) FROM "{escaped_tbl}";'

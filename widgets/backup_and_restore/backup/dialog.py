@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QSettings
 from datetime import datetime
 from ui.icons import get_icon, AppIcons
-from db.backup_catalog import fetch_pg_backup_objects
+from db.metadata.backup_catalog import fetch_pg_backup_objects
 import traceback
 from PySide6.QtWidgets import QMessageBox
 from ui.components import PrimaryButton, SecondaryButton, IconButton

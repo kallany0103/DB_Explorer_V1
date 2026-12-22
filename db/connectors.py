@@ -13,6 +13,8 @@ from db.constants import (
 
 CATEGORY_CONNECTOR = "CONNECTOR"
 CATEGORY_PLANE = "PLANE"
+PARENT_ROOT = "ROOT"
+PARENT_DATA_CONNECTORS = "DATA_CONNECTORS"
 _UNKNOWN_SORT_ORDER = 99
 
 
@@ -25,6 +27,7 @@ class ConnectorSpec:
     category: str
     sort_order: int
     icon_path: str
+    parent_node: str = PARENT_DATA_CONNECTORS
     aliases: tuple[str, ...] = ()
     is_file_based: bool = False
     is_read_only_default: bool = False
@@ -46,6 +49,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
         category=CATEGORY_CONNECTOR,
         sort_order=0,
         icon_path="assets/postgresql.svg",
+        parent_node=PARENT_ROOT,
         aliases=("POSTGRESQL", "PGSQL"),
         supports_explain=True,
         supports_describe=True,
@@ -63,6 +67,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
         category=CATEGORY_CONNECTOR,
         sort_order=1,
         icon_path="assets/oracle.svg",
+        parent_node=PARENT_ROOT,
         aliases=("ORACLE",),
         supports_explain=True,
         supports_describe=True,
@@ -89,6 +94,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
         category=CATEGORY_CONNECTOR,
         sort_order=3,
         icon_path="assets/sqlite.svg",
+        parent_node=PARENT_ROOT,
         is_file_based=True,
         supports_describe=True,
         supports_ddl=True,
@@ -129,6 +135,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
         category=CATEGORY_PLANE,
         sort_order=7,
         icon_path="assets/unified_data_source.svg",
+        parent_node=PARENT_ROOT,
         aliases=("UDS",),
         is_read_only_default=True,
     ),
@@ -172,6 +179,17 @@ def is_connector_category(code: str | None, category: str) -> bool:
     """Return True if the connector belongs to the given category."""
     spec = get_connector(code)
     return spec is not None and spec.category == category
+
+
+def is_root_connector(code: str | None) -> bool:
+    """Return True if the connector should be displayed at the Object Explorer root."""
+    spec = get_connector(code)
+    return spec is not None and spec.parent_node == PARENT_ROOT
+
+
+def db_parent_node_for(code: str | None) -> str:
+    """Return the ``usf_connection_types.parent_node`` DB value ('root' or 'dc')."""
+    return "root" if is_root_connector(code) else "dc"
 
 
 def default_connection_types() -> tuple[tuple[str, str], ...]:

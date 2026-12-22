@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtCore import Qt, QThread, Signal, QEventLoop
 from PySide6.QtGui import QIcon
 from widgets.splash_screen import SplashScreen
-from db.db_bootstrap import ensure_hierarchy_db
+from db.metadata.bootstrap import ensure_hierarchy_db
 from ui.theme import setup_theme
 from app_info import APP_MUTEX_NAME
 from main_window import MainWindow

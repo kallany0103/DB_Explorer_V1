@@ -24,7 +24,7 @@ def main() -> None:
         print(f"Error: Invalid JSON connection data: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    from db.oracle_utils import (
+    from db.engines.oracle_utils import (
         DEFAULT_ORACLE_PORT,
         build_oracle_dsn,
         diagnose_oracle_error,

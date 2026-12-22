@@ -69,7 +69,7 @@ def introspect_schema_metadata(conn_data: dict, schema_name: str = None) -> dict
     elif "oracle" in db_type:
         target_schema = (schema_name or conn_data.get("user") or conn_data.get("username") or "SYSTEM").upper()
         try:
-            from db.schema_retrieval import get_oracle_schema
+            from db.inspection.schema_retrieval import get_oracle_schema
             ora_schema = get_oracle_schema(conn_data, target_schema)
             for tbl_name, tbl_info in ora_schema.items():
                 cols = {}

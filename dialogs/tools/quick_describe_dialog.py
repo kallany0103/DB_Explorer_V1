@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 import db
 from ui.components import PrimaryButton, SecondaryButton
 from ui.icons import get_icon
+from workers.task_runner import run_task
 
 
 def _extract_object_name(text: str) -> str:
@@ -291,35 +292,45 @@ class QuickDescribeDialog(QDialog):
         self.owner_combo.addItem("Current / Default Schema")
         if not self.conn_data:
             return
-        try:
-            raw_type = (self.conn_data.get("db_type") or self.conn_data.get("code") or "").lower()
-            if "postgres" in raw_type or "pg" in raw_type or self.conn_data.get("host"):
-                conn = db.create_postgres_connection(self.conn_data, bypass_cooldown=True)
+        conn_data = dict(self.conn_data)
+
+        def _fetch_owners() -> list[str]:
+            raw_type = (conn_data.get("db_type") or conn_data.get("code") or "").lower()
+            owners: list[str] = []
+            if "postgres" in raw_type or "pg" in raw_type or conn_data.get("host"):
+                conn = db.create_postgres_connection(conn_data, bypass_cooldown=True)
                 if conn:
-                    cur = conn.cursor()
-                    cur.execute(
-                        "SELECT schema_name FROM information_schema.schemata"
-                        " WHERE schema_name NOT IN ('pg_catalog','information_schema')"
-                        " ORDER BY schema_name"
-                    )
-                    for row in cur.fetchall():
-                        self.owner_combo.addItem(row[0])
-                    cur.close()
-                    conn.close()
-            elif "oracle" in raw_type or self.conn_data.get("service_name"):
-                conn = db.get_pooled_oracle_connection(conn_data=self.conn_data)
-                if conn:
-                    cur = conn.cursor()
-                    cur.execute("SELECT username FROM all_users ORDER BY username")
-                    for row in cur.fetchall():
-                        self.owner_combo.addItem(row[0])
-                    cur.close()
                     try:
+                        cur = conn.cursor()
+                        cur.execute(
+                            "SELECT schema_name FROM information_schema.schemata"
+                            " WHERE schema_name NOT IN ('pg_catalog','information_schema')"
+                            " ORDER BY schema_name"
+                        )
+                        owners = [row[0] for row in cur.fetchall() if row and row[0]]
+                        cur.close()
+                    finally:
                         conn.close()
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+            elif "oracle" in raw_type or conn_data.get("service_name"):
+                conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+                if conn:
+                    try:
+                        cur = conn.cursor()
+                        cur.execute("SELECT username FROM all_users ORDER BY username")
+                        owners = [row[0] for row in cur.fetchall() if row and row[0]]
+                        cur.close()
+                    finally:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+            return owners
+
+        def _apply_owners(owners: list[str]) -> None:
+            for owner in owners:
+                self.owner_combo.addItem(owner)
+
+        run_task(_fetch_owners, on_success=_apply_owners, parent=self)
 
     def _resolve_target(self) -> str:
         name = self.name_edit.text().strip()

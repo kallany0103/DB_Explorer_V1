@@ -536,3 +536,98 @@ def get_primary_key_constraint(cursor, schema_name: str, table_name: str) -> str
     cursor.execute(q, {"own": schema_name.upper(), "tbl": table_name.upper()})
     row = cursor.fetchone()
     return row[0] if row else None
+
+
+LIST_JAVA_OBJECTS = (
+    "SELECT object_name, object_type FROM all_objects "
+    "WHERE owner = :owner AND object_type LIKE 'JAVA %' "
+    "ORDER BY object_type, object_name"
+)
+
+LIST_OBJECTS_BY_TYPE = (
+    "SELECT object_name, object_type FROM all_objects "
+    "WHERE owner = :owner AND object_type = :obj_type "
+    "ORDER BY object_name"
+)
+
+LIST_PUBLIC_DB_LINKS = "SELECT db_link, host FROM all_db_links WHERE owner = 'PUBLIC' ORDER BY db_link"
+
+LIST_PUBLIC_SYNONYMS = (
+    "SELECT synonym_name, table_owner, table_name FROM all_synonyms "
+    "WHERE owner = 'PUBLIC' ORDER BY synonym_name"
+)
+
+GET_ALL_TAB_COLUMNS = (
+    "SELECT column_name, data_type, nullable, data_length, data_precision, data_scale "
+    "FROM all_tab_columns WHERE owner = :owner AND table_name = :tname ORDER BY column_id"
+)
+
+GET_USER_TAB_COLUMNS = (
+    "SELECT column_name, data_type, nullable, data_length, data_precision, data_scale "
+    "FROM user_tab_columns WHERE table_name = :tname ORDER BY column_id"
+)
+
+GET_ALL_PK_COLUMNS = (
+    "SELECT cols.column_name "
+    "FROM all_constraints cons "
+    "JOIN all_cons_columns cols ON cons.constraint_name = cols.constraint_name "
+    "AND cons.owner = cols.owner "
+    "WHERE cons.constraint_type = 'P' AND cons.owner = :owner AND cons.table_name = :tname"
+)
+
+GET_USER_PK_COLUMNS = (
+    "SELECT cols.column_name "
+    "FROM user_constraints cons "
+    "JOIN user_cons_columns cols ON cons.constraint_name = cols.constraint_name "
+    "WHERE cons.constraint_type = 'P' AND cons.table_name = :tname"
+)
+
+GET_ALL_CONSTRAINTS = (
+    "SELECT cons.constraint_name, cons.constraint_type, cols.column_name "
+    "FROM all_constraints cons "
+    "JOIN all_cons_columns cols ON cons.constraint_name = cols.constraint_name "
+    "AND cons.owner = cols.owner "
+    "WHERE cons.owner = :owner AND cons.table_name = :tname "
+    "AND cons.constraint_type IN ('P','U','R') "
+    "ORDER BY cons.constraint_type, cons.constraint_name, cols.position"
+)
+
+GET_USER_CONSTRAINTS = (
+    "SELECT cons.constraint_name, cons.constraint_type, cols.column_name "
+    "FROM user_constraints cons "
+    "JOIN user_cons_columns cols ON cons.constraint_name = cols.constraint_name "
+    "WHERE cons.table_name = :tname AND cons.constraint_type IN ('P','U','R') "
+    "ORDER BY cons.constraint_type, cons.constraint_name, cols.position"
+)
+
+GET_ALL_INDEX_COLUMNS = (
+    "SELECT idx.index_name, idx.uniqueness, cols.column_name "
+    "FROM all_indexes idx "
+    "JOIN all_ind_columns cols ON idx.index_name = cols.index_name "
+    "AND idx.owner = cols.index_owner "
+    "WHERE idx.table_owner = :owner AND idx.table_name = :tname "
+    "ORDER BY idx.index_name, cols.column_position"
+)
+
+GET_USER_INDEX_COLUMNS = (
+    "SELECT idx.index_name, idx.uniqueness, cols.column_name "
+    "FROM user_indexes idx "
+    "JOIN user_ind_columns cols ON idx.index_name = cols.index_name "
+    "WHERE idx.table_name = :tname "
+    "ORDER BY idx.index_name, cols.column_position"
+)
+
+VERSION_QUERIES = (
+    "SELECT BANNER FROM v$version WHERE ROWNUM = 1",
+    "SELECT BANNER_FULL FROM v$version WHERE ROWNUM = 1",
+    "SELECT PRODUCT || ' ' || VERSION FROM product_component_version WHERE ROWNUM = 1",
+)
+
+
+def list_owners_for_object_types(object_types: tuple[str, ...] | list[str]) -> str:
+    placeholders = ",".join(f"'{t}'" for t in object_types)
+    return (
+        f"SELECT DISTINCT owner FROM all_objects "
+        f"WHERE object_type IN ({placeholders}) "
+        f"ORDER BY owner"
+    )

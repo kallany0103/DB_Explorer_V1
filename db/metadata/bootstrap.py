@@ -2,7 +2,7 @@ import os
 import shutil
 import sys
 import sqlite3 as sqlite
-from db.connectors import default_connection_types
+from db.connectors import db_parent_node_for, default_connection_types
 from db.db_connections import DB_FILE
 
 DEFAULT_CONNECTION_TYPES = default_connection_types()
@@ -12,7 +12,8 @@ SCHEMA_STATEMENTS = (
     CREATE TABLE IF NOT EXISTS usf_connection_types (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         code TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL
+        name TEXT NOT NULL,
+        parent_node TEXT NOT NULL DEFAULT 'dc'
     )
     """,
     """
@@ -163,8 +164,8 @@ def ensure_hierarchy_db():
                 [(name, code, name) for code, name in DEFAULT_CONNECTION_TYPES],
             )
             conn.executemany(
-                "INSERT OR IGNORE INTO usf_connection_types (code, name) VALUES (?, ?)",
-                DEFAULT_CONNECTION_TYPES,
+                "INSERT OR IGNORE INTO usf_connection_types (code, name, parent_node) VALUES (?, ?, ?)",
+                [(code, name, db_parent_node_for(code)) for code, name in DEFAULT_CONNECTION_TYPES],
             )
 
             # Ensure missing columns in usf_data_sources are added

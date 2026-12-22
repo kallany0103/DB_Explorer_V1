@@ -1,6 +1,8 @@
 import json
+from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from workers.connection_workers import SyncForeignSchemaWorker
+from workers.task_runner import run_task
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -32,7 +34,7 @@ from dialogs.connections import (
     SchemaOverrideDialog,
     UnifiedConnectionDialog,
 )
-from db.db_retrieval import get_connection_types
+from db.metadata.retrieval import get_connection_types
 
 class ConnectionTypeSelectorDialog(QDialog):
     def __init__(self, parent=None):
@@ -339,7 +341,7 @@ class ConnectionDialogs:
                     target_code = "ORACLE_DB" if code == "ORACLE" else code
                     tid = types.get(target_code)
                     if tid:
-                        groups = db.db_retrieval.get_groups_by_type(tid)
+                        groups = db.metadata.retrieval.get_groups_by_type(tid)
                         if groups:
                             db.add_connection(data, groups[0]["id"])
                 except Exception as save_err:
@@ -351,7 +353,7 @@ class ConnectionDialogs:
                 data=data,
             )
 
-            self.manager.invalidate_uds_cache(connection_id)
+            self.manager.invalidate_udp_cache(connection_id)
             self.manager._save_tree_expansion_state()
             self.manager.load_data()
             self.manager._restore_tree_expansion_state()
@@ -388,7 +390,7 @@ class ConnectionDialogs:
                 ds_id,
                 new_data,
             )
-            self.manager.invalidate_uds_cache(conn_id)
+            self.manager.invalidate_udp_cache(conn_id)
             self.manager.refresh_all_comboboxes()
             self.manager.refresh_single_uds_data_source(conn_id, ds_id)
             self.manager.status.showMessage(f"Data Source '{new_data.get('name')}' updated.", 4000)
@@ -448,12 +450,92 @@ class ConnectionDialogs:
         try:
             db.update_data_source(ds_id, payload)
             if conn_id:
-                self.manager.invalidate_uds_cache(conn_id)
+                self.manager.invalidate_udp_cache(conn_id)
                 self.manager.refresh_all_comboboxes()
                 self.manager.refresh_single_uds_data_source(conn_id, ds_id)
             self.manager.status.showMessage("Table and column overrides updated.", 4000)
         except Exception as e:
             QMessageBox.critical(self.manager, "Error", f"Failed to update schema overrides:\n{e}")
+
+    def edit_flat_file_schema_overrides(self, item, code: str, target_table: str | None = None):
+        """Open SchemaOverrideDialog for a standalone CSV or Excel connection or table item."""
+        raw_data = dict(item.data(Qt.ItemDataRole.UserRole) or {})
+        is_table_item = isinstance(raw_data.get("conn_data"), dict)
+        conn_data = dict(raw_data["conn_data"]) if is_table_item else raw_data
+        if is_table_item and not target_table:
+            target_table = str(raw_data.get("table_name") or item.text() or "").strip() or None
+        conn_id = conn_data.get("id")
+        path = conn_data.get("db_path") or conn_data.get("file_path") or ""
+        if not conn_id or not path:
+            return
+
+        raw_cfg = conn_data.get("config_json")
+        if isinstance(raw_cfg, str) and raw_cfg.strip():
+            try:
+                cfg = json.loads(raw_cfg)
+            except Exception:
+                cfg = {}
+        elif isinstance(raw_cfg, dict):
+            cfg = dict(raw_cfg)
+        else:
+            cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+
+        existing_overrides = cfg.get("table_overrides") or conn_data.get("table_overrides") or {}
+        source_payload = {
+            "source_type": code.upper(),
+            "db_path": path,
+            "file_path": path,
+            "alias": conn_data.get("short_name") or conn_data.get("name") or "data",
+            "display_name": conn_data.get("name") or Path(path).name,
+            "options": cfg,
+            "options_json": json.dumps(cfg),
+        }
+
+        dlg = SchemaOverrideDialog(
+            self.manager,
+            source_payload,
+            existing_overrides=existing_overrides,
+            target_table=target_table,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        new_overrides = dlg.get_overrides()
+        updated_cfg = dict(cfg)
+        if new_overrides:
+            updated_cfg["table_overrides"] = new_overrides
+        else:
+            updated_cfg.pop("table_overrides", None)
+
+        conn_data["config_json"] = json.dumps(updated_cfg)
+        if new_overrides:
+            conn_data["table_overrides"] = new_overrides
+        else:
+            conn_data.pop("table_overrides", None)
+
+        try:
+            db.update_connection(conn_data)
+            from db.connection_pool import invalidate_flat_file_pool
+            invalidate_flat_file_pool(path)
+            if is_table_item:
+                raw_data["conn_data"] = conn_data
+                item.setData(raw_data, Qt.ItemDataRole.UserRole)
+                cur_idx = self.manager.tree.currentIndex()
+                if cur_idx.isValid():
+                    src_idx = self.manager.proxy_model.mapToSource(cur_idx)
+                    conn_item = self.manager.model.itemFromIndex(src_idx)
+                    if conn_item is not None:
+                        conn_item.setData(conn_data, Qt.ItemDataRole.UserRole)
+                    self.manager.refresh_object_explorer(src_idx, collapse=False)
+            else:
+                item.setData(conn_data, Qt.ItemDataRole.UserRole)
+                self.manager.refresh_object_explorer(item.index(), collapse=False)
+            self.manager.refresh_all_comboboxes()
+            self.manager.status.showMessage("Columns and data types updated.", 4000)
+        except Exception as e:
+            QMessageBox.critical(self.manager, "Error", f"Failed to update columns and data types:\n{e}")
 
     def delete_data_source(self, item):
         ds_data = item.data(Qt.ItemDataRole.UserRole)
@@ -483,7 +565,7 @@ class ConnectionDialogs:
                 db.drop_postgres_fdw_source(host_conn_data, server_name, schema_name)
 
             db.delete_data_source(ds_id)
-            self.manager.invalidate_uds_cache(ds_data.get("connection_id"))
+            self.manager.invalidate_udp_cache(ds_data.get("connection_id"))
 
             self.manager._save_tree_expansion_state()
             self.manager.load_data()
@@ -798,7 +880,7 @@ class ConnectionDialogs:
                     target_code = "ORACLE_DB" if code == "ORACLE" else code
                     tid = types.get(target_code)
                     if tid:
-                        groups = db.db_retrieval.get_groups_by_type(tid)
+                        groups = db.metadata.retrieval.get_groups_by_type(tid)
                         if groups:
                             standalone_id = db.add_connection(src_data, groups[0]["id"])
                             if standalone_id:
@@ -1139,57 +1221,61 @@ class ConnectionDialogs:
                     QMessageBox.warning(self.manager, "Error", f"Invalid port number: {port}")
                     return
 
-                conn = None
-                last_error = None
-                try:
+                def _change_pg_password():
                     conn = psycopg2.connect(
                         host=host,
                         port=port,
                         database=database,
                         user=username,
                         password=old_pwd,
-                        connect_timeout=10
+                        connect_timeout=10,
                     )
-                except psycopg2.OperationalError as attempt_err:
-                    last_error = attempt_err
+                    try:
+                        conn.autocommit = True
+                        with conn.cursor() as cur:
+                            query = pgsql.SQL("ALTER USER {} WITH PASSWORD %s").format(pgsql.Identifier(username))
+                            cur.execute(query, (new_pwd,))
+                    finally:
+                        conn.close()
+                    updated = dict(temp_conn_data)
+                    updated["password"] = new_pwd
+                    db.update_connection(updated)
+                    db.invalidate_pool(updated)
+                    return updated
 
-                if conn is None:
-                    err_str = str(last_error)
+                def _on_pw_changed(updated):
+                    if (
+                        hasattr(self.manager, "active_postgres_conn")
+                        and self.manager.active_postgres_conn
+                        and self.manager.active_postgres_conn.get("id") == updated.get("id")
+                    ):
+                        self.manager.active_postgres_conn = updated
+                    item.setData(updated, Qt.ItemDataRole.UserRole)
+                    ToastNotification.show_toast(
+                        self.manager,
+                        f"Server password for '{username}' successfully changed!",
+                        kind="success",
+                    )
+
+                def _on_pw_error(err_str):
                     if "authentication failed" in err_str.lower():
                         QMessageBox.critical(
                             self.manager,
                             "Wrong Current Password",
                             f"The 'Current Password' you entered is incorrect.\n\n"
                             f"Please enter the password that is currently active on the "
-                            f"PostgreSQL server for user '{username}'."
+                            f"PostgreSQL server for user '{username}'.",
                         )
                     else:
-                        QMessageBox.critical(self.manager, "Connection Failed", f"Could not reach the server:\n{last_error}")
-                    return
+                        QMessageBox.critical(self.manager, "Error", f"Failed to change server password:\n{err_str}")
 
-                conn.autocommit = True
-                with conn.cursor() as cur:
-                    query = pgsql.SQL("ALTER USER {} WITH PASSWORD %s").format(pgsql.Identifier(username))
-                    cur.execute(query, (new_pwd,))
-                conn.close()
-
-                # Server password changed — sync the app's stored password too
-                temp_conn_data["password"] = new_pwd
-                db.update_connection(temp_conn_data)
-                db.invalidate_pool(temp_conn_data)
-
-                if (
-                    hasattr(self.manager, "active_postgres_conn")
-                    and self.manager.active_postgres_conn
-                    and self.manager.active_postgres_conn.get("id") == temp_conn_data.get("id")
-                ):
-                    self.manager.active_postgres_conn = temp_conn_data
-
-                item.setData(temp_conn_data, Qt.ItemDataRole.UserRole)
-                ToastNotification.show_toast(
-                    self.manager,
-                    f"Server password for '{username}' successfully changed!",
-                    kind="success"
+                ToastNotification.show_toast(self.manager, f"Updating password for '{username}'...", kind="info")
+                run_task(
+                    _change_pg_password,
+                    on_success=_on_pw_changed,
+                    on_error=_on_pw_error,
+                    thread_pool=getattr(self.manager, "thread_pool", None),
+                    parent=self.manager,
                 )
 
             except Exception as e:
@@ -1363,7 +1449,7 @@ class ConnectionDialogs:
                             data=src,
                         )
 
-                self.manager.invalidate_uds_cache(conn_id)
+                self.manager.invalidate_udp_cache(conn_id)
                 if (
                     hasattr(self.manager, "active_postgres_conn")
                     and self.manager.active_postgres_conn
@@ -1398,15 +1484,6 @@ class ConnectionDialogs:
         dialog.set_original_password(orig_pwd)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             new_data = dialog.getData()
-            if str(new_data.get("password", "") or "") != orig_pwd:
-                QMessageBox.warning(
-                    self.manager,
-                    "Reset Password",
-                    "Password cannot be changed directly from Edit Connection.\n"
-                    "Please use 'Change Password' to reset or change your password."
-                )
-                return
-            new_data["password"] = orig_pwd
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)

@@ -8,8 +8,9 @@ from PySide6.QtCore import Qt, QModelIndex, QTimer
 from ui.icons import get_icon
 from PySide6.QtGui import QStandardItem
 from PySide6.QtWidgets import (
-    QWidget,
     QApplication,
+    QComboBox,
+    QWidget,
 )
 from ui.components import ToastNotification
 from ui.feature_flags import import_feature_symbol, is_connection_type_enabled
@@ -19,8 +20,11 @@ from db.connectors import (
     CATEGORY_PLANE,
     get_connector_sort_key,
     is_connector_category,
+    is_root_connector,
 )
+from db.metadata.udp_cache import load_udp_schema_cache, save_udp_schema_cache
 from widgets.connection_manager.tree_helpers import TreeHelpers
+from widgets.connection_manager.schema_tree_model import SchemaTreeModel
 from widgets.connection_manager.ui import ConnectionUI
 from widgets.connection_manager.schema_loaders import SchemaLoader
 from widgets.connection_manager.table_details import TableDetailsLoader
@@ -73,6 +77,7 @@ class ConnectionManager(QWidget):
         self.active_postgres_conn = None
         self._schema_states = {}
         self._uds_schema_cache = {}
+        self._schema_tree_model = SchemaTreeModel(self)
         self._current_conn_id = None
         self._skip_expansion_restore = False
 
@@ -145,9 +150,12 @@ class ConnectionManager(QWidget):
         index = self.schema_tree.currentIndex()
         if not index.isValid():
             return None, None, None
-        item = self.schema_model.itemFromIndex(index)
-        item_data = item.data(Qt.ItemDataRole.UserRole)
-        return item, item_data, item.text() if item else None
+        active_model = self.schema_tree.model()
+        if active_model is self.schema_model:
+            item = self.schema_model.itemFromIndex(index)
+            item_data = item.data(Qt.ItemDataRole.UserRole) if item else None
+            return item, item_data, item.text() if item else None
+        return None, index.data(Qt.ItemDataRole.UserRole), index.data(Qt.ItemDataRole.DisplayRole)
 
     def prepare_inspector_item_data(self, item_data, obj_name):
         """Normalize tree UserRole payloads for inspector workbench workers."""
@@ -313,7 +321,7 @@ class ConnectionManager(QWidget):
             self.status.showMessage(f"Error refreshing explorer: {e}", 5000)
             traceback.print_exc()
     
-    def invalidate_uds_cache(self, conn_id=None):
+    def invalidate_udp_cache(self, conn_id=None):
         """Clears cached UDS schema tree data and pooled DuckDB sessions for one or all UDS workspaces."""
         if conn_id is None:
             self._uds_schema_cache.clear()
@@ -361,9 +369,14 @@ class ConnectionManager(QWidget):
         ds_label = ds_data.get("display_name") or ds_data.get("name") or "Data Source"
         self.status.showMessage(f"Refreshing '{ds_label}'...", 3000)
 
-        # Spin the matching node in Database Schema if visible
+        # Spin the matching node in Database Schema if visible (QStandardItemModel only)
         schema_ds_item = None
-        if self._current_conn_id == conn_id and hasattr(self, "schema_model"):
+        active_model = self.schema_tree.model() if hasattr(self, "schema_tree") else None
+        if (
+            self._current_conn_id == conn_id
+            and hasattr(self, "schema_model")
+            and active_model is self.schema_model
+        ):
             for r in range(self.schema_model.rowCount()):
                 it = self.schema_model.item(r, 0)
                 if it and it.data(Qt.ItemDataRole.UserRole + 1) == ds_id:
@@ -424,9 +437,10 @@ class ConnectionManager(QWidget):
                 self._schema_spinner.stop()
             if hasattr(self, "_uds_schema_cache") and conn_id in self._uds_schema_cache:
                 self._uds_schema_cache[conn_id]["unified_views"] = unified_views
-            if index.isValid() and self.schema_model.itemFromIndex(index) is item:
-                self.schema_loader.populate_unified_views_node(item, conn_data, unified_views)
-                if not collapse:
+            uds_model = getattr(self, "_schema_tree_model", None)
+            if uds_model is not None and self.schema_tree.model() is uds_model:
+                uds_model._update_unified_views_in_place(conn_data, unified_views)
+                if not collapse and index.isValid():
                     self.schema_tree.expand(index)
                 self.tree_helpers.update_schema_column_widths()
             self.status.showMessage("Unified Views refreshed.", 3000)
@@ -452,7 +466,7 @@ class ConnectionManager(QWidget):
         if not conn_id:
             return
 
-        self.invalidate_uds_cache(conn_id)
+        self.invalidate_udp_cache(conn_id)
 
         conn_name = item.text()
 
@@ -475,7 +489,8 @@ class ConnectionManager(QWidget):
 
         schema_index = self._find_schema_item_by_data(item_data)
         if schema_index and schema_index.isValid():
-            schema_item = self.schema_model.itemFromIndex(schema_index)
+            is_virtual = self.schema_tree.model() is getattr(self, "_schema_tree_model", object())
+            schema_item = None if is_virtual else self.schema_model.itemFromIndex(schema_index)
             if schema_item:
                 self._schema_spinner.start(schema_item)
                 QApplication.processEvents()
@@ -502,22 +517,20 @@ class ConnectionManager(QWidget):
     
     def _find_schema_item_by_data(self, target_data):
         """Find the schema tree item matching the given data."""
+        active_model = self.schema_tree.model() or self.schema_model
+
         def search_items(parent_index):
-            for row in range(self.schema_model.rowCount(parent_index)):
-                index = self.schema_model.index(row, 0, parent_index)
-                item = self.schema_model.itemFromIndex(index)
-                if item:
-                    item_data = item.data(Qt.ItemDataRole.UserRole)
-                    if item_data and item_data.get('table_name') == target_data.get('table_name'):
-                        # Check if it's the same connection
-                        if item_data.get('conn_data', {}).get('id') == target_data.get('conn_data', {}).get('id'):
-                            return index
-                    # Search children
-                    child_result = search_items(index)
-                    if child_result:
-                        return child_result
+            for row in range(active_model.rowCount(parent_index)):
+                index = active_model.index(row, 0, parent_index)
+                item_data = index.data(Qt.ItemDataRole.UserRole)
+                if item_data and item_data.get('table_name') == target_data.get('table_name'):
+                    if item_data.get('conn_data', {}).get('id') == target_data.get('conn_data', {}).get('id'):
+                        return index
+                child_result = search_items(index)
+                if child_result:
+                    return child_result
             return None
-        
+
         return search_items(QModelIndex())
     
     def _full_refresh(self, collapse=False):
@@ -544,15 +557,21 @@ class ConnectionManager(QWidget):
         if not index or not index.isValid():
             return
 
-        item = self.schema_model.itemFromIndex(index)
-        if not item:
-            return
-
-        item_data = item.data(Qt.ItemDataRole.UserRole)
+        active_model = self.schema_tree.model()
+        is_virtual = active_model is getattr(self, "_schema_tree_model", object())
+        if is_virtual:
+            item = None
+            item_data = index.data(Qt.ItemDataRole.UserRole)
+            display_name = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        else:
+            item = self.schema_model.itemFromIndex(index)
+            if not item:
+                return
+            item_data = item.data(Qt.ItemDataRole.UserRole)
+            display_name = item.text()
         if not item_data:
             return
 
-        display_name = item.text()
         node_type = item_data.get('type', '')
 
         if node_type == 'data_source':
@@ -573,36 +592,42 @@ class ConnectionManager(QWidget):
                 self.refresh_single_uds_data_source(conn_id, ds_id, collapse=collapse)
                 return
 
-        # Spinner helper (sync ops: shows one frame; better than nothing)
         def _spin_and_reload(target_index, target_item):
-            self._schema_spinner.start(target_item)
-            QApplication.processEvents()
+            if target_item is not None:
+                self._schema_spinner.start(target_item)
+                QApplication.processEvents()
             self.table_details_loader.load_tables_on_expand(target_index, force=True)
-            self._schema_spinner.stop()
+            if target_item is not None:
+                self._schema_spinner.stop()
 
         _GROUPS_THAT_REFRESH_PARENT = (
-            'schema_group', 
-            'columns_group', 
-            'constraints_group', 
-            'indexes_group', 
-            'triggers_group', 
-            'policies_group'
+            'schema_group',
+            'columns_group',
+            'constraints_group',
+            'indexes_group',
+            'triggers_group',
+            'policies_group',
         )
 
         if node_type in _GROUPS_THAT_REFRESH_PARENT:
             parent_index = index.parent()
             if parent_index and parent_index.isValid():
-                parent_item = self.schema_model.itemFromIndex(parent_index)
-                if parent_item:
-                    parent_data = parent_item.data(Qt.ItemDataRole.UserRole)
-                    if parent_data:
-                        self._skip_expansion_restore = collapse
-                        _spin_and_reload(parent_index, parent_item)
-                        if collapse:
-                            QTimer.singleShot(300, lambda: self.schema_tree.collapse(parent_index) if parent_index.isValid() else None)
-                            QTimer.singleShot(600, lambda: setattr(self, '_skip_expansion_restore', False))
-                        self.status.showMessage(f"Parent '{parent_item.text()}' refreshed.", 3000)
-                        return
+                if is_virtual:
+                    parent_item = None
+                    parent_data = parent_index.data(Qt.ItemDataRole.UserRole)
+                    parent_label = str(parent_index.data(Qt.ItemDataRole.DisplayRole) or "")
+                else:
+                    parent_item = self.schema_model.itemFromIndex(parent_index)
+                    parent_data = parent_item.data(Qt.ItemDataRole.UserRole) if parent_item else None
+                    parent_label = parent_item.text() if parent_item else ""
+                if parent_data:
+                    self._skip_expansion_restore = collapse
+                    _spin_and_reload(parent_index, parent_item)
+                    if collapse:
+                        QTimer.singleShot(300, lambda: self.schema_tree.collapse(parent_index) if parent_index.isValid() else None)
+                        QTimer.singleShot(600, lambda: setattr(self, '_skip_expansion_restore', False))
+                    self.status.showMessage(f"Parent '{parent_label}' refreshed.", 3000)
+                    return
 
         self._skip_expansion_restore = collapse
         _spin_and_reload(index, item)
@@ -705,10 +730,28 @@ class ConnectionManager(QWidget):
                         connection_group_item.appendRows(conn_items)
                     connection_type_item.appendRow(connection_group_item)
 
-                if is_connector_category(code, CATEGORY_PLANE):
+                parent_node = str(connection_type_data.get("parent_node") or "").strip().lower()
+                is_root = parent_node == "root" if parent_node else is_root_connector(code)
+                if is_root:
                     root_items.append(connection_type_item)
                 else:
                     data_connector_items.append(connection_type_item)
+
+            plane_items = [
+                it for it in root_items
+                if is_connector_category(it.data(Qt.ItemDataRole.UserRole), CATEGORY_PLANE)
+            ]
+            db_root_items = [
+                it for it in root_items
+                if not is_connector_category(it.data(Qt.ItemDataRole.UserRole), CATEGORY_PLANE)
+            ]
+            db_root_items.sort(
+                key=lambda item: get_connector_sort_key(
+                    item.data(Qt.ItemDataRole.UserRole),
+                    item.text(),
+                )
+            )
+            ordered_root: list[QStandardItem] = list(db_root_items)
 
             if data_connector_items:
                 data_connector_items.sort(
@@ -722,7 +765,10 @@ class ConnectionManager(QWidget):
                 data_connectors_root.setData("DATA_CONNECTORS", Qt.ItemDataRole.UserRole + 2)
                 self._set_tree_item_icon(data_connectors_root, level="DATA_CONNECTORS")
                 data_connectors_root.appendRows(data_connector_items)
-                root_items.insert(0, data_connectors_root)
+                ordered_root.append(data_connectors_root)
+
+            ordered_root.extend(plane_items)
+            root_items = ordered_root
 
             # Batch-append all root items in one call, then reconnect proxy
             if root_items:
@@ -813,6 +859,8 @@ class ConnectionManager(QWidget):
         if self._current_conn_id:
             self._save_schema_tree_expansion_state(self._current_conn_id)
         
+        if self.schema_tree.model() is not self.schema_model:
+            self.schema_tree.setModel(self.schema_model)
         self.schema_model.clear()
         self.schema_model.setHorizontalHeaderLabels(["Database Schema"])
         if hasattr(self, "schema_status_label"):
@@ -848,17 +896,50 @@ class ConnectionManager(QWidget):
         conn_name = item.text()
         if hasattr(self.main_window, "results_manager"):
             self.main_window.results_manager.add_connection_notification(conn_name)
+        self._sync_active_worksheet_connection(new_conn_id)
 
         if "unified" in connection_type_name or "udp" in connection_type_name or db_type == "udp":
             self.active_postgres_conn = conn_data
             cached_uds = self._uds_schema_cache.get(new_conn_id) if new_conn_id else None
+            if cached_uds is None and new_conn_id:
+                cached_uds = load_udp_schema_cache(new_conn_id, conn_data)
             if cached_uds is not None:
                 self.schema_loader.populate_uds_schema(cached_uds, skip_restore=skip_restore)
-                self.status.showMessage(f"Loaded UDP for {conn_name} (cached).", 2000)
+                self.status.showMessage(f"Refreshing UDP schema for {conn_name}...", 2000)
+                worker = UDSSchemaWorker(conn_data)
+                self._start_udp_background_refresh(item, worker, new_conn_id, skip_restore=skip_restore)
                 return
+
+            # No cache yet — show instant skeleton rows and stream each source as it finishes.
+            raw_sources = db.get_data_sources_by_connection(new_conn_id) if new_conn_id else []
+            if not raw_sources:
+                raw_sources = conn_data.get("usf_data_sources", [])
+            skeleton_entries = [
+                {
+                    "ds_data": {**dict(ds), "mode_label": "Loading...", "is_healthy": True},
+                    "schemas": {},
+                    "foreign_tables": [],
+                }
+                for ds in raw_sources
+            ]
+            skeleton_views = db.get_unified_views_by_connection(new_conn_id) if new_conn_id else []
+            if skeleton_entries or skeleton_views:
+                self.schema_loader.populate_uds_schema(
+                    {
+                        "conn_data": conn_data,
+                        "data_sources": skeleton_entries,
+                        "unified_views": skeleton_views,
+                    },
+                    skip_restore=skip_restore,
+                )
+                self.status.showMessage(f"Loading UDP for {conn_name}...", 3000)
+                worker = UDSSchemaWorker(conn_data)
+                self._start_udp_background_refresh(item, worker, new_conn_id, skip_restore=skip_restore)
+                return
+
             self.status.showMessage(f"Loading UDP for {conn_name}...", 3000)
             worker = UDSSchemaWorker(conn_data)
-            self._start_schema_load(item, worker, self.schema_loader.populate_uds_schema, skip_restore=skip_restore)
+            self._start_schema_load(item, worker, self._on_udp_schema_loaded, skip_restore=skip_restore)
         elif ("postgres" in connection_type_name or db_type in ("postgres", "postgresql")) and (conn_data.get("host") or conn_data.get("dsn")):
             self.active_postgres_conn = conn_data
             self.status.showMessage(f"Loading schema for {conn_data.get('name')}...", 3000)
@@ -889,6 +970,93 @@ class ConnectionManager(QWidget):
             )
         else:
             self.status.showMessage("Unknown connection type.", 3000)
+
+    def _sync_active_worksheet_connection(self, conn_id):
+        """Select *conn_id* in the active worksheet tab's connection dropdown."""
+        if conn_id is None or not hasattr(self, "tab_widget") or not self.tab_widget:
+            return
+        current_tab = self.tab_widget.currentWidget()
+        if not current_tab:
+            return
+        combo = current_tab.findChild(QComboBox, "db_combo_box")
+        if not combo:
+            return
+        for i in range(combo.count()):
+            data = combo.itemData(i)
+            if isinstance(data, dict) and data.get("id") == conn_id:
+                if combo.currentIndex() != i:
+                    combo.setCurrentIndex(i)
+                break
+
+    def _on_udp_schema_loaded(self, data, skip_restore=False):
+        conn_id = (data.get("conn_data") or {}).get("id")
+        if conn_id is not None:
+            save_udp_schema_cache(conn_id, data)
+        self.schema_loader.populate_uds_schema(data, skip_restore=skip_restore)
+
+    def _start_udp_background_refresh(self, item, worker, target_conn_id, skip_restore=False):
+        """Stream per-source UDP updates and silently revalidate cached metadata."""
+        self._schema_load_token += 1
+        current_token = self._schema_load_token
+        self._spinner.start(item)
+        self._active_schema_workers.append(worker)
+        guard = [True]
+        worker._signal_guard = guard
+
+        def _remove_worker():
+            if worker in self._active_schema_workers:
+                self._active_schema_workers.remove(worker)
+
+        def on_source_loaded(payload):
+            if not guard[0] or current_token != self._schema_load_token:
+                return
+            if target_conn_id and self._current_conn_id != target_conn_id:
+                return
+            conn_data = payload.get("conn_data") or {}
+            entry = payload.get("entry") or {}
+            if self.schema_tree.model() is self._schema_tree_model:
+                self._schema_tree_model.upsert_source_entry(conn_data, entry)
+
+        def on_finished(data):
+            if not guard[0]:
+                return
+            _remove_worker()
+            if current_token != self._schema_load_token or (
+                target_conn_id and self._current_conn_id != target_conn_id
+            ):
+                return
+            self._spinner.stop()
+            if target_conn_id is not None:
+                self._uds_schema_cache[target_conn_id] = data
+                save_udp_schema_cache(target_conn_id, data)
+            self.last_uds_schema_data = data
+            if self.schema_tree.model() is self._schema_tree_model:
+                self._schema_tree_model.set_schema_data(data)
+            else:
+                self.schema_loader.populate_uds_schema(data, skip_restore=skip_restore)
+            data_sources = data.get("data_sources") or []
+            status_text = f"{len(data_sources):,} data sources"
+            if hasattr(self, "schema_status_label"):
+                self.schema_status_label.setText(status_text)
+            self._default_schema_status = status_text
+            self.tree_helpers.update_schema_column_widths()
+            self.status.showMessage(f"UDP schema up to date ({len(data_sources):,} sources).", 2500)
+
+        def on_error(message):
+            if not guard[0]:
+                return
+            _remove_worker()
+            if current_token != self._schema_load_token or (
+                target_conn_id and self._current_conn_id != target_conn_id
+            ):
+                return
+            self._spinner.stop()
+            self.status.showMessage(f"UDP background refresh error: {message}", 4000)
+
+        worker.signals.source_loaded.connect(on_source_loaded)
+        worker.signals.finished.connect(on_finished)
+        worker.signals.error.connect(on_error)
+        self.thread_pool.start(worker)
 
     def _start_schema_load(self, item, worker, populate_fn, skip_restore=False):
         self._schema_load_token += 1
@@ -978,12 +1146,24 @@ class ConnectionManager(QWidget):
             self.add_tab()
 
     def schema_item_double_clicked(self, index: QModelIndex):
-        item = self.schema_model.itemFromIndex(index)
-        if not item:
-            return
-        item_data = item.data(Qt.ItemDataRole.UserRole)
+        active_model = self.schema_tree.model()
+        is_virtual = active_model is getattr(self, "_schema_tree_model", object())
+        if is_virtual:
+            item_data = index.data(Qt.ItemDataRole.UserRole)
+            item_text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+            item = None
+        else:
+            item = self.schema_model.itemFromIndex(index)
+            if not item:
+                return
+            item_data = item.data(Qt.ItemDataRole.UserRole)
+            item_text = item.text()
+
         if not item_data or not isinstance(item_data, dict):
-            if item.rowCount() > 0:
+            has_children = (
+                active_model.rowCount(index) > 0 if is_virtual and active_model else (item.rowCount() > 0 if item else False)
+            )
+            if has_children:
                 if self.schema_tree.isExpanded(index):
                     self.schema_tree.collapse(index)
                 else:
@@ -993,7 +1173,7 @@ class ConnectionManager(QWidget):
         table_name = item_data.get("table_name")
         table_type = (item_data.get("table_type") or "").upper()
         node_type = (item_data.get("type") or "").lower()
-        obj_name = table_name or item.text()
+        obj_name = table_name or item_text
 
         # Programmable objects (Packages, Procedures, Functions, Triggers, Types)
         programmable_types = {
@@ -1038,11 +1218,14 @@ class ConnectionManager(QWidget):
             "SYNONYM",
         }
         if table_name and (table_type in tabular_types or not table_type or node_type in ("table", "view")):
-            self.connection_actions.query_table_rows(item_data, item.text(), limit=None, execute_now=True)
+            self.connection_actions.query_table_rows(item_data, item_text, limit=None, execute_now=True)
             return
 
         # Folder / Group / Schema / Expandable container nodes: toggle expand / collapse
-        if item.rowCount() > 0:
+        has_children = (
+            active_model.rowCount(index) > 0 if is_virtual and active_model else (item.rowCount() > 0 if item else False)
+        )
+        if has_children:
             if self.schema_tree.isExpanded(index):
                 self.schema_tree.collapse(index)
             else:
@@ -1058,10 +1241,16 @@ class ConnectionManager(QWidget):
         self.context_menu_handler.show_context_menu(pos)
 
     def load_sqlite_schema(self, conn_data):
-        self.schema_loader.load_sqlite_schema(conn_data)
+        if conn_data:
+            self._current_conn_id = conn_data.get("id")
+        worker = SQLiteSchemaWorker(conn_data)
+        self._start_schema_load(None, worker, self.schema_loader.populate_sqlite_schema)
 
     def load_postgres_schema(self, conn_data):
-        self.schema_loader.load_postgres_schema(conn_data)
+        if conn_data:
+            self._current_conn_id = conn_data.get("id")
+        worker = PostgresSchemaWorker(conn_data)
+        self._start_schema_load(None, worker, self.schema_loader.populate_postgres_schema)
 
     def show_schema_context_menu(self, position):
         self.context_menu_handler.show_schema_context_menu(position)
@@ -1070,7 +1259,10 @@ class ConnectionManager(QWidget):
         self.schema_loader.update_schema_context(schema_name, schema_type, table_count)
 
     def load_csv_schema(self, conn_data):
-        self.schema_loader.load_csv_schema(conn_data)
+        if conn_data:
+            self._current_conn_id = conn_data.get("id")
+        worker = CsvSchemaWorker(conn_data)
+        self._start_schema_load(None, worker, self.schema_loader.populate_csv_schema)
 
     def load_servicenow_schema(self, conn_data):
         ToastNotification.dismiss_all()

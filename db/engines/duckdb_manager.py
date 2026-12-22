@@ -185,12 +185,16 @@ class DuckDBManager:
             raise last_exc
 
     @staticmethod
-    def create_csv_session(path_str: str) -> duckdb.DuckDBPyConnection:
+    def create_csv_session(
+        path_str: str,
+        options: dict[str, Any] | None = None,
+    ) -> duckdb.DuckDBPyConnection:
         """
         Creates an in-memory DuckDB connection with views mounted for all .csv files.
 
         Args:
             path_str: Path to a CSV file or a folder containing .csv files.
+            options: Optional flat-file options dict (supports ``all_varchar`` and ``table_overrides``).
 
         Returns:
             duckdb.DuckDBPyConnection: Active connection with registered views.
@@ -200,12 +204,17 @@ class DuckDBManager:
 
         conn = duckdb.connect(database=":memory:")
         target_path = Path(path_str)
+        opts = options if isinstance(options, dict) else {}
+        all_varchar = bool(opts.get("all_varchar", False))
 
         if target_path.is_file() and target_path.suffix.lower() == ".csv":
-            view_name = _sanitize_table_name(target_path.name)
+            orig_name = _sanitize_table_name(target_path.name)
+            view_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_name)
             escaped_path = str(target_path.resolve()).replace("\\", "/")
-            DuckDBManager._create_csv_view(conn, f'"{view_name}"', escaped_path)
-            if view_name != target_path.name:
+            DuckDBManager._create_csv_view(
+                conn, f'"{view_name}"', escaped_path, projection=projection, all_varchar=all_varchar
+            )
+            if view_name == orig_name and view_name != target_path.name:
                 try:
                     conn.execute(
                         f'CREATE OR REPLACE VIEW "{target_path.name}" AS '
@@ -216,13 +225,16 @@ class DuckDBManager:
         elif target_path.is_dir():
             for item in target_path.iterdir():
                 if item.is_file() and item.suffix.lower() == ".csv":
-                    view_name = _sanitize_table_name(item.name)
+                    orig_name = _sanitize_table_name(item.name)
+                    view_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_name)
                     escaped_path = str(item.resolve()).replace("\\", "/")
                     try:
-                        DuckDBManager._create_csv_view(conn, f'"{view_name}"', escaped_path)
+                        DuckDBManager._create_csv_view(
+                            conn, f'"{view_name}"', escaped_path, projection=projection, all_varchar=all_varchar
+                        )
                     except Exception:
                         continue
-                    if view_name != item.name:
+                    if view_name == orig_name and view_name != item.name:
                         try:
                             conn.execute(
                                 f'CREATE OR REPLACE VIEW "{item.name}" AS '
@@ -233,19 +245,24 @@ class DuckDBManager:
         return ThreadSafeConnectionProxy(conn)
 
     @staticmethod
-    def create_excel_session(path_str: str) -> ThreadSafeConnectionProxy:
+    def create_excel_session(
+        path_str: str,
+        options: dict[str, Any] | None = None,
+    ) -> ThreadSafeConnectionProxy:
         """Creates an in-memory DuckDB connection with views mounted for Excel (.xlsx/.xlsm) sheets."""
         if not path_str or not os.path.exists(path_str):
             raise FileNotFoundError(f"Excel path does not exist: {path_str}")
 
         conn = duckdb.connect(database=":memory:")
         conn.execute("INSTALL excel; LOAD excel;")
-        for view_name, resolved_path, sheet_name in _discover_excel_sheets(path_str):
+        opts = options if isinstance(options, dict) else {}
+        for orig_view, resolved_path, sheet_name in _discover_excel_sheets(path_str):
+            view_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_view)
             esc_path = resolved_path.replace("\\", "/").replace("'", "''")
             esc_sheet = DuckDBManager._escape_sql_literal(sheet_name)
             conn.execute(
                 f'CREATE OR REPLACE VIEW "{view_name}" AS '
-                f"SELECT * FROM read_xlsx('{esc_path}', sheet='{esc_sheet}', header=true)"
+                f"SELECT {projection} FROM read_xlsx('{esc_path}', sheet='{esc_sheet}', header=true)"
             )
         return ThreadSafeConnectionProxy(conn)
 
@@ -292,7 +309,7 @@ class DuckDBManager:
     @staticmethod
     def sanitize_alias(name: str) -> str:
         """Sanitizes a source name into an unquoted lowercase SQL catalog alias."""
-        from db.db_modifications import sanitize_sql_alias
+        from db.metadata.modifications import sanitize_sql_alias
         return sanitize_sql_alias(name)
 
     @staticmethod
@@ -325,7 +342,7 @@ class DuckDBManager:
     @staticmethod
     def resolve_uds_oracle_extension(data_sources: list[dict[str, Any]] | None) -> str | None:
         """Return 'oracle' if any live Oracle source uses Oracle Client, 'oracle_scanner' if pure wire-protocol, else None."""
-        from db.oracle_utils import uses_oracle_client
+        from db.engines.oracle_utils import uses_oracle_client
 
         live_oracle = [
             ds for ds in (data_sources or [])
@@ -438,7 +455,7 @@ class DuckDBManager:
             if sync_mode == "cached":
                 stmts.append(f"-- Cached Oracle snapshot schema \"{alias}\" (synced via oracledb)")
             else:
-                from db.oracle_utils import find_default_tns_admin_dir, parse_oracle_dsn, uses_oracle_client
+                from db.engines.oracle_utils import find_default_tns_admin_dir, parse_oracle_dsn, uses_oracle_client
 
                 ext = oracle_ext or ("oracle" if uses_oracle_client(source_data) else "oracle_scanner")
                 secret_name = f"sec_{alias}"
@@ -636,6 +653,7 @@ class DuckDBManager:
         conn: duckdb.DuckDBPyConnection,
         ds: dict[str, Any],
         oracle_ext: str | None = None,
+        skip_sn_ping: bool = False,
     ) -> dict[str, Any]:
         """Mount a single data source into an existing UDS DuckDB session and return its status dict."""
         alias = DuckDBManager.sanitize_alias(
@@ -662,7 +680,7 @@ class DuckDBManager:
                         DuckDBManager.refresh_uds_oracle_cache(conn, ds)
                     mode_label = "Cached"
                 else:
-                    from db.oracle_utils import uses_oracle_client
+                    from db.engines.oracle_utils import uses_oracle_client
 
                     ext = oracle_ext or ("oracle" if uses_oracle_client(ds) else "oracle_scanner")
                     if ext == "oracle":
@@ -674,8 +692,8 @@ class DuckDBManager:
             elif source_type == "SERVICENOW":
                 linked_id = ds.get("linked_connection_id") or ds.get("id") or "default"
                 sn_path = DuckDBManager.get_servicenow_duckdb_path(linked_id)
-                if sync_mode != "cached":
-                    from db.servicenow_metadata import test_servicenow_connection
+                if sync_mode != "cached" and not (skip_sn_ping and os.path.exists(sn_path)):
+                    from db.engines.servicenow_metadata import test_servicenow_connection
                     ok, msg = test_servicenow_connection(ds)
                     if not ok:
                         raise ConnectionError(msg)
@@ -687,7 +705,7 @@ class DuckDBManager:
                 selected_tbls = [t for t in selected_tbls if t]
 
                 if selected_tbls:
-                    from db.servicenow_dlt import get_synced_tables, sync_servicenow_table
+                    from db.engines.servicenow_dlt import get_synced_tables, sync_servicenow_table
                     synced = {t.lower() for t in get_synced_tables(sn_path)} if os.path.exists(sn_path) else set()
                     missing = [t for t in selected_tbls if t not in synced]
                     if missing:
@@ -744,7 +762,7 @@ class DuckDBManager:
         conn_id = conn_data.get("id")
         if data_sources is None:
             if conn_id:
-                from db.db_retrieval import get_data_sources_by_connection
+                from db.metadata.retrieval import get_data_sources_by_connection
                 data_sources = get_data_sources_by_connection(conn_id)
             else:
                 data_sources = conn_data.get("usf_data_sources") or []
@@ -798,7 +816,7 @@ class DuckDBManager:
     def _replay_virtual_views(conn: duckdb.DuckDBPyConnection, conn_id: int | str) -> None:
         """Recreate stored virtual Unified Views in memory with per-view error isolation."""
         try:
-            from db.db_retrieval import get_unified_views_by_connection
+            from db.metadata.retrieval import get_unified_views_by_connection
             virtual_views = get_unified_views_by_connection(conn_id)
         except Exception:
             return
@@ -891,7 +909,7 @@ class DuckDBManager:
     @staticmethod
     def test_uds_oracle_connection(source_data: dict[str, Any]) -> tuple[bool, str]:
         """Test an Oracle UDS source using oracledb (supports Direct Service Name, Direct SID, and TNS)."""
-        from db.oracle_utils import test_oracle_connection_isolated
+        from db.engines.oracle_utils import test_oracle_connection_isolated
         return test_oracle_connection_isolated(source_data)
 
     @staticmethod
@@ -903,7 +921,7 @@ class DuckDBManager:
             return list(conn_data["usf_data_sources"])
         conn_id = conn_data.get("id")
         if conn_id:
-            from db.db_retrieval import get_data_sources_by_connection
+            from db.metadata.retrieval import get_data_sources_by_connection
             return list(get_data_sources_by_connection(conn_id) or [])
         return []
 
@@ -913,7 +931,7 @@ class DuckDBManager:
         env: dict[str, str] | None = None,
     ) -> dict[str, str]:
         """Inject TNS_ADMIN and (when enabled) Oracle Client PATH into env."""
-        from db.oracle_utils import uses_oracle_client
+        from db.engines.oracle_utils import uses_oracle_client
 
         target = env if env is not None else os.environ
         tns_admin = str(source_data.get("tns_admin") or source_data.get("config_dir") or "").strip()
@@ -1260,7 +1278,7 @@ class DuckDBManager:
         table_name: str,
     ) -> list[dict[str, str]]:
         """Return column name and DuckDB type metadata for a mounted UDS table/view."""
-        from db.unified_view_builder import quote_ident
+        from db.engines.unified_view_builder import quote_ident
 
         parts = [quote_ident(alias)]
         if schema_name:
@@ -1277,7 +1295,7 @@ class DuckDBManager:
     @staticmethod
     def ensure_uds_views_schema(uds_conn: duckdb.DuckDBPyConnection, schema_name: str = "uds_views") -> None:
         """Create the target schema in the UDP DuckDB workspace if it does not exist."""
-        from db.unified_view_builder import quote_ident
+        from db.engines.unified_view_builder import quote_ident
 
         target_schema = (schema_name or "uds_views").strip()
         if target_schema.lower() != "main":
@@ -1308,7 +1326,7 @@ class DuckDBManager:
         is_cached: bool = False,
     ) -> str:
         """Persist a Virtual View or Cached Table in the UDP DuckDB workspace."""
-        from db.unified_view_builder import quote_ident
+        from db.engines.unified_view_builder import quote_ident
 
         cleaned = (select_sql or "").strip().rstrip(";")
         if not cleaned:
@@ -1319,3 +1337,88 @@ class DuckDBManager:
         ddl = f"CREATE OR REPLACE {kind} {quote_ident(target_schema)}.{quote_ident(view_name)} AS\n{cleaned}"
         uds_conn.execute(ddl)
         return ddl
+
+    @staticmethod
+    def build_uds_sources_list_sql(
+        data_sources: list[dict[str, Any]],
+        display_type_map: dict[str, str],
+    ) -> str:
+        """Build the DuckDB query mapping each mounted UDP alias to its display source type."""
+        when_clauses: list[str] = []
+        for ds in data_sources:
+            alias = DuckDBManager.sanitize_alias(
+                ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+            )
+            raw_type = (ds.get("source_type") or ds.get("db_type") or "").upper()
+            display_type = display_type_map.get(raw_type, raw_type.lower() if raw_type else "")
+            if alias and display_type:
+                esc_alias = DuckDBManager._escape_sql_literal(alias)
+                esc_type = DuckDBManager._escape_sql_literal(display_type)
+                when_clauses.append(f"WHEN '{esc_alias}' THEN '{esc_type}'")
+
+        fallback_expr = "CASE WHEN type = 'oracle_scanner' THEN 'oracle' ELSE type END"
+        type_expr = (
+            f"CASE database_name {' '.join(when_clauses)} ELSE {fallback_expr} END"
+            if when_clauses
+            else fallback_expr
+        )
+        return (
+            f"SELECT database_name AS source, {type_expr} AS type "
+            "FROM duckdb_databases() "
+            "WHERE NOT internal AND database_name != 'memory' ORDER BY database_name;"
+        )
+
+    @staticmethod
+    def build_uds_cli_init_sql(data_sources: list[dict[str, Any]]) -> str:
+        """Build startup SQL script for attaching UDP sources in the embedded USQL CLI."""
+        oracle_ext = DuckDBManager.resolve_uds_oracle_extension(data_sources)
+        lines: list[str] = []
+        for ds in data_sources:
+            alias = DuckDBManager.sanitize_alias(
+                ds.get("alias") or ds.get("short_name") or ds.get("source_name") or ds.get("name") or "source"
+            )
+            source_type = (ds.get("source_type") or ds.get("db_type") or "POSTGRES").upper()
+            sync_mode = (ds.get("sync_mode") or "live").lower()
+
+            if source_type in ("CSV", "FILE", "FLAT_FILE"):
+                lines.append(f'ATTACH \':memory:\' AS "{alias}";')
+                opts = DuckDBManager._parse_source_options(ds)
+                all_varchar = bool(opts.get("all_varchar", False))
+                try:
+                    csv_files = DuckDBManager._discover_csv_files(ds)
+                except FileNotFoundError:
+                    csv_files = []
+                for orig_name, path_str in csv_files:
+                    tbl_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_name)
+                    escaped = path_str.replace("\\", "/").replace("'", "''")
+                    reader_opts = "all_varchar=true" if all_varchar else "all_varchar=false, sample_size=2048"
+                    lines.append(
+                        f'CREATE OR REPLACE VIEW "{alias}"."main"."{tbl_name}" AS '
+                        f"SELECT {projection} FROM read_csv_auto('{escaped}', {reader_opts});"
+                    )
+            elif source_type in ("EXCEL", "XLSX"):
+                f_path = ds.get("file_path") or ds.get("db_path") or ""
+                if f_path and os.path.exists(f_path):
+                    opts = DuckDBManager._parse_source_options(ds)
+                    lines.append("INSTALL excel; LOAD excel;")
+                    lines.append(f'ATTACH \':memory:\' AS "{alias}";')
+                    for orig_view, resolved_path, sheet_name in _discover_excel_sheets(f_path):
+                        view_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_view)
+                        esc_path = resolved_path.replace("\\", "/").replace("'", "''")
+                        esc_sheet = DuckDBManager._escape_sql_literal(sheet_name)
+                        lines.append(
+                            f'CREATE OR REPLACE VIEW "{alias}"."main"."{view_name}" AS '
+                            f"SELECT {projection} FROM read_xlsx('{esc_path}', sheet='{esc_sheet}', header=true);"
+                        )
+            elif source_type in ("ORACLE", "ORACLE_DB") and sync_mode == "cached":
+                lines.append(f'CREATE SCHEMA IF NOT EXISTS "{alias}";')
+            elif source_type == "SERVICENOW":
+                continue
+            elif source_type == "SQLITE":
+                db_path = ds.get("db_path") or ds.get("file_path") or ""
+                if db_path and os.path.exists(db_path):
+                    lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False))
+            else:
+                lines.extend(DuckDBManager.build_attach_sql(ds, mask_passwords=False, oracle_ext=oracle_ext))
+
+        return "\n".join([".bail off", ".mode trash", *lines, ".mode box", ".timer on"])

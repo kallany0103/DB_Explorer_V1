@@ -49,7 +49,7 @@ class TreeHelpers:
     def update_schema_column_widths(self):
         """Size Name to fit visible content (capped) so Type gets remaining space."""
         tree = getattr(self.manager, "schema_tree", None)
-        model = getattr(self.manager, "schema_model", None)
+        model = tree.model() if tree else getattr(self.manager, "schema_model", None)
         if not tree or not model or model.columnCount() < 2:
             return
         header = tree.header()
@@ -174,8 +174,21 @@ class TreeHelpers:
 
     def filter_schema_tree(self, text: str):
         text_lower = text.strip().lower()
-        model = self.manager.schema_model
         tree = self.manager.schema_tree
+        uds_model = getattr(self.manager, "_schema_tree_model", None)
+        if uds_model is not None and tree.model() is uds_model:
+            matches = uds_model.set_filter(text)
+            if text_lower:
+                tree.expandAll()
+                if hasattr(self.manager, "schema_status_label"):
+                    self.manager.schema_status_label.setText(f"{matches:,} match{'es' if matches != 1 else ''}")
+            else:
+                if hasattr(self.manager, "schema_status_label"):
+                    default_status = getattr(self.manager, "_default_schema_status", "")
+                    self.manager.schema_status_label.setText(default_status)
+            return
+
+        model = self.manager.schema_model
 
         tree.setUpdatesEnabled(False)
         match_count = 0
@@ -257,21 +270,22 @@ class TreeHelpers:
         finally:
             tree.setUpdatesEnabled(True)
 
-    def set_tree_item_icon(self, item, level, code=""):
+    def get_tree_item_icon(self, level, code=""):
         cache_key = (level, code)
         cached = TreeHelpers._icon_cache.get(cache_key)
         if cached is not None:
-            item.setIcon(cached)
-            return
-
+            return cached
         icon = self._build_icon(level, code)
         TreeHelpers._icon_cache[cache_key] = icon
-        item.setIcon(icon)
+        return icon
+
+    def set_tree_item_icon(self, item, level, code=""):
+        item.setIcon(self.get_tree_item_icon(level, code))
 
     def _build_icon(self, level, code=""):
         """Create the QIcon for the given level/code. Called once per unique key."""
         if level == "DATA_CONNECTORS":
-            return get_icon("msc.plug", color=COLOR_PRIMARY_BLUE)
+            return QIcon(db.resource_path("assets/data_connectors.svg"))
         if level == "DATA_SOURCE":
             svg_icon = self._load_engine_svg_icon(code)
             return svg_icon if svg_icon is not None else get_icon("msc.server", color=COLOR_PRIMARY_BLUE)

@@ -208,9 +208,11 @@ def resolve_object_writability(schema, table, code, conn):
     code_upper = normalize_connector_code(code)
     if is_flat_file(code_upper):
         label = "Excel" if code_upper == "EXCEL" else "CSV"
-        return {"is_writable": False, "reason": f"{label} data source is a static file snapshot", "reason_code": code_upper.lower()}
+        return {"is_writable": False, "reason": f"{label} files do not support inline editing", "reason_code": code_upper.lower()}
     if code_upper == "SERVICENOW":
-        return {"is_writable": False, "reason": "ServiceNow results cannot be modified through the result grid", "reason_code": "servicenow"}
+        return {"is_writable": False, "reason": "ServiceNow connections do not support inline editing", "reason_code": "servicenow"}
+    if code_upper == "UDP":
+        return {"is_writable": False, "reason": "Unified Data Plane (UDP) connections do not support inline editing", "reason_code": "udp"}
     if is_postgres(code_upper):
         return _check_postgres_writability(schema, table, conn)
     if is_oracle(code_upper):

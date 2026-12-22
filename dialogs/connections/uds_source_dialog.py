@@ -6,11 +6,11 @@ from __future__ import annotations
 import json
 import os
 from typing import Any
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 
 from db.connectors import get_connector_icon_path
-from db.introspection import fetch_source_schema_tree as _fetch_source_schema_tree
+from db.inspection.introspection import fetch_source_schema_tree as _fetch_source_schema_tree
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -25,11 +25,13 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QProxyStyle,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
@@ -39,7 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
-from db.duckdb_manager import DuckDBManager
+from db.engines.duckdb_manager import DuckDBManager
 from dialogs.connections.engine_forms import (
     BaseEngineForm,
     CSVEngineForm,
@@ -51,6 +53,54 @@ from dialogs.connections.engine_forms import (
 )
 from ui.components import LoadingOverlay, PrimaryButton, SearchBox, SecondaryButton
 from workers.workers import WorkerThread
+
+
+class _CrispCheckBoxStyle(QProxyStyle):
+    """Draws vector-crisp checkboxes in QTreeWidget at any DPI scale."""
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        if element == QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck:
+            state = option.state
+            checked = bool(state & QStyle.StateFlag.State_On)
+            partial = bool(state & QStyle.StateFlag.State_NoChange)
+            hovered = bool(state & QStyle.StateFlag.State_MouseOver)
+
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+            size = 14.0
+            cx = option.rect.x() + option.rect.width() / 2.0
+            cy = option.rect.y() + option.rect.height() / 2.0
+            box = QRectF(round(cx - size / 2.0) + 0.5, round(cy - size / 2.0) + 0.5, size - 1.0, size - 1.0)
+
+            if checked or partial:
+                fill = QColor("#0369a1") if hovered else QColor("#0284c7")
+                painter.setPen(QPen(fill, 1.0))
+                painter.setBrush(fill)
+                painter.drawRoundedRect(box, 3.0, 3.0)
+
+                pen = QPen(QColor("#ffffff"), 1.7)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+
+                x0, y0 = box.left(), box.top()
+                w, h = box.width(), box.height()
+                path = QPainterPath()
+                path.moveTo(x0 + w * 0.22, y0 + h * 0.53)
+                path.lineTo(x0 + w * 0.42, y0 + h * 0.73)
+                path.lineTo(x0 + w * 0.79, y0 + h * 0.30)
+                painter.drawPath(path)
+            else:
+                border = QColor("#0284c7") if hovered else QColor("#9ca3af")
+                painter.setPen(QPen(border, 1.0))
+                painter.setBrush(QColor("#ffffff"))
+                painter.drawRoundedRect(box, 3.0, 3.0)
+
+            painter.restore()
+            return
+        super().drawPrimitive(element, option, painter, widget)
 
 
 class _SchemaTablePickerDialog(QDialog):
@@ -66,6 +116,14 @@ class _SchemaTablePickerDialog(QDialog):
         self.source_payload = source_payload
         self.preselected = preselected or []
         self._worker: WorkerThread | None = None
+        self._schema_map: dict[str, list[str]] = {}
+        self._selected_by_schema: dict[str, set[str]] = {}
+        self._loaded_schemas: set[str] = set()
+        self._total_tables: int = 0
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(180)
+        self._filter_timer.timeout.connect(self._apply_filter_tree)
 
         self.setWindowTitle("Select Schemas & Tables")
         self.setMinimumSize(380, 400)
@@ -112,7 +170,7 @@ class _SchemaTablePickerDialog(QDialog):
         self.search_box = SearchBox()
         self.search_box.setPlaceholderText("Filter schemas or tables")
         self.search_box.setFixedHeight(28)
-        self.search_box.textChanged.connect(self._filter_tree)
+        self.search_box.textChanged.connect(lambda _text: self._filter_timer.start())
         btn_all = SecondaryButton("Select All")
         btn_all.setFixedHeight(28)
         btn_all.setStyleSheet(compact_sec_css)
@@ -127,10 +185,15 @@ class _SchemaTablePickerDialog(QDialog):
         root.addLayout(top_bar)
 
         self.tree = QTreeWidget()
+        self._checkbox_style = _CrispCheckBoxStyle(self.tree.style().objectName())
+        self._checkbox_style.setParent(self.tree)
+        self.tree.setStyle(self._checkbox_style)
         stype = (self.source_payload.get("source_type") or self.source_payload.get("db_type") or "").upper()
         self._flat_tables_mode = stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE", "SERVICENOW")
         self.tree.setHeaderHidden(True)
+        self.tree.setUniformRowHeights(True)
         self.tree.itemChanged.connect(self._on_item_changed)
+        self.tree.itemExpanded.connect(self._on_schema_expanded)
         root.addWidget(self.tree, 1)
 
         self._loading_overlay = LoadingOverlay(self.tree, label="Fetching schemas and tables")
@@ -194,105 +257,204 @@ class _SchemaTablePickerDialog(QDialog):
             if isinstance(x, dict)
         }
 
+        self._schema_map = {}
+        self._selected_by_schema = {}
+        self._loaded_schemas = set()
+        self._total_tables = 0
+
+        self.tree.setUpdatesEnabled(False)
         self.tree.blockSignals(True)
-        self.tree.clear()
-        total_tables = 0
-        if self._flat_tables_mode:
-            all_tbls = sorted({tbl for tbls in schema_map.values() for tbl in tbls})
-            for tbl in all_tbls:
-                total_tables += 1
-                t_item = QTreeWidgetItem([tbl])
-                t_item.setFlags(t_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                is_checked = (not pre_set) or any(t == tbl.lower() for _s, t in pre_set)
-                t_item.setCheckState(0, Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked)
-                self.tree.addTopLevelItem(t_item)
+        try:
+            self.tree.clear()
+            if self._flat_tables_mode:
+                all_tbls = sorted({tbl for tbls in schema_map.values() for tbl in tbls})
+                self._total_tables = len(all_tbls)
+                items: list[QTreeWidgetItem] = []
+                for tbl in all_tbls:
+                    t_item = QTreeWidgetItem([tbl])
+                    t_item.setFlags(t_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    is_checked = (not pre_set) or any(t == tbl.lower() for _s, t in pre_set)
+                    t_item.setCheckState(0, Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked)
+                    items.append(t_item)
+                self.tree.addTopLevelItems(items)
+            else:
+                top_items: list[QTreeWidgetItem] = []
+                expand_all = len(schema_map) <= 3
+                for sch_name, tables in sorted(schema_map.items()):
+                    self._schema_map[sch_name] = list(tables)
+                    self._total_tables += len(tables)
+                    selected_set = {
+                        tbl
+                        for tbl in tables
+                        if (not pre_set)
+                        or (sch_name.lower(), tbl.lower()) in pre_set
+                        or ("", tbl.lower()) in pre_set
+                    }
+                    self._selected_by_schema[sch_name] = selected_set
+
+                    sch_item = QTreeWidgetItem([sch_name])
+                    sch_item.setFlags(sch_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    sch_item.setCheckState(0, self._schema_check_state(sch_name))
+                    if tables:
+                        sch_item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+                    top_items.append(sch_item)
+                self.tree.addTopLevelItems(top_items)
+                if expand_all:
+                    for top in top_items:
+                        self._ensure_schema_children(top)
+                        top.setExpanded(True)
+        finally:
             self.tree.blockSignals(False)
+            self.tree.setUpdatesEnabled(True)
+        self._update_selected_count_status()
+
+    def _schema_check_state(self, sch_name: str) -> Qt.CheckState:
+        tables = self._schema_map.get(sch_name) or []
+        checked_count = len(self._selected_by_schema.get(sch_name) or set())
+        if checked_count == len(tables) and tables:
+            return Qt.CheckState.Checked
+        if checked_count > 0:
+            return Qt.CheckState.PartiallyChecked
+        return Qt.CheckState.Unchecked
+
+    def _ensure_schema_children(self, sch_item: QTreeWidgetItem) -> None:
+        sch_name = sch_item.text(0)
+        if self._flat_tables_mode or sch_name in self._loaded_schemas:
+            return
+        tables = self._schema_map.get(sch_name) or []
+        selected_set = self._selected_by_schema.get(sch_name) or set()
+        self._loaded_schemas.add(sch_name)
+        children: list[QTreeWidgetItem] = []
+        for tbl in tables:
+            t_item = QTreeWidgetItem([tbl])
+            t_item.setFlags(t_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            t_item.setCheckState(0, Qt.CheckState.Checked if tbl in selected_set else Qt.CheckState.Unchecked)
+            children.append(t_item)
+        if children:
+            sch_item.addChildren(children)
+
+    def _on_schema_expanded(self, item: QTreeWidgetItem) -> None:
+        if item.parent() is None and not self._flat_tables_mode:
+            self.tree.setUpdatesEnabled(False)
+            self.tree.blockSignals(True)
+            try:
+                self._ensure_schema_children(item)
+            finally:
+                self.tree.blockSignals(False)
+                self.tree.setUpdatesEnabled(True)
+
+    def _on_item_changed(self, item: QTreeWidgetItem, _col: int) -> None:
+        if self._flat_tables_mode:
             self._update_selected_count_status()
             return
 
-        for sch_name, tables in sorted(schema_map.items()):
-            sch_item = QTreeWidgetItem([sch_name])
-            sch_item.setFlags(sch_item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsAutoTristate)
-            checked_in_sch = 0
-            for tbl in tables:
-                total_tables += 1
-                t_item = QTreeWidgetItem([tbl])
-                t_item.setFlags(t_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                is_checked = (not pre_set) or (
-                    (sch_name.lower(), tbl.lower()) in pre_set or ("", tbl.lower()) in pre_set
-                )
-                t_item.setCheckState(0, Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked)
-                if is_checked:
-                    checked_in_sch += 1
-                sch_item.addChild(t_item)
-            if checked_in_sch == len(tables) and tables:
-                sch_item.setCheckState(0, Qt.CheckState.Checked)
-            elif checked_in_sch > 0:
-                sch_item.setCheckState(0, Qt.CheckState.PartiallyChecked)
+        parent = item.parent()
+        self.tree.blockSignals(True)
+        try:
+            if parent is None:
+                sch_name = item.text(0)
+                state = item.checkState(0)
+                if state != Qt.CheckState.PartiallyChecked:
+                    if state == Qt.CheckState.Checked:
+                        self._selected_by_schema[sch_name] = set(self._schema_map.get(sch_name) or [])
+                    else:
+                        self._selected_by_schema[sch_name] = set()
+                    if sch_name in self._loaded_schemas:
+                        self.tree.setUpdatesEnabled(False)
+                        try:
+                            for i in range(item.childCount()):
+                                item.child(i).setCheckState(0, state)
+                        finally:
+                            self.tree.setUpdatesEnabled(True)
             else:
-                sch_item.setCheckState(0, Qt.CheckState.Unchecked)
-            self.tree.addTopLevelItem(sch_item)
-            sch_item.setExpanded(len(schema_map) <= 3)
-        self.tree.blockSignals(False)
-        self._update_selected_count_status()
-
-    def _on_item_changed(self, item: QTreeWidgetItem, _col: int) -> None:
-        if item.childCount() > 0:
-            state = item.checkState(0)
-            if state != Qt.CheckState.PartiallyChecked:
-                self.tree.blockSignals(True)
-                for i in range(item.childCount()):
-                    item.child(i).setCheckState(0, state)
-                self.tree.blockSignals(False)
+                sch_name = parent.text(0)
+                tbl_name = item.text(0)
+                selected_set = self._selected_by_schema.setdefault(sch_name, set())
+                if item.checkState(0) == Qt.CheckState.Checked:
+                    selected_set.add(tbl_name)
+                else:
+                    selected_set.discard(tbl_name)
+                parent.setCheckState(0, self._schema_check_state(sch_name))
+        finally:
+            self.tree.blockSignals(False)
         self._update_selected_count_status()
 
     def _update_selected_count_status(self) -> None:
-        total = 0
-        checked = 0
-        for i in range(self.tree.topLevelItemCount()):
-            top = self.tree.topLevelItem(i)
-            if self._flat_tables_mode or top.childCount() == 0:
-                total += 1
-                if top.checkState(0) == Qt.CheckState.Checked:
-                    checked += 1
-            else:
-                for j in range(top.childCount()):
-                    total += 1
-                    if top.child(j).checkState(0) == Qt.CheckState.Checked:
-                        checked += 1
+        if self._flat_tables_mode:
+            total = self.tree.topLevelItemCount()
+            checked = sum(
+                1
+                for i in range(total)
+                if self.tree.topLevelItem(i).checkState(0) == Qt.CheckState.Checked
+            )
+        else:
+            total = self._total_tables
+            checked = sum(len(s) for s in self._selected_by_schema.values())
         if total > 0:
             self.status_lbl.setText(f"{checked} of {total} table(s) selected.")
 
     def _set_all_checked(self, checked: bool) -> None:
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self.tree.setUpdatesEnabled(False)
         self.tree.blockSignals(True)
-        for i in range(self.tree.topLevelItemCount()):
-            top = self.tree.topLevelItem(i)
-            top.setCheckState(0, state)
-            for j in range(top.childCount()):
-                top.child(j).setCheckState(0, state)
-        self.tree.blockSignals(False)
+        try:
+            if self._flat_tables_mode:
+                for i in range(self.tree.topLevelItemCount()):
+                    self.tree.topLevelItem(i).setCheckState(0, state)
+            else:
+                for sch_name, tables in self._schema_map.items():
+                    self._selected_by_schema[sch_name] = set(tables) if checked else set()
+                for i in range(self.tree.topLevelItemCount()):
+                    top = self.tree.topLevelItem(i)
+                    top.setCheckState(0, state)
+                    if top.text(0) in self._loaded_schemas:
+                        for j in range(top.childCount()):
+                            top.child(j).setCheckState(0, state)
+        finally:
+            self.tree.blockSignals(False)
+            self.tree.setUpdatesEnabled(True)
         self._update_selected_count_status()
+
+    def _apply_filter_tree(self) -> None:
+        self._filter_tree(self.search_box.text())
 
     def _filter_tree(self, text: str) -> None:
         needle = text.strip().lower()
-        for i in range(self.tree.topLevelItemCount()):
-            top = self.tree.topLevelItem(i)
-            if self._flat_tables_mode or top.childCount() == 0:
-                match = (not needle) or (needle in top.text(0).lower())
-                top.setHidden(not match)
-                continue
-            sch_match = needle in top.text(0).lower()
-            any_child = False
-            for j in range(top.childCount()):
-                ch = top.child(j)
-                match = (not needle) or sch_match or (needle in ch.text(0).lower())
-                ch.setHidden(not match)
-                if match:
-                    any_child = True
-            top.setHidden(not (sch_match or any_child))
-            if needle and any_child:
-                top.setExpanded(True)
+        self.tree.setUpdatesEnabled(False)
+        self.tree.blockSignals(True)
+        try:
+            for i in range(self.tree.topLevelItemCount()):
+                top = self.tree.topLevelItem(i)
+                if self._flat_tables_mode:
+                    match = (not needle) or (needle in top.text(0).lower())
+                    top.setHidden(not match)
+                    continue
+                sch_name = top.text(0)
+                sch_match = needle in sch_name.lower()
+                if not needle:
+                    top.setHidden(False)
+                    if sch_name in self._loaded_schemas:
+                        for j in range(top.childCount()):
+                            top.child(j).setHidden(False)
+                    continue
+                tables = self._schema_map.get(sch_name) or []
+                matching_tbls = [t for t in tables if needle in t.lower()]
+                any_child = bool(matching_tbls)
+                if sch_match or any_child:
+                    top.setHidden(False)
+                    if any_child and sch_name not in self._loaded_schemas:
+                        self._ensure_schema_children(top)
+                    if sch_name in self._loaded_schemas:
+                        for j in range(top.childCount()):
+                            ch = top.child(j)
+                            ch.setHidden(not (sch_match or (needle in ch.text(0).lower())))
+                    if any_child:
+                        top.setExpanded(True)
+                else:
+                    top.setHidden(True)
+        finally:
+            self.tree.blockSignals(False)
+            self.tree.setUpdatesEnabled(True)
 
     def get_selected_tables(self) -> list[dict[str, str]]:
         """Returns [] if all tables are checked (meaning 'All'), otherwise the selected list."""
@@ -300,27 +462,24 @@ class _SchemaTablePickerDialog(QDialog):
         is_sn = stype == "SERVICENOW"
         selected: list[dict[str, str]] = []
         seen_names: set[str] = set()
-        all_names: set[str] = set()
-        total = 0
-        for i in range(self.tree.topLevelItemCount()):
-            top = self.tree.topLevelItem(i)
-            if self._flat_tables_mode or top.childCount() == 0:
-                total += 1
+        if self._flat_tables_mode:
+            total = self.tree.topLevelItemCount()
+            for i in range(total):
+                top = self.tree.topLevelItem(i)
                 if top.checkState(0) == Qt.CheckState.Checked:
                     selected.append({"schema": "main", "name": top.text(0)})
-            else:
-                for j in range(top.childCount()):
-                    total += 1
-                    ch = top.child(j)
-                    tname = ch.text(0)
-                    all_names.add(tname)
-                    if ch.checkState(0) == Qt.CheckState.Checked:
+        else:
+            total = self._total_tables
+            for sch_name in sorted(self._schema_map.keys()):
+                selected_set = self._selected_by_schema.get(sch_name) or set()
+                for tname in self._schema_map[sch_name]:
+                    if tname in selected_set:
                         if is_sn:
                             if tname not in seen_names:
                                 seen_names.add(tname)
                                 selected.append({"schema": "main", "name": tname})
                         else:
-                            selected.append({"schema": top.text(0), "name": tname})
+                            selected.append({"schema": sch_name, "name": tname})
         if total > 0 and (len(selected) == 0 or len(selected) == total):
             return []
         return selected
@@ -362,6 +521,14 @@ class SchemaOverrideDialog(QDialog):
         self._active_key: str | None = None
         self._active_cols: list[dict[str, str]] = []
         self._worker: WorkerThread | None = None
+        self._schema_map: dict[str, list[str]] = {}
+        self._selected_by_schema: dict[str, set[str]] = {}
+        self._loaded_schemas: set[str] = set()
+        self._total_tables: int = 0
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(180)
+        self._filter_timer.timeout.connect(self._apply_filter_tree)
 
         self.setWindowTitle("Customize Table and Columns")
         self.resize(720, 360)
@@ -867,7 +1034,7 @@ class UDSSourceDialog(QDialog):
         self.engine_stack.setObjectName("configFormsStack")
         type_map: dict[str, int] = {}
         try:
-            for t in db.db_retrieval.get_connection_types():
+            for t in db.metadata.retrieval.get_connection_types():
                 type_map[str(t.get("code", "")).upper()] = t["id"]
         except Exception:
             pass

@@ -162,6 +162,8 @@ GET_VIEW_DEF = """
     WHERE n.nspname = %s AND c.relname = %s;
 """
 
+GET_FUNCTION_DEF = "SELECT pg_get_functiondef(%s::regprocedure);"
+
 GET_FUNCTION_PRIVILEGES = """
     SELECT 
         COALESCE(grantee_name, 'PUBLIC') as grantee,
@@ -687,3 +689,127 @@ LIST_USER_MAPPINGS_FOR_SERVER = (
 LIST_EXTENSION_NAMES = "SELECT extname FROM pg_extension ORDER BY extname;"
 
 LIST_LANGUAGE_NAMES = "SELECT lanname FROM pg_language ORDER BY lanname;"
+
+LIST_FOREIGN_TABLE_NAMES_FOR_SERVER = """
+    SELECT c.relname
+    FROM pg_foreign_table ft
+    JOIN pg_class c ON c.oid = ft.ftrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_foreign_server s ON s.oid = ft.ftserver
+    WHERE s.srvname = %s
+    ORDER BY c.relname;
+"""
+
+LIST_RELNAMES_BY_KIND = """
+    SELECT c.relname
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = %s AND c.relkind = %s
+    ORDER BY 1;
+"""
+
+LIST_SEQUENCE_NAMES = (
+    "SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = %s AND c.relkind = 'S' ORDER BY relname;"
+)
+
+LIST_FUNCTION_SIGNATURES = """
+    SELECT p.proname || '(' || pg_get_function_arguments(p.oid) || ')'
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = %s
+    AND p.prorettype != 'trigger'::regtype
+    ORDER BY 1;
+"""
+
+LIST_TRIGGER_FUNCTION_SIGNATURES = """
+    SELECT p.proname || '(' || pg_get_function_arguments(p.oid) || ')'
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = %s
+    AND p.prorettype = 'trigger'::regtype
+    ORDER BY 1;
+"""
+
+GET_TABLE_CONSTRAINTS_SIMPLE = """
+    SELECT
+        tc.constraint_name,
+        tc.constraint_type,
+        kcu.column_name
+    FROM information_schema.table_constraints tc
+    JOIN information_schema.key_column_usage kcu
+      ON tc.constraint_name = kcu.constraint_name
+      AND tc.table_schema = kcu.table_schema
+    WHERE tc.table_schema = %s AND tc.table_name = %s
+    ORDER BY tc.constraint_type, tc.constraint_name;
+"""
+
+GET_TABLE_INDEXES_SIMPLE = (
+    "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = %s AND tablename = %s;"
+)
+
+GET_TABLE_TRIGGERS_SIMPLE = """
+    SELECT
+        t.tgname as trigger_name,
+        pg_get_triggerdef(t.oid) as trigger_def,
+        t.tgenabled as trigger_enabled
+    FROM pg_trigger t
+    JOIN pg_class c ON t.tgrelid = c.oid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = %s AND c.relname = %s
+    AND NOT t.tgisinternal
+    ORDER BY t.tgname;
+"""
+
+GET_TABLE_RLS_FLAGS = """
+    SELECT relrowsecurity, relforcerowsecurity
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = %s AND c.relname = %s;
+"""
+
+GET_TABLE_POLICIES_SIMPLE = """
+    SELECT
+        pol.polname as policy_name,
+        pol.polcmd as policy_cmd,
+        pol.polpermissive as policy_permissive
+    FROM pg_policy pol
+    JOIN pg_class c ON pol.polrelid = c.oid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = %s AND c.relname = %s
+    ORDER BY pol.polname;
+"""
+
+GET_TABLE_COLUMN_TYPES_SIMPLE = (
+    "SELECT a.attname, format_type(a.atttypid, a.atttypmod), "
+    "a.attnotnull, COALESCE(i.indisprimary, false) "
+    "FROM pg_attribute a "
+    "LEFT JOIN pg_index i ON a.attrelid = i.indrelid "
+    "AND a.attnum = ANY(i.indkey) AND i.indisprimary "
+    "WHERE a.attrelid = %s::regclass "
+    "AND a.attnum > 0 AND NOT a.attisdropped "
+    "ORDER BY a.attnum"
+)
+
+GET_SERVER_INFO = "SELECT version(), current_database(), current_user, inet_server_addr(), inet_server_port();"
+
+LIST_USER_SCHEMA_NAMES = (
+    "SELECT nspname FROM pg_namespace "
+    "WHERE nspname NOT LIKE 'pg_%%' "
+    "AND nspname != 'information_schema' "
+    "ORDER BY nspname;"
+)
+
+LIST_TABLES_AND_VIEWS_SIMPLE = (
+    "SELECT table_schema::text, table_name::text, table_type::text "
+    "FROM information_schema.tables "
+    "WHERE table_type IN ('BASE TABLE', 'VIEW') "
+    "ORDER BY table_schema, table_name"
+)
+
+GET_TABLE_COLUMN_NAMES_AND_TYPES = (
+    "SELECT a.attname, format_type(a.atttypid, a.atttypmod) "
+    "FROM pg_attribute a "
+    "WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped "
+    "ORDER BY a.attnum"
+)

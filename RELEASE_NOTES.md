@@ -1,6 +1,25 @@
 # Release Notes — Universal SQL Client
 
-## [v1.44.10] — Latest Update
+## [v1.45.0] — Latest Update
+
+### Last Update
+December 20, 2026
+
+### Features & Fixes in Last Update
+- **Architecture & Hardcoded-Code Cleanup**:
+  - Added single-source-of-truth modules: `app_info.py`, `db/constants.py`, `settings/ai_providers.py`, `ui/constants.py`, and `ui/shortcuts.py` (centralized 120+ keyboard shortcuts and resolved the `Alt+Shift+S` collision on *Search Objects*).
+  - Extended `CONNECTOR_REGISTRY` in `db/connectors.py` and migrated `db/`, `workers/`, `widgets/`, and `dialogs/connections/` away from ad-hoc engine string checks.
+  - Relocated catalog/introspection/DDL SQL into `db/` (`db/catalog/`, `db/connection_import.py`, `db/backup_catalog.py`, `db/introspection.py`, `db/explain_builder.py`, `db/autocomplete_metadata.py`).
+  - Collapsed 6 thin `*_dialog.py` wrappers into `dialogs/connections/factory.py` and removed 5 unused legacy `*_ds_dialog.py` files.
+- **Security & Reliability Fixes**:
+  - Moved `ai_api_key` storage from plaintext `settings/settings.json` to the OS credential store (`keyring`) with automatic migration.
+  - Made ServiceNow TLS verification configurable (`verify_ssl`, defaulting to `True`).
+  - Hardened SQLite `PRAGMA` identifier quoting, PostgreSQL DSN password escaping, and log secret redaction for JSON/OAuth tokens.
+  - Fixed packaged-build `USQLC_API_URL` fallback, hardcoded `"+06"` log timezone, hardcoded Oracle discovery drive letters, leftover test table exclusions, deprecated `secure_sqlite.py`, and selectorless `setStyleSheet()` rules that caused black tooltips on Windows.
+
+---
+
+## [v1.44.10] — Previous Update
 
 ### Last Update
 December 9, 2026

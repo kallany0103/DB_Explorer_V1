@@ -7,6 +7,11 @@ from PySide6.QtGui import QStandardItemModel, QStandardItem
 from ui.icons import get_icon
 import db
 from db.catalog import oracle_queries, pg_queries
+from db.inspection.query_builders import (
+    build_column_alter_statements,
+    build_drop_column_sql,
+    build_pk_constraint_sql,
+)
 from ui.components import IconButton, PrimaryIconButton, ToastNotification
 from workers.workers import WorkerThread
 from widgets.inspector.properties_ui import (
@@ -299,94 +304,21 @@ class ColumnsTab(QWidget):
 
     def _build_column_alter_statements(self, schema_name: str, table_name: str):
         """Compute DDL statements, PK lists, and dropped columns from grid edits."""
-        target = f'"{schema_name}"."{table_name}"'
-        is_oracle = self.db_type == "oracle"
-        alter_statements = []
-        new_pk_columns = []
-        old_pk_columns = [col['name'] for col in self.original_columns_data if col.get('is_pk')]
-        orig_names_set = {col['name'] for col in self.original_columns_data}
-        orig_by_name = {col['name']: col for col in self.original_columns_data}
-        grid_orig_names = set()
-
-        for row in range(self.columns_model.rowCount()):
-            name = self.columns_model.item(row, 0).text().strip()
-            data_type = self.columns_model.item(row, 1).text().strip()
-            is_pk = bool(self.columns_model.item(row, 2).data(Qt.ItemDataRole.UserRole))
-            not_null = bool(self.columns_model.item(row, 3).data(Qt.ItemDataRole.UserRole))
-            default_val = self.columns_model.item(row, 4).text().strip()
-            comment = self.columns_model.item(row, 6).text().strip()
-            orig_name = self.columns_model.item(row, 0).data(Qt.ItemDataRole.UserRole) or ""
-
-            if is_pk:
-                new_pk_columns.append(name)
-
-            if orig_name and orig_name in orig_names_set:
-                grid_orig_names.add(orig_name)
-                orig = orig_by_name[orig_name]
-
-                if name != orig_name:
-                    alter_statements.append(self._format_ddl(
-                        f'ALTER TABLE {target} RENAME COLUMN "{orig_name}" TO "{name}"'
-                    ))
-
-                if data_type.upper() != str(orig.get('data_type', '')).strip().upper():
-                    if is_oracle:
-                        stmt = f'ALTER TABLE {target} MODIFY ("{name}" {data_type})'
-                    else:
-                        stmt = f'ALTER TABLE {target} ALTER COLUMN "{name}" TYPE {data_type} USING "{name}"::{data_type}'
-                    alter_statements.append(self._format_ddl(stmt))
-
-                if not_null != (not orig.get('nullable', True)):
-                    if is_oracle:
-                        clause = "NOT NULL" if not_null else "NULL"
-                        stmt = f'ALTER TABLE {target} MODIFY ("{name}" {clause})'
-                    else:
-                        action = "SET NOT NULL" if not_null else "DROP NOT NULL"
-                        stmt = f'ALTER TABLE {target} ALTER COLUMN "{name}" {action}'
-                    alter_statements.append(self._format_ddl(stmt))
-
-                orig_default = str(orig.get('default_value', '')) if orig.get('default_value') else ""
-                if default_val != orig_default:
-                    if is_oracle:
-                        dval = default_val if default_val else "NULL"
-                        stmt = f'ALTER TABLE {target} MODIFY ("{name}" DEFAULT {dval})'
-                    elif default_val:
-                        stmt = f'ALTER TABLE {target} ALTER COLUMN "{name}" SET DEFAULT {default_val}'
-                    else:
-                        stmt = f'ALTER TABLE {target} ALTER COLUMN "{name}" DROP DEFAULT'
-                    alter_statements.append(self._format_ddl(stmt))
-
-                orig_comment = str(orig.get('comment', '')) if orig.get('comment') else ""
-                if comment != orig_comment:
-                    safe_comment = comment.replace("'", "''")
-                    alter_statements.append(self._format_ddl(
-                        f"COMMENT ON COLUMN {target}.\"{name}\" IS '{safe_comment}'"
-                    ))
-            else:
-                if not name:
-                    continue
-                if is_oracle:
-                    parts = [f'"{name}" {data_type}']
-                    if default_val:
-                        parts.append(f"DEFAULT {default_val}")
-                    if not_null:
-                        parts.append("NOT NULL")
-                    stmt = f"ALTER TABLE {target} ADD ({' '.join(parts)})"
-                else:
-                    stmt = f'ALTER TABLE {target} ADD COLUMN "{name}" {data_type}'
-                    if not_null:
-                        stmt += " NOT NULL"
-                    if default_val:
-                        stmt += f" DEFAULT {default_val}"
-                alter_statements.append(self._format_ddl(stmt))
-                if comment:
-                    safe_comment = comment.replace("'", "''")
-                    alter_statements.append(self._format_ddl(
-                        f"COMMENT ON COLUMN {target}.\"{name}\" IS '{safe_comment}'"
-                    ))
-
-        dropped_cols = orig_names_set - grid_orig_names
-        return alter_statements, new_pk_columns, old_pk_columns, dropped_cols
+        edited_rows = [
+            {
+                "name": self.columns_model.item(row, 0).text().strip(),
+                "data_type": self.columns_model.item(row, 1).text().strip(),
+                "is_pk": bool(self.columns_model.item(row, 2).data(Qt.ItemDataRole.UserRole)),
+                "not_null": bool(self.columns_model.item(row, 3).data(Qt.ItemDataRole.UserRole)),
+                "default_val": self.columns_model.item(row, 4).text().strip(),
+                "comment": self.columns_model.item(row, 6).text().strip(),
+                "orig_name": self.columns_model.item(row, 0).data(Qt.ItemDataRole.UserRole) or "",
+            }
+            for row in range(self.columns_model.rowCount())
+        ]
+        return build_column_alter_statements(
+            self.db_type, schema_name, table_name, self.original_columns_data, edited_rows
+        )
 
     def _save_column_changes(self):
         self.save_btn.start_loading()
@@ -398,7 +330,6 @@ class ColumnsTab(QWidget):
         else:
             schema_name = self.item_data.get('schema_name', 'public')
         table_name = self.obj_name
-        target = f'"{schema_name}"."{table_name}"'
 
         alter_statements, new_pk_columns, old_pk_columns, dropped_cols = self._build_column_alter_statements(
             schema_name, table_name
@@ -437,29 +368,23 @@ class ColumnsTab(QWidget):
                 msg.button(QMessageBox.StandardButton.Ok).setText(f"Drop {cascade_kw}")
                 msg.setDefaultButton(QMessageBox.StandardButton.Cancel)
                 if msg.exec() == QMessageBox.StandardButton.Ok:
-                    alter_statements.append(self._format_ddl(
-                        f'ALTER TABLE {target} DROP COLUMN "{col_name}" {cascade_kw}'
-                    ))
+                    alter_statements.append(
+                        build_drop_column_sql(self.db_type, schema_name, table_name, col_name, cascade=True)
+                    )
                 else:
                     conn.close()
                     self.save_btn.stop_loading()
                     return
             else:
-                alter_statements.append(self._format_ddl(
-                    f'ALTER TABLE {target} DROP COLUMN "{col_name}"'
-                ))
+                alter_statements.append(
+                    build_drop_column_sql(self.db_type, schema_name, table_name, col_name, cascade=False)
+                )
 
         if sorted(new_pk_columns) != sorted(old_pk_columns):
             pk_res = queries_mod.get_primary_key_constraint(cursor, schema_name, table_name)
-            if pk_res:
-                alter_statements.append(self._format_ddl(
-                    f'ALTER TABLE {target} DROP CONSTRAINT "{pk_res}"'
-                ))
-            if new_pk_columns:
-                pk_cols_str = ", ".join([f'"{c}"' for c in new_pk_columns])
-                alter_statements.append(self._format_ddl(
-                    f'ALTER TABLE {target} ADD PRIMARY KEY ({pk_cols_str})'
-                ))
+            alter_statements.extend(
+                build_pk_constraint_sql(self.db_type, schema_name, table_name, pk_res, new_pk_columns)
+            )
 
         conn.close()
 
