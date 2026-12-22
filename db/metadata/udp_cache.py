@@ -41,7 +41,7 @@ def _sanitize_cache_payload(data: dict[str, Any]) -> dict[str, Any]:
     unified_views = [
         {
             "view_name": uv.get("view_name"),
-            "schema_name": uv.get("schema_name", "uds_views"),
+            "schema_name": uv.get("schema_name", "main"),
             "object_type": uv.get("object_type", "VIEW"),
             "is_virtual": bool(uv.get("is_virtual", False)),
             "select_sql": uv.get("select_sql", ""),

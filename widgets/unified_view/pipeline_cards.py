@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+import qtawesome as qta
 
 from db.engines.unified_view_builder import (
     VALID_JOIN_TYPES,
@@ -765,7 +766,14 @@ class PreviewAndSqlCard(_CollapsibleCard):
 
         self.run_preview_btn = QPushButton("Run Preview")
         self.run_preview_btn.setObjectName("uvPreviewBtn")
+        self.run_preview_btn.setIconSize(QSize(14, 14))
         self.run_preview_btn.setIcon(get_icon("mdi.play", color="#ffffff"))
+        self.run_preview_btn.ensurePolished()
+        idle_w = self.run_preview_btn.sizeHint().width()
+        self.run_preview_btn.setText("Running...")
+        loading_w = self.run_preview_btn.sizeHint().width()
+        self.run_preview_btn.setText("Run Preview")
+        self.run_preview_btn.setFixedWidth(max(idle_w, loading_w))
         self.run_preview_btn.clicked.connect(self._on_run_preview_clicked)
         self.header_actions.addWidget(self.run_preview_btn)
 
@@ -837,17 +845,31 @@ class PreviewAndSqlCard(_CollapsibleCard):
         return self.sql_editor.toPlainText().strip()
 
     def set_preview_loading(self) -> None:
-        """Show running state while preview worker executes."""
+        """Show running state with an animated spinner while preview worker executes."""
         if self.is_collapsed:
             self.set_collapsed(False)
+        self.run_preview_btn.setProperty("loading", True)
+        self.run_preview_btn.setText("Running...")
+        self.run_preview_btn.setIcon(qta.icon("msc.loading", color="#ffffff", animation=qta.Spin(self.run_preview_btn)))
         self.run_preview_btn.setEnabled(False)
+        self.run_preview_btn.style().unpolish(self.run_preview_btn)
+        self.run_preview_btn.style().polish(self.run_preview_btn)
         self.preview_mode_btn.setChecked(True)
         self.preview_status.setText("Running cross-source preview...")
         self.summary_lbl.setText("Running...")
 
+    def _reset_preview_button(self) -> None:
+        """Restore Run Preview button text and icon after execution without changing its size."""
+        self.run_preview_btn.setProperty("loading", False)
+        self.run_preview_btn.setText("Run Preview")
+        self.run_preview_btn.setIcon(get_icon("mdi.play", color="#ffffff"))
+        self.run_preview_btn.setEnabled(True)
+        self.run_preview_btn.style().unpolish(self.run_preview_btn)
+        self.run_preview_btn.style().polish(self.run_preview_btn)
+
     def set_preview_result(self, columns: list[str], rows: list[tuple[Any, ...]], elapsed_ms: int) -> None:
         """Populate preview table with query results."""
-        self.run_preview_btn.setEnabled(True)
+        self._reset_preview_button()
         self.preview_mode_btn.setChecked(True)
         self.preview_table.clear()
         self.preview_table.setColumnCount(len(columns))
@@ -866,7 +888,7 @@ class PreviewAndSqlCard(_CollapsibleCard):
 
     def set_preview_error(self, err: str) -> None:
         """Display preview execution error."""
-        self.run_preview_btn.setEnabled(True)
+        self._reset_preview_button()
         self.preview_mode_btn.setChecked(True)
         self.preview_status.setText(f"Preview error: {err}")
         self.summary_lbl.setText("Error")

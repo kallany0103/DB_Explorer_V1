@@ -511,7 +511,7 @@ def upsert_unified_view(
     select_sql: str,
 ) -> None:
     """Stores or updates a virtual Unified View SQL definition in hierarchy.db."""
-    target_schema = (schema_name or "uds_views").strip()
+    target_schema = (schema_name or "main").strip()
     cleaned_sql = (select_sql or "").strip().rstrip(";")
     with sqlite.connect(DB_FILE) as conn:
         conn.execute(
@@ -529,10 +529,10 @@ def upsert_unified_view(
 def delete_unified_view(
     connection_id: int,
     view_name: str,
-    schema_name: str = "uds_views",
+    schema_name: str = "main",
 ) -> None:
     """Deletes a virtual Unified View definition from hierarchy.db."""
-    target_schema = (schema_name or "uds_views").strip()
+    target_schema = (schema_name or "main").strip()
     with sqlite.connect(DB_FILE) as conn:
         conn.execute(
             """

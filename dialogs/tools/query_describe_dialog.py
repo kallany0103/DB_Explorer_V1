@@ -37,7 +37,7 @@ from ui.icons import AppIcons, get_icon
 
 from ui.components import SecondaryButton, LoadingOverlay, SearchBox
 from ui.dialog_utils import fit_dialog_to_screen
-from workers.workers import WorkerThread
+from workers.task_runner import run_task
 from db.inspection.query_describe import describe_select_query, format_describe_text
 from widgets.results_view.output_tabs import FlatSelectionDelegate
 
@@ -497,9 +497,14 @@ class QueryDescribeDialog(QDialog):
     def _start_describe(self):
         self._loading_overlay.show_overlay()
 
-        self._worker = WorkerThread(describe_select_query, self.conn_data, self.query)
-        self._worker.finished_signal.connect(self._on_describe_finished)
-        self._worker.start()
+        self._worker = run_task(
+            describe_select_query,
+            self.conn_data,
+            self.query,
+            on_success=lambda result: self._on_describe_finished(result, None),
+            on_error=lambda error: self._on_describe_finished(None, error),
+            parent=self,
+        )
 
     def _on_describe_finished(self, result, error):
         self._loading_overlay.hide_overlay()

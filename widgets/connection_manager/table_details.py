@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QStandardItem, QColor
 from widgets.connection_manager.schema_tree_model import SchemaTreeModel, _SchemaNode
 from workers.task_runner import run_task
+from workers.unified_view_workers import _filter_referenced_sources
 from workers.workers import WorkerThread
 
 
@@ -90,21 +91,45 @@ class TableDetailsLoader:
             item.appendRow(QStandardItem(f"Error: {err_msg}"))
             self.manager.status.showMessage(f"{status_prefix}: {err_msg}", 5000)
 
+        begin = getattr(self.manager, "_begin_schema_reload", None)
+        finish = getattr(self.manager, "_finish_schema_reload", None)
+        if callable(begin):
+            begin()
+
+        def _finish_reload():
+            if callable(finish):
+                finish()
+
         if sync:
             try:
-                payload = fetch_fn()
-            except Exception as exc:
-                _handle_error(str(exc))
-                return
-            _handle_success(payload)
+                try:
+                    payload = fetch_fn()
+                except Exception as exc:
+                    _handle_error(str(exc))
+                    return
+                _handle_success(payload)
+            finally:
+                _finish_reload()
             return
+
+        def _on_success(payload):
+            try:
+                _handle_success(payload)
+            finally:
+                _finish_reload()
+
+        def _on_error(err_msg):
+            try:
+                _handle_error(err_msg)
+            finally:
+                _finish_reload()
 
         pool = getattr(self.manager, "thread_pool", None)
         parent = self.manager if isinstance(self.manager, QObject) else None
         run_task(
             fetch_fn,
-            on_success=_handle_success,
-            on_error=_handle_error,
+            on_success=_on_success,
+            on_error=_on_error,
             thread_pool=pool,
             parent=parent,
         )
@@ -1512,7 +1537,14 @@ class TableDetailsLoader:
 
             uds_conn = None
             try:
-                sources = [ds_data] if ds_data else None
+                if ds_data:
+                    sources = [ds_data]
+                elif item_data.get("type") == "unified_view" and item_data.get("select_sql"):
+                    conn_id = conn_data.get("id")
+                    raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
+                    sources = _filter_referenced_sources(raw_sources, item_data["select_sql"]) or None
+                else:
+                    sources = None
                 uds_conn = db.create_uds_connection(conn_data, data_sources=sources)
                 if not uds_conn:
                     raise ConnectionError("Failed to open UDP workspace session")
@@ -1524,11 +1556,7 @@ class TableDetailsLoader:
                     except Exception:
                         pass
 
-        worker = WorkerThread(_fetch_cols)
-        self._uds_workers.add(worker)
-
         def _on_finished(rows, error):
-            self._uds_workers.discard(worker)
             item_data.pop("_uds_loading", None)
             if self.manager.schema_tree.model() is not uds_model:
                 return
@@ -1561,8 +1589,13 @@ class TableDetailsLoader:
             if folder_idx.isValid() and hasattr(self.manager, "schema_tree"):
                 self.manager.schema_tree.expand(folder_idx)
 
-        worker.finished_signal.connect(_on_finished)
-        worker.start()
+        run_task(
+            _fetch_cols,
+            on_success=lambda rows: _on_finished(rows, None),
+            on_error=lambda error: _on_finished(None, error),
+            thread_pool=getattr(self.manager, "thread_pool", None),
+            parent=self.manager,
+        )
 
     def _load_servicenow_columns_virtual(self, index, model: SchemaTreeModel):
         """Lazy-load ServiceNow table columns directly into the virtual tree model."""

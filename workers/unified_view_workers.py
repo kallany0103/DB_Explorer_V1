@@ -15,6 +15,7 @@ from db.inspection.query_builders import (
     build_create_unified_view_sql,
     build_unified_view_preview_sql,
 )
+from db.connection_pool import invalidate_uds_pool
 from db.connectors import (
     get_connector,
     is_oracle,
@@ -245,7 +246,8 @@ class UnifiedViewValidateWorker(QRunnable):
         try:
             conn_id = self.conn_data.get("id")
             raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
-            uds_conn, _ = DuckDBManager.create_uds_session(self.conn_data, data_sources=raw_sources)
+            sources_to_mount = _filter_referenced_sources(raw_sources, self.select_sql) or raw_sources
+            uds_conn = db.create_uds_connection(self.conn_data, data_sources=sources_to_mount)
             columns = DuckDBManager.validate_unified_view_sql(uds_conn, self.select_sql)
             self.signals.finished.emit({"columns": columns})
         except Exception as exc:
@@ -276,7 +278,8 @@ class UnifiedViewPreviewWorker(QRunnable):
                 raise ValueError("SQL definition is empty.")
             conn_id = self.conn_data.get("id")
             raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
-            uds_conn, _ = DuckDBManager.create_uds_session(self.conn_data, data_sources=raw_sources)
+            sources_to_mount = _filter_referenced_sources(raw_sources, cleaned) or raw_sources
+            uds_conn = db.create_uds_connection(self.conn_data, data_sources=sources_to_mount)
 
             t0 = time.perf_counter()
             cursor = uds_conn.execute(build_unified_view_preview_sql(cleaned, self.limit))
@@ -344,6 +347,7 @@ class UnifiedViewSaveWorker(QRunnable):
 
             if self.is_cached:
                 if conn_id:
+                    invalidate_uds_pool(conn_id)
                     session_cfg["storage_mode"] = "persistent"
                 uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=sources_to_mount)
                 ddl = DuckDBManager.create_or_replace_unified_view(
@@ -354,10 +358,10 @@ class UnifiedViewSaveWorker(QRunnable):
                     is_cached=True,
                 )
             else:
-                uds_db_path = DuckDBManager.get_uds_duckdb_path(conn_id) if conn_id else ""
-                if not (uds_db_path and os.path.exists(uds_db_path)):
-                    session_cfg["storage_mode"] = "memory"
-                uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=sources_to_mount)
+                uds_conn = db.create_uds_connection(
+                    session_cfg,
+                    data_sources=sources_to_mount or raw_sources,
+                )
                 DuckDBManager.validate_unified_view_sql(uds_conn, self.select_sql)
                 if not conn_id:
                     raise ValueError("Cannot save virtual Unified View without a connection ID.")
@@ -366,6 +370,13 @@ class UnifiedViewSaveWorker(QRunnable):
                     view_name=self.view_name,
                     schema_name=self.schema_name,
                     select_sql=self.select_sql,
+                )
+                DuckDBManager.create_or_replace_unified_view(
+                    uds_conn=uds_conn,
+                    view_name=self.view_name,
+                    schema_name=self.schema_name,
+                    select_sql=self.select_sql,
+                    is_cached=False,
                 )
                 ddl = build_create_unified_view_sql(self.schema_name, self.view_name, self.select_sql)
 

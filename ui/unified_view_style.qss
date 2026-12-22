@@ -150,6 +150,13 @@ QPushButton#uvPreviewBtn:disabled {
     border-color: #9ca3af;
 }
 
+QPushButton#uvPreviewBtn[loading="true"],
+QPushButton#uvPreviewBtn[loading="true"]:disabled {
+    background-color: #15803d;
+    border-color: #166534;
+    color: #ffffff;
+}
+
 QPushButton#uvLinkBtn {
     background-color: transparent;
     border: none;

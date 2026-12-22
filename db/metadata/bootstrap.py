@@ -1,9 +1,8 @@
 import os
 import shutil
-import sys
 import sqlite3 as sqlite
 from db.connectors import db_parent_node_for, default_connection_types
-from db.db_connections import DB_FILE
+from db.db_connections import DB_FILE, resource_path
 
 DEFAULT_CONNECTION_TYPES = default_connection_types()
 
@@ -75,7 +74,7 @@ SCHEMA_STATEMENTS = (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         connection_id INTEGER NOT NULL,
         view_name TEXT NOT NULL,
-        schema_name TEXT NOT NULL DEFAULT 'uds_views',
+        schema_name TEXT NOT NULL DEFAULT 'main',
         select_sql TEXT NOT NULL,
         UNIQUE(connection_id, schema_name, view_name),
         FOREIGN KEY (connection_id) REFERENCES usf_connections(id) ON DELETE CASCADE
@@ -116,12 +115,6 @@ SCHEMA_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_usf_processes_status ON usf_processes(status)",
 )
 
-def get_bundled_path(relative_path):
-    """Helper to find files bundled by PyInstaller"""
-    if hasattr(sys, '_MEIPASS'):
-        return os.path.join(sys._MEIPASS, relative_path)
-    return os.path.join(os.path.abspath("."), relative_path)
-
 def ensure_hierarchy_db():
     """Bootstraps the database schema and default tables if they do not exist."""
     db_dir = os.path.dirname(DB_FILE)
@@ -130,7 +123,7 @@ def ensure_hierarchy_db():
 
     # Always overwrite local DB with the bundled, pre-populated database on startup ONLY if it doesn't exist
     if not os.path.exists(DB_FILE):
-        bundled_db = get_bundled_path("databases/hierarchy.db")
+        bundled_db = resource_path("databases/hierarchy.db")
         if os.path.exists(bundled_db) and bundled_db != DB_FILE:
             try:
                 shutil.copy2(bundled_db, DB_FILE)
@@ -227,7 +220,7 @@ def ensure_hierarchy_db():
             conn.commit()
     except sqlite.OperationalError as e:
         print(f"Database I/O error: {e}. Attempting to recover")
-        bundled_db = get_bundled_path("databases/hierarchy.db")
+        bundled_db = resource_path("databases/hierarchy.db")
         same_file = (
             os.path.normpath(bundled_db) == os.path.normpath(DB_FILE)
             or not os.path.exists(bundled_db)

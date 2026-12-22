@@ -1260,7 +1260,7 @@ class SchemaMenuBuilder:
         conn_data = (item_data or {}).get("conn_data") or {}
         conn_id = conn_data.get("id")
         v_name = item_data.get("table_name") or display_name
-        v_schema = item_data.get("schema_name") or "uds_views"
+        v_schema = item_data.get("schema_name") or "main"
         is_virtual = bool(item_data.get("is_virtual", False))
         obj_type = (item_data.get("object_type") or "VIEW").upper()
 

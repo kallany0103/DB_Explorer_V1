@@ -52,7 +52,7 @@ from dialogs.connections.engine_forms import (
     ServiceNowEngineForm,
 )
 from ui.components import LoadingOverlay, PrimaryButton, SearchBox, SecondaryButton
-from workers.workers import WorkerThread
+from workers.task_runner import run_task
 
 
 class _CrispCheckBoxStyle(QProxyStyle):
@@ -115,7 +115,7 @@ class _SchemaTablePickerDialog(QDialog):
         super().__init__(parent)
         self.source_payload = source_payload
         self.preselected = preselected or []
-        self._worker: WorkerThread | None = None
+        self._worker: Any = None
         self._schema_map: dict[str, list[str]] = {}
         self._selected_by_schema: dict[str, set[str]] = {}
         self._loaded_schemas: set[str] = set()
@@ -233,9 +233,12 @@ class _SchemaTablePickerDialog(QDialog):
         self._load_schema()
 
     def _load_schema(self) -> None:
-        self._worker = WorkerThread(lambda: _fetch_source_schema_tree(self.source_payload))
-        self._worker.finished_signal.connect(self._on_loaded)
-        self._worker.start()
+        self._worker = run_task(
+            lambda: _fetch_source_schema_tree(self.source_payload),
+            on_success=lambda result: self._on_loaded(result, None),
+            on_error=lambda error: self._on_loaded(None, error),
+            parent=self,
+        )
 
     def _on_loaded(self, schema_map: Any, error: Any) -> None:
         self._loading_overlay.hide()
@@ -520,7 +523,7 @@ class SchemaOverrideDialog(QDialog):
         self._target_table = target_table
         self._active_key: str | None = None
         self._active_cols: list[dict[str, str]] = []
-        self._worker: WorkerThread | None = None
+        self._worker: Any = None
         self._schema_map: dict[str, list[str]] = {}
         self._selected_by_schema: dict[str, set[str]] = {}
         self._loaded_schemas: set[str] = set()
@@ -625,9 +628,12 @@ class SchemaOverrideDialog(QDialog):
         footer.addWidget(ok_btn)
         root.addLayout(footer)
 
-        self._worker = WorkerThread(lambda: DuckDBManager.inspect_flat_file_tables(self.source_payload))
-        self._worker.finished_signal.connect(self._on_loaded)
-        self._worker.start()
+        self._worker = run_task(
+            lambda: DuckDBManager.inspect_flat_file_tables(self.source_payload),
+            on_success=lambda result: self._on_loaded(result, None),
+            on_error=lambda error: self._on_loaded(None, error),
+            parent=self,
+        )
 
     def _resolve_target_table(self, tables: list[dict[str, Any]]) -> dict[str, Any] | None:
         if not tables:
@@ -1688,9 +1694,12 @@ class UDSSourceDialog(QDialog):
             return
         payload = self.getData()
         self.test_btn.start_loading("Testing")
-        self._test_worker = WorkerThread(lambda: db.test_data_source_connection(payload))
-        self._test_worker.finished_signal.connect(self._on_test_finished)
-        self._test_worker.start()
+        self._test_worker = run_task(
+            lambda: db.test_data_source_connection(payload),
+            on_success=lambda result: self._on_test_finished(result, None),
+            on_error=lambda error: self._on_test_finished(None, error),
+            parent=self,
+        )
 
     def _on_test_finished(self, result: Any, error: Exception | str | None) -> None:
         self.test_btn.stop_loading()

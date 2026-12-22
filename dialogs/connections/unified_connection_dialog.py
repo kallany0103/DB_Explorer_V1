@@ -35,7 +35,7 @@ from dialogs.connections.launcher_widget import LauncherWidget
 from ui.components import PrimaryButton, SecondaryButton
 from ui.feature_flags import is_connection_type_enabled
 from ui.icons import get_icon
-from workers.workers import WorkerThread
+from workers.task_runner import run_task
 
 
 class UnifiedConnectionDialog(QDialog):
@@ -395,9 +395,12 @@ class UnifiedConnectionDialog(QDialog):
         def _do_test():
             return form.test_connection()
 
-        self._test_worker = WorkerThread(_do_test)
-        self._test_worker.finished_signal.connect(self._on_test_finished)
-        self._test_worker.start()
+        self._test_worker = run_task(
+            _do_test,
+            on_success=lambda result: self._on_test_finished(result, None),
+            on_error=lambda error: self._on_test_finished(None, error),
+            parent=self,
+        )
 
     def _on_test_finished(self, result: Any, error: Exception | str | None) -> None:
         self.test_btn.stop_loading()

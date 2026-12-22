@@ -29,7 +29,7 @@ from ui.icons import AppIcons, get_icon
 
 from ui.components import LoadingOverlay, SecondaryButton, SearchBox
 from ui.dialog_utils import fit_dialog_to_screen
-from workers.workers import WorkerThread
+from workers.task_runner import run_task
 from db.inspection.object_describe import describe_database_object
 from dialogs.tools.query_describe_dialog import DescribeHighlighter
 from widgets.results_view.output_tabs import FlatSelectionDelegate
@@ -249,9 +249,14 @@ class ObjectDescribeDialog(QDialog):
         self._loading_overlay.show_overlay()
         self.status_label.setText("Fetching metadata")
 
-        self._worker = WorkerThread(describe_database_object, self.conn_data, self.target)
-        self._worker.finished_signal.connect(self._on_fetch_finished)
-        self._worker.start()
+        self._worker = run_task(
+            describe_database_object,
+            self.conn_data,
+            self.target,
+            on_success=lambda result: self._on_fetch_finished(result, None),
+            on_error=lambda error: self._on_fetch_finished(None, error),
+            parent=self,
+        )
 
     def _on_fetch_finished(self, result, error):
         self._loading_overlay.hide_overlay()

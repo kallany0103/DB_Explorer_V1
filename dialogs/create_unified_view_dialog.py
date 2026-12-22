@@ -45,7 +45,7 @@ from workers.unified_view_workers import (
     extract_sources_from_uds_cache,
 )
 
-_DEFAULT_UNIFIED_VIEW_SCHEMA = "uds_views"
+_DEFAULT_UNIFIED_VIEW_SCHEMA = "main"
 
 
 class CreateUnifiedViewDialog(QDialog):
@@ -407,7 +407,7 @@ class CreateUnifiedViewDialog(QDialog):
         if not sql:
             QMessageBox.warning(self, "Validation", "Please add tables or write a SQL SELECT statement first.")
             return
-        self.validate_btn.setEnabled(False)
+        self.validate_btn.start_loading("Validating...")
         worker = UnifiedViewValidateWorker(self.conn_data, sql)
         self._active_workers.append(worker)
         worker.signals.finished.connect(self._on_validate_success)
@@ -415,12 +415,12 @@ class CreateUnifiedViewDialog(QDialog):
         QThreadPool.globalInstance().start(worker)
 
     def _on_validate_success(self, payload: dict[str, Any]) -> None:
-        self.validate_btn.setEnabled(True)
+        self.validate_btn.stop_loading()
         cols = payload.get("columns", [])
         self.status_lbl.setText(f"SQL valid · {len(cols)} output columns verified")
 
     def _on_validate_error(self, err: str) -> None:
-        self.validate_btn.setEnabled(True)
+        self.validate_btn.stop_loading()
         QMessageBox.warning(self, "SQL Validation Error", err)
 
     def _on_preview_requested(self) -> None:
@@ -456,7 +456,7 @@ class CreateUnifiedViewDialog(QDialog):
             QMessageBox.warning(self, "Missing SQL", "Please add tables or write a SQL SELECT statement.")
             return
 
-        self.create_btn.setEnabled(False)
+        self.create_btn.start_loading("Creating...")
         worker = UnifiedViewSaveWorker(
             conn_data=self.conn_data,
             view_name=view_name,
@@ -470,10 +470,10 @@ class CreateUnifiedViewDialog(QDialog):
         QThreadPool.globalInstance().start(worker)
 
     def _on_save_success(self, payload: dict[str, Any]) -> None:
-        self.create_btn.setEnabled(True)
+        self.create_btn.stop_loading()
         self.created_view_info = payload
         self.accept()
 
     def _on_save_error(self, err: str) -> None:
-        self.create_btn.setEnabled(True)
+        self.create_btn.stop_loading()
         QMessageBox.critical(self, "Create Unified View Failed", err)

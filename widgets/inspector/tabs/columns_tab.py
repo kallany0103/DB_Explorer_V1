@@ -13,7 +13,7 @@ from db.inspection.query_builders import (
     build_pk_constraint_sql,
 )
 from ui.components import IconButton, PrimaryIconButton, ToastNotification
-from workers.workers import WorkerThread
+from workers.task_runner import run_task
 from widgets.inspector.properties_ui import (
     PropertyTable,
     DataTypeDelegate,
@@ -406,9 +406,12 @@ class ColumnsTab(QWidget):
             finally:
                 exec_conn.close()
 
-        self._save_worker = WorkerThread(_worker_execute)
-        self._save_worker.finished_signal.connect(self._on_save_finished)
-        self._save_worker.start()
+        self._save_worker = run_task(
+            _worker_execute,
+            on_success=lambda result: self._on_save_finished(result, None),
+            on_error=lambda error: self._on_save_finished(None, error),
+            parent=self,
+        )
 
     def _collect_type_changes(self) -> list[tuple[str, str, str]]:
         """Return list of (column_name, old_type, new_type) for modified column types."""
