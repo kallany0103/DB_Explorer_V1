@@ -8,8 +8,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QGridLayout, QGroupBox, QPlainTextEdit, QMessageBox
 )
 import db
-from db.introspection import get_cross_source_columns, get_cross_source_tables
+from db.inspection.introspection import get_cross_source_columns, get_cross_source_tables
+from db.inspection.query_builders import build_create_schema_sql, build_create_unified_view_sql
 from ui.components import PrimaryButton, SecondaryButton
+from workers.task_runner import run_task
 
 
 class CrossSourceQueryDialog(QDialog):
@@ -478,38 +480,41 @@ class CrossSourceQueryDialog(QDialog):
 
         sql_body = self._generate_sql(include_limit=False, include_semicolon=False, include_header=False)
 
-        try:
+        host_conn_data = dict(self.host_conn_data) if self.host_conn_data else {}
+
+        def _create_view():
             conn = db.create_postgres_connection(
-                self.host_conn_data,
+                host_conn_data,
                 application_name="Universal SQL Client (Create Unified View)",
-                bypass_cooldown=True
+                bypass_cooldown=True,
             )
             if not conn:
-                QMessageBox.critical(self, "Connection Error", "Could not connect to UDS host database.")
-                return
+                raise ConnectionError("Could not connect to UDP host database.")
+            try:
+                cur = conn.cursor()
+                cur.execute(build_create_schema_sql("uds_views"))
+                uds_view_sql = build_create_unified_view_sql('"uds_views"', f'"{view_name}"', sql_body)
+                pub_view_sql = build_create_unified_view_sql('"public"', f'"v_{view_name}"', sql_body)
+                cur.execute(f"{uds_view_sql};")
+                cur.execute(f"{pub_view_sql};")
+                conn.commit()
+                cur.close()
+            finally:
+                conn.close()
 
-            cur = conn.cursor()
-            cur.execute('CREATE SCHEMA IF NOT EXISTS "uds_views";')
-            cur.execute(f'CREATE OR REPLACE VIEW "uds_views"."{view_name}" AS\n{sql_body};')
-            cur.execute(f'CREATE OR REPLACE VIEW "public"."v_{view_name}" AS\n{sql_body};')
-            conn.commit()
-            cur.close()
-            conn.close()
-
+        def _on_created(_res):
             QMessageBox.information(
                 self,
                 "View Created",
-                f"Unified View '{view_name}' saved successfully in host database!"
+                f"Unified View '{view_name}' saved successfully in host database!",
             )
             self.accept()
-
-            # Refresh UDS Schema Tree
             if hasattr(self.manager, "refresh_uds_schema"):
                 self.manager.refresh_uds_schema()
             elif hasattr(self.manager, "load_uds_schema"):
                 self.manager.load_uds_schema(self.host_conn_data)
 
-        except Exception as e:
+        def _on_error(e):
             ds_a = self.ds_combo_a.currentData() or {}
             ds_b = self.ds_combo_b.currentData() or {}
             st_a = str(ds_a.get("source_type") or "").lower()
@@ -524,6 +529,8 @@ class CrossSourceQueryDialog(QDialog):
                 )
             else:
                 QMessageBox.critical(self, "Error Creating View", f"Failed to save view '{view_name}':\n{e}")
+
+        run_task(_create_view, on_success=_on_created, on_error=_on_error, parent=self)
 
     def _execute_in_worksheet(self):
         """Creates a new worksheet tab with the query and executes it against the host connection."""

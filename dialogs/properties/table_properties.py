@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QStandardItemModel, QStandardItem
 from PySide6.QtCore import Qt
 from .base_properties import BasePropertiesDialog
-from db.catalog import pg_queries
+from db.catalog import pg_queries, sqlite_queries
 from widgets.inspector.properties_ui import DataTypeDelegate
 
 
@@ -115,7 +115,7 @@ class TablePropertiesDialog(BasePropertiesDialog):
                     
                     # 2. Definition for Views
                     if self.is_view or self.is_mview:
-                        cursor.execute("SELECT pg_get_viewdef(c.oid, true) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = %s", (self.schema_name, self.table_name))
+                        cursor.execute(pg_queries.GET_VIEW_DEF, (self.schema_name, self.table_name))
                         def_res = cursor.fetchone()
                         if def_res:
                             self.definition_display.setPlainText(def_res[0])
@@ -166,7 +166,7 @@ class TablePropertiesDialog(BasePropertiesDialog):
 
             elif self.db_type == 'sqlite':
                 # Simpler SQLite loading
-                cursor.execute("SELECT type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name=?", (self.table_name,))
+                cursor.execute(sqlite_queries.GET_OBJECT_DDL, (self.table_name,))
                 row = cursor.fetchone()
                 ddl = (row[1] + ";") if row and row[1] else ""
                 self.sql_display.setText(ddl)
@@ -175,7 +175,7 @@ class TablePropertiesDialog(BasePropertiesDialog):
                 self.owner_combo.addItem("sqlite")
 
                 # Fetch columns
-                cursor.execute(f"PRAGMA table_info('{self.table_name}')")
+                cursor.execute(sqlite_queries.pragma_table_info(self.table_name))
                 col_rows = cursor.fetchall()
                 pk_cols = []
                 for row in col_rows:
@@ -209,7 +209,7 @@ class TablePropertiesDialog(BasePropertiesDialog):
                             QStandardItem(f"PRIMARY KEY ({', '.join(pk_cols)})"),
                         ])
                     try:
-                        cursor.execute(f"PRAGMA foreign_key_list('{self.table_name}')")
+                        cursor.execute(sqlite_queries.pragma_foreign_key_list(self.table_name))
                         for fk in cursor.fetchall():
                             self.constraints_model.appendRow([
                                 QStandardItem(f"fk_{self.table_name}_{fk[2]}_{fk[3]}"),
@@ -219,10 +219,10 @@ class TablePropertiesDialog(BasePropertiesDialog):
                     except Exception:
                         pass
                     try:
-                        cursor.execute(f"PRAGMA index_list('{self.table_name}')")
+                        cursor.execute(sqlite_queries.pragma_index_list(self.table_name))
                         for idx in cursor.fetchall():
                             if idx[2] and not str(idx[1]).startswith("sqlite_autoindex_"):
-                                cursor.execute(f"PRAGMA index_info('{idx[1]}')")
+                                cursor.execute(sqlite_queries.pragma_index_info(idx[1]))
                                 icols = [str(ir[2]) for ir in cursor.fetchall()]
                                 self.constraints_model.appendRow([
                                     QStandardItem(str(idx[1])),
