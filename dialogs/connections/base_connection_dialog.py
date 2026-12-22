@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QRect
 from ui.components import PrimaryButton, SecondaryButton, ToastNotification
-from workers.workers import WorkerThread
+from workers.task_runner import run_task
 import db
 from db.metadata.retrieval import get_groups_by_type
 
@@ -342,9 +342,12 @@ class BaseConnectionDialog(QDialog):
             return
         if hasattr(self, "engine_form") and hasattr(self.engine_form, "test_connection"):
             self.test_btn.start_loading("Testing")
-            self._test_worker = WorkerThread(self.engine_form.test_connection)
-            self._test_worker.finished_signal.connect(self._on_engine_test_finished)
-            self._test_worker.start()
+            self._test_worker = run_task(
+                self.engine_form.test_connection,
+                on_success=lambda result: self._on_engine_test_finished(result, None),
+                on_error=lambda error: self._on_engine_test_finished(None, error),
+                parent=self,
+            )
         else:
             self.test_connection_impl()
 
@@ -409,9 +412,12 @@ class BaseConnectionDialog(QDialog):
                 time.sleep(0.4 - elapsed)
             return new_data
 
-        self._update_worker = WorkerThread(_worker_update)
-        self._update_worker.finished_signal.connect(self._on_in_place_update_finished)
-        self._update_worker.start()
+        self._update_worker = run_task(
+            _worker_update,
+            on_success=lambda result: self._on_in_place_update_finished(result, None),
+            on_error=lambda error: self._on_in_place_update_finished(None, error),
+            parent=self,
+        )
 
     def _on_in_place_update_finished(self, result: Any, error: Exception | str | None) -> None:
         self.save_btn.stop_loading()

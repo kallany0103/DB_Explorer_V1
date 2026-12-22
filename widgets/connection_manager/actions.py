@@ -76,7 +76,6 @@ from workers.workers import (
 from workers.process_worker import ProcessWorker
 from workers.connection_workers import DataSourcePingWorker
 from ui.components import LoadingOverlay, PrimaryButton, SecondaryButton
-from workers.workers import WorkerThread
 
 DatabaseStatisticsDialog = import_feature_symbol("object_inspector", "dialogs.statistics", "DatabaseStatisticsDialog")
 ObjectStatisticsDialog = import_feature_symbol("object_inspector", "dialogs.statistics", "ObjectStatisticsDialog")
@@ -165,25 +164,23 @@ class ConnectionActions:
 
         self.manager.status_message_label.setText(f"Counting rows for {table_name}...")
 
-        current_tab = self.manager.tab_widget.currentWidget()
-        if not current_tab:
-            self.manager.add_tab()
-            current_tab = self.manager.tab_widget.currentWidget()
+        target_tab = self.manager.tab_widget.currentWidget()
+        if not target_tab or target_tab.findChild(QStackedWidget, "results_stacked_widget") is None:
+            target_tab = self.manager.add_tab()
 
-        signals = QuerySignals()
-        runnable = RunnableQuery(conn_data, query, signals)
+        query_editor = target_tab.findChild(QPlainTextEdit, "query_editor")
+        db_combo_box = target_tab.findChild(QComboBox, "db_combo_box")
+        if db_combo_box:
+            for i in range(db_combo_box.count()):
+                data = db_combo_box.itemData(i)
+                if data and data.get('id') == conn_data.get('id'):
+                    db_combo_box.setCurrentIndex(i)
+                    break
+        if query_editor:
+            query_editor.setPlainText(query)
 
-        results_manager = self.manager.main_window.results_manager
-        signals.finished.connect(
-            lambda cd, q, res, cols, specs, rc, et, isq: results_manager.handle_query_result(
-                current_tab, cd, q, res, cols, specs, rc, et, isq
-            )
-        )
-        signals.error.connect(
-            lambda _cd, _q, _rc, _et, err_msg: self.handle_count_error(err_msg)
-        )
-        retain_worker_signals(self.manager, signals)
-        self.manager.thread_pool.start(runnable)
+        self.manager.tab_widget.setCurrentWidget(target_tab)
+        self.manager.execute_query(conn_data, query)
 
     def handle_count_error(self, error_message):
         self.manager.status.showMessage(f"Error: {error_message}", 5000)
@@ -1711,8 +1708,6 @@ $$;'''
             except Exception as e:
                 return e
 
-        worker = WorkerThread(_fetch_data)
-
         def _on_loaded(result, error):
             overlay.hide_overlay()
             overlay.deleteLater()
@@ -1776,9 +1771,13 @@ SERVER "{data["server"]}"
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to create Foreign Table:\n{e}")
 
-        worker.finished_signal.connect(_on_loaded)
-        self._ft_worker = worker
-        worker.start()
+        self._ft_worker = run_task(
+            _fetch_data,
+            on_success=lambda result: _on_loaded(result, None),
+            on_error=lambda error: _on_loaded(None, error),
+            thread_pool=getattr(self.manager, "thread_pool", None),
+            parent=self.manager,
+        )
 
     def open_usql_tool(self, item_data):
         """Open the UDS USQL tool terminal."""

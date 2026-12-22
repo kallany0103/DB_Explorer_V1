@@ -653,20 +653,23 @@ class OracleEngineForm(BaseEngineForm):
     def _populate_clients(self) -> None:
         """Scan for installed Oracle clients and fill the combo.
 
-        Uses WorkerThread so the slow drive-scan does not block the UI.
+        Uses QThreadPool so the slow drive-scan does not block the UI.
         Shows a placeholder item while scanning.
         """
         from db.engines.oracle_utils import scan_oracle_client_dirs
-        from workers.workers import WorkerThread
+        from workers.task_runner import run_task
 
         self.client_combo.clear()
         self.client_combo.addItem("Scanning…", None)
         self.client_combo.setEnabled(False)
         self.client_browse_btn.setEnabled(False)
 
-        self._scan_worker = WorkerThread(scan_oracle_client_dirs)
-        self._scan_worker.finished_signal.connect(self._on_scan_done)
-        self._scan_worker.start()
+        self._scan_worker = run_task(
+            scan_oracle_client_dirs,
+            on_success=lambda clients: self._on_scan_done(clients, None),
+            on_error=lambda error: self._on_scan_done(None, error),
+            parent=self,
+        )
 
     def _on_scan_done(self, clients: list | None, error: Exception | None) -> None:
         """Populate the combo once the background scan has finished."""
