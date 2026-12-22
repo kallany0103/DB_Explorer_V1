@@ -15,8 +15,8 @@ from db.connectors import is_flat_file, is_oracle, normalize_connector_code
 from ui.shortcuts import Shortcuts
 
 import db
-from db.duckdb_manager import DuckDBManager
-from db.unified_view_builder import quote_ident
+from db.engines.duckdb_manager import DuckDBManager
+from db.inspection.query_builders import build_drop_unified_object_sql
 from ui.components import ConfirmDialog, ToastNotification
 from ui.feature_flags import import_feature_symbol, is_feature_enabled
 from widgets.connection_manager.menu_style import apply_menu_style
@@ -39,6 +39,33 @@ CreateUnifiedViewDialog = import_feature_symbol(
     "dialogs.create_unified_view_dialog",
     "CreateUnifiedViewDialog",
 )
+
+class _IndexItemAdapter:
+    """Minimal QStandardItem-compatible shim for virtual SchemaTreeModel indexes."""
+
+    __slots__ = ("_index",)
+
+    def __init__(self, index) -> None:
+        self._index = index
+
+    def text(self) -> str:
+        return str(self._index.data(Qt.ItemDataRole.DisplayRole) or "")
+
+    def data(self, role=Qt.ItemDataRole.UserRole):
+        return self._index.data(role)
+
+    def setData(self, value, role=Qt.ItemDataRole.UserRole):
+        model = self._index.model()
+        if model:
+            model.setData(self._index, value, role)
+
+    def rowCount(self) -> int:
+        model = self._index.model()
+        return model.rowCount(self._index) if model else 0
+
+    def index(self):
+        return self._index
+
 
 class SchemaMenuBuilder:
     """Builds context menus for the Schema Tree."""
@@ -70,8 +97,13 @@ class SchemaMenuBuilder:
         if not index.isValid():
             return
 
-        item = self.manager.schema_model.itemFromIndex(index)
-        item_data = item.data(Qt.ItemDataRole.UserRole)
+        active_model = self.manager.schema_tree.model()
+        if active_model is getattr(self.manager, "_schema_tree_model", object()):
+            item = _IndexItemAdapter(index)
+            item_data = index.data(Qt.ItemDataRole.UserRole)
+        else:
+            item = self.manager.schema_model.itemFromIndex(index)
+            item_data = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not item_data:
             return
 
@@ -535,9 +567,17 @@ class SchemaMenuBuilder:
             self._add_refresh_actions(menu, index)
             return
 
-        # Simple sources (e.g. CSV)
+        # Simple sources (e.g. CSV / Excel)
         if hide_pg_style_actions:
             menu.addAction(view_sub.menuAction())
+            if is_flat_file(norm_type):
+                act_schema = action(self.manager, "Customize Table and Columns", "mdi.table-edit")
+                act_schema.triggered.connect(
+                    lambda _checked=False, it=item, c=norm_type, t=item_data.get("table_name") or display_name: (
+                        self.manager.connection_dialogs.edit_flat_file_schema_overrides(it, c, target_table=t)
+                    )
+                )
+                menu.addAction(act_schema)
             menu.addSeparator()
             menu.addAction(query_act)
             menu.addSeparator()
@@ -1243,8 +1283,9 @@ class SchemaMenuBuilder:
                 session_cfg = dict(conn_data)
                 session_cfg["storage_mode"] = "persistent"
                 uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=[])
-                kind = "TABLE" if obj_type == "TABLE" else "VIEW"
-                uds_conn.execute(f"DROP {kind} IF EXISTS {quote_ident(v_schema)}.{quote_ident(v_name)}")
+                uds_conn.execute(
+                    build_drop_unified_object_sql(v_schema, v_name, is_table=(obj_type == "TABLE"))
+                )
             ToastNotification.show_toast(self.manager, f"Unified View '{display_name}' deleted.", kind="success")
             parent_idx = index.parent()
             if parent_idx.isValid():

@@ -201,16 +201,17 @@ class ExplorerMenuBuilder:
         connection_item = item
         parent_item = connection_item.parent()
         grandparent_item = parent_item.parent() if parent_item else None
-        code = grandparent_item.data(Qt.ItemDataRole.UserRole) if grandparent_item else None
+        raw_code = grandparent_item.data(Qt.ItemDataRole.UserRole) if grandparent_item else None
+        code = normalize_connector_code(raw_code)
 
         act = action(self.manager, "Query Tool", "msc.file-code", shortcut=Shortcuts.QUERY_TOOL)
         act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item))
         menu.addAction(act)
 
-        # Terminal submenu — show only enabled terminal tools (not for UDS)
+        # Terminal submenu — show only enabled terminal tools (not for UDP/CSV/EXCEL/SERVICENOW)
         psql_on = is_feature_enabled(self.manager, "terminal_psql")
         sqlplus_on = is_feature_enabled(self.manager, "terminal_sqlplus")
-        if code != "UDP" and (psql_on or sqlplus_on):
+        if code not in ("UDP", "CSV", "EXCEL", "SERVICENOW") and (psql_on or sqlplus_on):
             term_sub = submenu(menu, "Terminal", "mdi.console")
 
             if psql_on:
@@ -265,7 +266,73 @@ class ExplorerMenuBuilder:
             menu.addAction(act)
 
             return
+
+        if code in ("CSV", "EXCEL"):
+            menu.addSeparator()
+
+            act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
+            act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
+            menu.addAction(act)
+
+            menu.addSeparator()
+
+            if conn_data and (conn_data.get("db_path") or conn_data.get("file_path")):
+                act = action(self.manager, "Customize Table and Columns", "mdi.table-edit")
+                act.triggered.connect(
+                    lambda _, it=item, c=code: self.manager.connection_dialogs.edit_flat_file_schema_overrides(it, c)
+                )
+                menu.addAction(act)
+
+                act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
+                edit_fn = (
+                    self.manager.connection_dialogs.edit_csv_connection
+                    if code == "CSV"
+                    else self.manager.connection_dialogs.edit_excel_connection
+                )
+                act.triggered.connect(lambda _, it=item, fn=edit_fn: fn(it))
+                menu.addAction(act)
+
+            menu.addSeparator()
+
+            act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
+            act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
+            menu.addAction(act)
+
+            menu.addSeparator()
+
+            act = action(self.manager, "Delete Connection", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
+            act.triggered.connect(lambda: self.manager.delete_connection(item))
+            menu.addAction(act)
+
+            return
         
+        if code == "SERVICENOW":
+            menu.addSeparator()
+
+            act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
+            act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
+            menu.addAction(act)
+
+            menu.addSeparator()
+
+            act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
+            act.triggered.connect(lambda: self.manager.connection_dialogs.edit_servicenow_connection(item))
+            menu.addAction(act)
+
+            menu.addSeparator()
+
+            act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
+            act.triggered.connect(lambda: self.manager.refresh_object_explorer(index, collapse=False))
+            menu.addAction(act)
+
+            menu.addSeparator()
+
+            act = action(self.manager, "Delete Connection", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
+            act.triggered.connect(lambda: self.manager.delete_connection(item))
+            menu.addAction(act)
+
+            return
+
         menu.addSeparator()
         
         # Search Objects Dialog
@@ -297,7 +364,8 @@ class ExplorerMenuBuilder:
 
         parent_item = item.parent()
         grandparent_item = parent_item.parent() if parent_item else None
-        code = grandparent_item.data(Qt.ItemDataRole.UserRole) if grandparent_item else None
+        raw_code = grandparent_item.data(Qt.ItemDataRole.UserRole) if grandparent_item else None
+        code = normalize_connector_code(raw_code)
         if code == 'SQLITE' and conn_data and conn_data.get("db_path"):
             act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
             act.triggered.connect(lambda: self.manager.connection_dialogs.edit_connection(item))

@@ -1,13 +1,12 @@
 import re
-from ui.icons import get_icon
 
 import db
-from db.catalog import pg_queries
+from db.catalog import oracle_queries, pg_queries, sqlite_queries
 from db.connectors import is_oracle, is_postgres, normalize_connector_code
-from db.duckdb_manager import DuckDBManager
+from db.engines.duckdb_manager import DuckDBManager
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QStandardItem, QColor
-from workers.connection_workers import ServiceNowTableDetailsWorker
+from widgets.connection_manager.schema_tree_model import SchemaTreeModel, _SchemaNode
 from workers.task_runner import run_task
 from workers.workers import WorkerThread
 
@@ -17,7 +16,6 @@ from workers.workers import WorkerThread
 def _create_loading_item(manager):
     item = QStandardItem("Loading...")
     item.setEditable(False)
-    manager._spinner.start(item)
     return item
 
 
@@ -133,7 +131,573 @@ class TableDetailsLoader:
                     pass
             db.return_pooled_postgres_connection(conn_data, conn=conn)
 
+    def _run_virtual_task(self, index, model: SchemaTreeModel, fetch_fn, build_nodes_fn, status_prefix: str = "Error") -> None:
+        """Run *fetch_fn* off the GUI thread and populate *index* inside *model*."""
+        if not index.isValid():
+            return
+        node = model._node_for_index(index)
+        item_data = node.user_data
+        if not item_data or not node.is_awaiting_load():
+            return
+        if item_data.get("_tree_loading"):
+            return
+        item_data["_tree_loading"] = True
+
+        def _on_success(payload):
+            item_data.pop("_tree_loading", None)
+            if self.manager.schema_tree.model() is not model or not node.is_awaiting_load():
+                return
+            try:
+                children = build_nodes_fn(payload)
+            except Exception as exc:
+                model.set_node_children(index, [_SchemaNode(text=f"Error: {exc}", is_muted=True)])
+                self.manager.status.showMessage(f"{status_prefix}: {exc}", 5000)
+                return
+            model.set_node_children(index, children)
+
+        def _on_error(err_msg):
+            item_data.pop("_tree_loading", None)
+            if self.manager.schema_tree.model() is not model or not node.is_awaiting_load():
+                return
+            model.set_node_children(index, [_SchemaNode(text=f"Error: {err_msg}", is_muted=True)])
+            self.manager.status.showMessage(f"{status_prefix}: {err_msg}", 5000)
+
+        run_task(
+            fetch_fn,
+            on_success=_on_success,
+            on_error=_on_error,
+            thread_pool=getattr(self.manager, "thread_pool", None),
+            parent=self.manager if isinstance(self.manager, QObject) else None,
+        )
+
+    def _expand_oracle_virtual(self, index, model: SchemaTreeModel, item_data: dict) -> None:
+        """Dispatch all Oracle lazy-expand operations directly onto the virtual tree model."""
+        node = model._node_for_index(index)
+        if not node.is_awaiting_load():
+            return
+        node_type = item_data.get("type", "")
+        conn_data = item_data.get("conn_data")
+
+        if node_type == "oracle_schema":
+            groups = []
+            for group_name, _, icon_level in self._ORACLE_GROUPS:
+                gdata = dict(item_data)
+                gdata["type"] = "oracle_schema_group"
+                gdata["group_name"] = group_name
+                gnode = _SchemaNode(text=group_name, type_text="Group", icon_level=icon_level, user_data=gdata)
+                gnode.add_child(_SchemaNode(text="Loading...", parent=gnode))
+                groups.append(gnode)
+            model.set_node_children(index, groups)
+            return
+
+        if node_type == "oracle_schema_group":
+            group_name = item_data.get("group_name", "")
+            owner = item_data.get("schema_name", "")
+            oracle_type = {group: ot for group, ot, _ in self._ORACLE_GROUPS}.get(group_name)
+            if not oracle_type or not owner or not conn_data:
+                model.set_node_children(index, [_SchemaNode(text="No data", is_muted=True)])
+                return
+            icon_level_map = {
+                "Tables": ("TABLE", "Table"),
+                "Views": ("VIEW", "View"),
+                "Materialized Views": ("MATERIALIZED_VIEW", "Materialized View"),
+                "Procedures": ("FUNCTION", "Procedure"),
+                "Functions": ("FUNCTION", "Function"),
+                "Sequences": ("SEQUENCE", "Sequence"),
+                "Packages": ("FUNCTION", "Package"),
+                "Database Links": ("FDW", "Database Link"),
+                "Synonyms": ("EXTENSION", "Synonym"),
+                "Java": ("LANGUAGE", "Java Object"),
+            }
+            icon_level, type_label = icon_level_map.get(group_name, ("TABLE", group_name.rstrip("s")))
+
+            def _fetch_group():
+                conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+                if not conn:
+                    raise ConnectionError("Could not connect to Oracle")
+                cur = conn.cursor()
+                try:
+                    if oracle_type == "JAVA_GROUP":
+                        cur.execute(oracle_queries.LIST_JAVA_OBJECTS, {"owner": owner})
+                    else:
+                        cur.execute(oracle_queries.LIST_OBJECTS_BY_TYPE, {"owner": owner, "obj_type": oracle_type})
+                    return cur.fetchall()
+                finally:
+                    cur.close()
+                    conn.close()
+
+            def _build_group(objects):
+                if not objects:
+                    return [_SchemaNode(text=f"No {group_name.lower()} found", is_muted=True)]
+                nodes = []
+                for obj_name, obj_actual_type in objects:
+                    obj_data = dict(item_data)
+                    nt = (obj_actual_type or "").upper()
+                    if nt in ("TABLE", "VIEW", "MATERIALIZED VIEW"):
+                        obj_data["type"] = "table"
+                    elif nt in ("PACKAGE", "PACKAGE BODY"):
+                        obj_data["type"] = "package"
+                    elif nt == "PROCEDURE":
+                        obj_data["type"] = "procedure"
+                    elif nt == "FUNCTION":
+                        obj_data["type"] = "function"
+                    elif nt == "SEQUENCE":
+                        obj_data["type"] = "sequence"
+                    elif nt == "TRIGGER":
+                        obj_data["type"] = "trigger"
+                    elif nt in ("TYPE", "TYPE BODY"):
+                        obj_data["type"] = "type"
+                    elif nt == "SYNONYM":
+                        obj_data["type"] = "synonym"
+                    elif nt == "DATABASE LINK":
+                        obj_data["type"] = "oracle_dblink"
+                    elif nt.startswith("JAVA"):
+                        obj_data["type"] = "java"
+                    else:
+                        obj_data["type"] = nt.lower()
+                    obj_data["table_name"] = obj_name
+                    obj_data["table_type"] = obj_actual_type
+                    obj_node = _SchemaNode(
+                        text=obj_name,
+                        type_text=type_label if oracle_type != "JAVA_GROUP" else obj_actual_type.title(),
+                        icon_level=icon_level,
+                        user_data=obj_data,
+                    )
+                    if obj_actual_type in ("TABLE", "VIEW", "MATERIALIZED VIEW"):
+                        obj_node.add_child(_SchemaNode(text="Loading...", parent=obj_node))
+                    nodes.append(obj_node)
+                return nodes
+
+            self._run_virtual_task(index, model, _fetch_group, _build_group, f"Error loading Oracle {group_name}")
+            return
+
+        if node_type == "oracle_public_dblinks_root":
+            def _fetch_links():
+                conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+                if not conn:
+                    raise ConnectionError("Could not connect to Oracle")
+                cur = conn.cursor()
+                try:
+                    cur.execute(oracle_queries.LIST_PUBLIC_DB_LINKS)
+                    return cur.fetchall()
+                finally:
+                    cur.close()
+                    conn.close()
+
+            def _build_links(links):
+                if not links:
+                    return [_SchemaNode(text="No public database links found", is_muted=True)]
+                return [
+                    _SchemaNode(
+                        text=db_link,
+                        type_text=f"DB Link to {host}" if host else "DB Link",
+                        icon_level="FDW",
+                        user_data={**item_data, "type": "oracle_dblink", "dblink_name": db_link},
+                    )
+                    for db_link, host in links
+                ]
+
+            self._run_virtual_task(index, model, _fetch_links, _build_links, "Error loading Public DB Links")
+            return
+
+        if node_type == "oracle_public_synonyms_root":
+            def _fetch_syns():
+                conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+                if not conn:
+                    raise ConnectionError("Could not connect to Oracle")
+                cur = conn.cursor()
+                try:
+                    cur.execute(oracle_queries.LIST_PUBLIC_SYNONYMS)
+                    return cur.fetchall()
+                finally:
+                    cur.close()
+                    conn.close()
+
+            def _build_syns(synonyms):
+                if not synonyms:
+                    return [_SchemaNode(text="No public synonyms found", is_muted=True)]
+                return [
+                    _SchemaNode(
+                        text=syn_name,
+                        type_text=f"Synonym for {target_owner}.{target_name}",
+                        icon_level="EXTENSION",
+                        user_data={**item_data, "type": "oracle_synonym", "synonym_name": syn_name},
+                    )
+                    for syn_name, target_owner, target_name in synonyms
+                ]
+
+            self._run_virtual_task(index, model, _fetch_syns, _build_syns, "Error loading Public Synonyms")
+            return
+
+        # Table / view / materialized view column & constraint details
+        table_name = item_data.get("table_name")
+        owner = (item_data.get("schema_name") or "").upper() or None
+        if not table_name or not conn_data:
+            return
+
+        def _fetch_details():
+            conn = db.get_pooled_oracle_connection(conn_data=conn_data)
+            if not conn:
+                raise ConnectionError("Could not connect to Oracle")
+            cur = conn.cursor()
+            try:
+                if owner:
+                    cur.execute(oracle_queries.GET_ALL_TAB_COLUMNS, {"owner": owner, "tname": table_name})
+                    col_rows = cur.fetchall()
+                    cur.execute(oracle_queries.GET_ALL_PK_COLUMNS, {"owner": owner, "tname": table_name})
+                    pk_set = {r[0] for r in cur.fetchall()}
+                else:
+                    cur.execute(oracle_queries.GET_USER_TAB_COLUMNS, {"tname": table_name})
+                    col_rows = cur.fetchall()
+                    cur.execute(oracle_queries.GET_USER_PK_COLUMNS, {"tname": table_name})
+                    pk_set = {r[0] for r in cur.fetchall()}
+                return col_rows, pk_set
+            finally:
+                cur.close()
+                conn.close()
+
+        def _build_details(payload):
+            col_rows, pk_set = payload
+            folder = _SchemaNode(text=f"Columns ({len(col_rows)})")
+            for col_name, data_type, nullable, data_length, precision, scale in col_rows:
+                if data_type == "NUMBER" and precision is not None:
+                    type_str = f"NUMBER({precision},{scale or 0})"
+                elif data_type in ("VARCHAR2", "CHAR", "NVARCHAR2", "NCHAR") and data_length:
+                    type_str = f"{data_type}({data_length})"
+                else:
+                    type_str = str(data_type or "")
+                suffix = " [PK]" if col_name in pk_set else ""
+                if nullable == "N":
+                    suffix += " [NOT NULL]"
+                folder.add_child(_SchemaNode(
+                    text=f"{col_name} ({type_str}){suffix}",
+                    type_text=type_str,
+                    icon_level="COLUMN",
+                    user_data={**item_data, "type": "column", "column_name": col_name, "data_type": type_str},
+                    parent=folder,
+                ))
+            return [folder]
+
+        self._run_virtual_task(index, model, _fetch_details, _build_details, "Error loading Oracle table details")
+
+    def _load_sqlite_columns_virtual(self, index, model: SchemaTreeModel, item_data: dict) -> None:
+        table_name = item_data.get("table_name")
+        conn_data = item_data.get("conn_data")
+        if not table_name or not conn_data:
+            return
+
+        def _fetch():
+            conn = db.create_sqlite_connection(conn_data["db_path"])
+            if not conn:
+                raise ConnectionError("Failed to open SQLite database")
+            cur = conn.cursor()
+            try:
+                cur.execute(sqlite_queries.pragma_table_info(table_name))
+                return cur.fetchall()
+            finally:
+                cur.close()
+                conn.close()
+
+        def _build(columns):
+            folder = _SchemaNode(text=f"Columns ({len(columns)})")
+            for _cid, name, col_type, notnull, _dflt, pk in columns:
+                desc = f"{name} ({col_type})"
+                if pk:
+                    desc += " [PK]"
+                if notnull:
+                    desc += " [NOT NULL]"
+                folder.add_child(_SchemaNode(
+                    text=desc,
+                    type_text=str(col_type or ""),
+                    icon_level="COLUMN",
+                    user_data={**item_data, "type": "column", "column_name": name, "data_type": str(col_type or "")},
+                    parent=folder,
+                ))
+            return [folder]
+
+        self._run_virtual_task(index, model, _fetch, _build, "Error loading SQLite table details")
+
+    def _load_csv_columns_virtual(self, index, model: SchemaTreeModel, item_data: dict) -> None:
+        table_name = item_data.get("table_name")
+        conn_data = item_data.get("conn_data")
+        if not table_name or not conn_data:
+            return
+
+        def _fetch():
+            schema = db.get_csv_schema(conn_data) or {}
+            return schema.get(table_name, {}).get("columns", [])
+
+        def _build(cols):
+            if not cols:
+                return [_SchemaNode(text="No columns", is_muted=True)]
+            return [
+                _SchemaNode(
+                    text=c["name"],
+                    type_text=str(c.get("type", "")),
+                    icon_name="msc.symbol-field",
+                    icon_color="#64748B",
+                    user_data={**item_data, "type": "column", "column_name": c["name"]},
+                )
+                for c in cols
+            ]
+
+        self._run_virtual_task(index, model, _fetch, _build, "Error loading CSV columns")
+
+    def _expand_postgres_virtual(self, index, model: SchemaTreeModel, item_data: dict) -> None:
+        """Dispatch PostgreSQL lazy-expand operations directly onto the virtual tree model."""
+        node = model._node_for_index(index)
+        if not node.is_awaiting_load():
+            return
+        conn_data = item_data.get("conn_data")
+        schema_name = item_data.get("schema_name")
+        table_name = item_data.get("table_name")
+        node_type = item_data.get("type", "")
+
+        if table_name and schema_name:
+            def _fetch_cols():
+                return self._with_pooled_pg(
+                    conn_data,
+                    "Table Details",
+                    lambda cur: (
+                        cur.execute(
+                            pg_queries.GET_TABLE_COLUMN_TYPES_SIMPLE,
+                            (f'"{schema_name}"."{table_name}"',),
+                        ),
+                        cur.fetchall(),
+                    )[1],
+                )
+
+            def _build_cols(rows):
+                folder = _SchemaNode(text=f"Columns ({len(rows)})")
+                for col_name, col_type, not_null, is_pk in rows:
+                    desc = f"{col_name} ({col_type})"
+                    if is_pk:
+                        desc += " [PK]"
+                    if not_null:
+                        desc += " [NOT NULL]"
+                    folder.add_child(_SchemaNode(
+                        text=desc,
+                        type_text=str(col_type or ""),
+                        icon_level="COLUMN",
+                        user_data={**item_data, "type": "column", "column_name": col_name, "data_type": str(col_type or "")},
+                        parent=folder,
+                    ))
+                return [folder]
+
+            self._run_virtual_task(index, model, _fetch_cols, _build_cols, "Error loading table details")
+            return
+
+        if schema_name and node_type == "schema":
+            groups = []
+            for g_name in ("Tables", "Views", "Materialized Views", "Foreign Tables", "Functions", "Trigger Functions", "Sequences"):
+                gdata = dict(item_data)
+                gdata["type"] = "schema_group"
+                gdata["group_name"] = g_name
+                gnode = _SchemaNode(
+                    text=g_name,
+                    type_text="Group",
+                    icon_level=f"GROUP_{g_name.replace(' ', '_').upper()}",
+                    user_data=gdata,
+                )
+                gnode.add_child(_SchemaNode(text="Loading...", parent=gnode))
+                groups.append(gnode)
+            model.set_node_children(index, groups)
+            return
+
+        if node_type == "fdw_root":
+            def _build_fdws(rows):
+                if not rows:
+                    return [_SchemaNode(text="No foreign data wrappers found", is_muted=True)]
+                nodes = []
+                for (n,) in rows:
+                    fnode = _SchemaNode(
+                        text=n,
+                        type_text="Foreign Data Wrapper",
+                        icon_level="FDW",
+                        user_data={**item_data, "type": "fdw", "fdw_name": n},
+                    )
+                    fnode.add_child(_SchemaNode(text="Loading...", parent=fnode))
+                    nodes.append(fnode)
+                return nodes
+
+            self._run_virtual_task(
+                index,
+                model,
+                lambda: self._with_pooled_pg(conn_data, "FDW", lambda cur: (cur.execute(pg_queries.LIST_FDW_NAMES), cur.fetchall())[1]),
+                _build_fdws,
+                "Error loading FDWs",
+            )
+            return
+
+        if node_type == "fdw":
+            fdw_name = item_data.get("fdw_name")
+
+            def _build_servers(rows):
+                if not rows:
+                    return [_SchemaNode(text="No foreign servers found", is_muted=True)]
+                nodes = []
+                for (srv_name,) in rows:
+                    snode = _SchemaNode(
+                        text=srv_name,
+                        type_text="Foreign Server",
+                        icon_level="SERVER",
+                        user_data={**item_data, "type": "foreign_server", "server_name": srv_name},
+                    )
+                    snode.add_child(_SchemaNode(text="Loading...", parent=snode))
+                    nodes.append(snode)
+                return nodes
+
+            self._run_virtual_task(
+                index,
+                model,
+                lambda: self._with_pooled_pg(
+                    conn_data,
+                    "FDW",
+                    lambda cur: (cur.execute(pg_queries.LIST_FOREIGN_SERVERS_FOR_FDW, (fdw_name,)), cur.fetchall())[1],
+                ),
+                _build_servers,
+                "Error loading Foreign Servers",
+            )
+            return
+
+        if node_type == "foreign_server":
+            srv_name = item_data.get("server_name")
+            self._run_virtual_task(
+                index,
+                model,
+                lambda: self._with_pooled_pg(
+                    conn_data,
+                    "FDW",
+                    lambda cur: (cur.execute(pg_queries.LIST_USER_MAPPINGS_FOR_SERVER, (srv_name,)), cur.fetchall())[1],
+                ),
+                lambda rows: [
+                    _SchemaNode(
+                        text=user_name,
+                        type_text="User Mapping",
+                        icon_level="USER",
+                        user_data={**item_data, "type": "user_mapping", "user_name": user_name},
+                    )
+                    for (user_name,) in rows
+                ] or [_SchemaNode(text="No user mappings found", is_muted=True)],
+                "Error loading User Mappings",
+            )
+            return
+
+        if node_type == "extension_root":
+            self._run_virtual_task(
+                index,
+                model,
+                lambda: self._with_pooled_pg(conn_data, "Extensions", lambda cur: (cur.execute(pg_queries.LIST_EXTENSION_NAMES), cur.fetchall())[1]),
+                lambda rows: [
+                    _SchemaNode(text=n, type_text="Extension", icon_level="EXTENSION", user_data={**item_data, "type": "extension", "table_type": "EXTENSION", "ext_name": n})
+                    for (n,) in rows
+                ] or [_SchemaNode(text="No extensions found", is_muted=True)],
+                "Error loading Extensions",
+            )
+            return
+
+        if node_type == "language_root":
+            self._run_virtual_task(
+                index,
+                model,
+                lambda: self._with_pooled_pg(conn_data, "Languages", lambda cur: (cur.execute(pg_queries.LIST_LANGUAGE_NAMES), cur.fetchall())[1]),
+                lambda rows: [
+                    _SchemaNode(text=n, type_text="Language", icon_level="LANGUAGE", user_data={**item_data, "type": "language", "table_type": "LANGUAGE", "lan_name": n})
+                    for (n,) in rows
+                ] or [_SchemaNode(text="No languages found", is_muted=True)],
+                "Error loading Languages",
+            )
+            return
+
+        if node_type == "schema_group":
+            group_name = item_data.get("group_name")
+            server_name = item_data.get("server_name")
+
+            def _fetch_group():
+                def _run(cur):
+                    if group_name in ("Tables", "Views", "Materialized Views", "Foreign Tables"):
+                        relkind = {"Tables": "r", "Views": "v", "Materialized Views": "m", "Foreign Tables": "f"}[group_name]
+                        if group_name == "Foreign Tables" and server_name:
+                            cur.execute(pg_queries.LIST_FOREIGN_TABLE_NAMES_FOR_SERVER, (server_name,))
+                        else:
+                            cur.execute(pg_queries.LIST_RELNAMES_BY_KIND, (schema_name, relkind))
+                        return cur.fetchall()
+                    if group_name == "Sequences":
+                        cur.execute(pg_queries.LIST_SEQUENCE_NAMES, (schema_name,))
+                        return cur.fetchall()
+                    if group_name == "Functions":
+                        cur.execute(pg_queries.LIST_FUNCTION_SIGNATURES, (schema_name,))
+                        return cur.fetchall()
+                    if group_name == "Trigger Functions":
+                        cur.execute(pg_queries.LIST_TRIGGER_FUNCTION_SIGNATURES, (schema_name,))
+                        return cur.fetchall()
+                    return []
+                return self._with_pooled_pg(conn_data, "Table Details", _run)
+
+            def _build_group(rows):
+                if not rows:
+                    return [_SchemaNode(text=f"No {group_name.lower()} found", is_muted=True)]
+                if group_name in ("Tables", "Views", "Materialized Views", "Foreign Tables"):
+                    level_map = {
+                        "Tables": ("TABLE", "Table"),
+                        "Views": ("VIEW", "View"),
+                        "Materialized Views": ("MATERIALIZED_VIEW", "Materialized View"),
+                        "Foreign Tables": ("FOREIGN_TABLE", "Foreign Table"),
+                    }
+                    icon_lvl, type_lbl = level_map[group_name]
+                    nodes = []
+                    for (t_name,) in rows:
+                        n = _SchemaNode(
+                            text=t_name,
+                            type_text=type_lbl,
+                            icon_level=icon_lvl,
+                            user_data={**item_data, "type": "table", "table_name": t_name, "table_type": group_name},
+                        )
+                        n.add_child(_SchemaNode(text="Loading...", parent=n))
+                        nodes.append(n)
+                    return nodes
+                if group_name == "Sequences":
+                    return [
+                        _SchemaNode(text=s, type_text="Sequence", icon_level="SEQUENCE", user_data={**item_data, "table_name": s, "table_type": "SEQUENCE"})
+                        for (s,) in rows
+                    ]
+                is_trig = group_name == "Trigger Functions"
+                return [
+                    _SchemaNode(
+                        text=f,
+                        type_text="Trigger Function" if is_trig else "Function",
+                        icon_level="TRIGGER_FUNCTION" if is_trig else "FUNCTION",
+                        user_data={**item_data, "table_name": f, "table_type": "TRIGGER FUNCTION" if is_trig else "FUNCTION"},
+                    )
+                    for (f,) in rows
+                ]
+
+            self._run_virtual_task(index, model, _fetch_group, _build_group, f"Error loading {group_name}")
+
     def load_tables_on_expand(self, index, force=False, sync=False):
+        uds_model = getattr(self.manager, "_schema_tree_model", None)
+        if uds_model is not None and self.manager.schema_tree.model() is uds_model:
+            item_data = index.data(Qt.ItemDataRole.UserRole) or {}
+            if force and isinstance(item_data, dict):
+                item_data.pop("_tree_loading", None)
+                item_data.pop("_sn_loading", None)
+                item_data.pop("_uds_loading", None)
+                uds_model.set_node_children(index, [_SchemaNode(text="Loading...")])
+            db_t = item_data.get("db_type")
+            if db_t == "servicenow":
+                self._load_servicenow_columns_virtual(index, uds_model)
+            elif db_t == "oracle":
+                self._expand_oracle_virtual(index, uds_model, item_data)
+            elif db_t == "postgres":
+                self._expand_postgres_virtual(index, uds_model, item_data)
+            elif db_t == "sqlite":
+                self._load_sqlite_columns_virtual(index, uds_model, item_data)
+            elif db_t == "csv":
+                self._load_csv_columns_virtual(index, uds_model, item_data)
+            else:
+                self._load_udp_columns_virtual(index, uds_model)
+            return
+
         item = self.manager.schema_model.itemFromIndex(index)
         if not item:
             return
@@ -353,59 +917,30 @@ class TableDetailsLoader:
                             }.get(group_name)
                             if group_name == "Foreign Tables" and server_name:
                                 cursor.execute(
-                                    """
-                                    SELECT c.relname
-                                    FROM pg_foreign_table ft
-                                    JOIN pg_class c ON c.oid = ft.ftrelid
-                                    JOIN pg_namespace n ON n.oid = c.relnamespace
-                                    JOIN pg_foreign_server s ON s.oid = ft.ftserver
-                                    WHERE s.srvname = %s
-                                    ORDER BY c.relname;
-                                    """,
+                                    pg_queries.LIST_FOREIGN_TABLE_NAMES_FOR_SERVER,
                                     (server_name,),
                                 )
                             else:
                                 cursor.execute(
-                                    """
-                                    SELECT c.relname
-                                    FROM pg_class c
-                                    JOIN pg_namespace n ON n.oid = c.relnamespace
-                                    WHERE n.nspname = %s AND c.relkind = %s
-                                    ORDER BY 1;
-                                    """,
+                                    pg_queries.LIST_RELNAMES_BY_KIND,
                                     (schema_name, relkind),
                                 )
                             return cursor.fetchall()
                         if group_name == "Sequences":
                             cursor.execute(
-                                "SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                                "WHERE n.nspname = %s AND c.relkind = 'S' ORDER BY relname;",
+                                pg_queries.LIST_SEQUENCE_NAMES,
                                 (schema_name,),
                             )
                             return cursor.fetchall()
                         if group_name == "Functions":
                             cursor.execute(
-                                """
-                                SELECT p.proname || '(' || pg_get_function_arguments(p.oid) || ')'
-                                FROM pg_proc p
-                                JOIN pg_namespace n ON n.oid = p.pronamespace
-                                WHERE n.nspname = %s
-                                AND p.prorettype != 'trigger'::regtype
-                                ORDER BY 1;
-                                """,
+                                pg_queries.LIST_FUNCTION_SIGNATURES,
                                 (schema_name,),
                             )
                             return cursor.fetchall()
                         if group_name == "Trigger Functions":
                             cursor.execute(
-                                """
-                                SELECT p.proname || '(' || pg_get_function_arguments(p.oid) || ')'
-                                FROM pg_proc p
-                                JOIN pg_namespace n ON n.oid = p.pronamespace
-                                WHERE n.nspname = %s
-                                AND p.prorettype = 'trigger'::regtype
-                                ORDER BY 1;
-                                """,
+                                pg_queries.LIST_TRIGGER_FUNCTION_SIGNATURES,
                                 (schema_name,),
                             )
                             return cursor.fetchall()
@@ -485,10 +1020,6 @@ class TableDetailsLoader:
         elif db_type == 'excel':
             # Columns are already populated eagerly by populate_excel_schema.
             return
-        elif db_type == 'servicenow':
-            self.load_servicenow_table_details(item, item_data)
-        elif db_type == 'udp':
-            self.load_uds_table_details(item, item_data)
         elif db_type == 'oracle':
             node_type = item_data.get('type', '')
             if node_type == 'oracle_schema':
@@ -503,82 +1034,6 @@ class TableDetailsLoader:
                 self.load_oracle_table_details(item, item_data, sync=sync)
 
         self.manager._restore_schema_tree_expansion_state()
-
-    def load_servicenow_table_details(self, table_item, item_data):
-        if not item_data or table_item.rowCount() == 0 or table_item.child(0).text() != "Loading...":
-            return
-
-        table_name = item_data.get('table_name')
-        conn_data = item_data.get('conn_data')
-
-        if not table_name or not conn_data:
-            return
-
-        worker = ServiceNowTableDetailsWorker(conn_data, table_name)
-
-        def on_finished(data):
-            if table_item.rowCount() == 0 or table_item.child(0).text() != "Loading...":
-                return
-
-            table_item.removeRows(0, table_item.rowCount())
-            columns = data.get("columns", [])
-            col_details = data.get("column_details", [])
-            if not col_details and columns:
-                col_details = [{"name": c, "label": c, "type": ""} for c in columns]
-
-            columns_folder = QStandardItem(f"Columns ({len(col_details)})")
-            columns_folder.setEditable(False)
-
-            if not col_details:
-                columns_folder.appendRow(QStandardItem("No columns found"))
-            else:
-                for col in col_details:
-                    col_name = col.get("name", "")
-                    col_label = col.get("label", col_name)
-                    col_type = col.get("type", "")
-                    is_pk = col.get("pk", False)
-                    ref = col.get("reference", "")
-
-                    type_suffix = f" ({col_type})" if col_type else ""
-                    if is_pk:
-                        desc = f"{col_name} [PK]{type_suffix}"
-                        icon = get_icon("msc.key", color="#FFC107")
-                    elif ref:
-                        desc = f"{col_name}{type_suffix} -> {ref}"
-                        icon = get_icon("msc.link", color="#2196F3")
-                    else:
-                        desc = f"{col_name}{type_suffix}"
-                        icon = get_icon("msc.symbol-variable", color="#78909C")
-
-                    col_item = QStandardItem(icon, desc)
-                    col_item.setEditable(False)
-                    tooltip_lines = [f"Column: {col_name}"]
-                    if col_type:
-                        tooltip_lines.append(f"Type: {col_type}")
-                    if col_label and col_label.lower() != col_name.lower():
-                        tooltip_lines.append(f"Label: {col_label}")
-                    if ref:
-                        tooltip_lines.append(f"References: {ref}")
-                    col_item.setToolTip("\n".join(tooltip_lines))
-
-                    type_item = QStandardItem(f"FK -> {ref}" if ref else col_type)
-                    type_item.setEditable(False)
-                    columns_folder.appendRow([col_item, type_item])
-
-            table_item.appendRow(columns_folder)
-
-        def on_error(message):
-            if table_item.rowCount() == 0 or table_item.child(0).text() != "Loading...":
-                return
-
-            table_item.removeRows(0, table_item.rowCount())
-            table_item.appendRow(QStandardItem(f"Error: {message}"))
-            self.manager.status.showMessage(f"Error loading ServiceNow details: {message}", 5000)
-
-        worker.signals.finished.connect(on_finished)
-        worker.signals.error.connect(on_error)
-        self.manager.thread_pool.start(worker)
-
 
     # Oracle: expand helpers
 
@@ -658,17 +1113,10 @@ class TableDetailsLoader:
                     raise ConnectionError("Could not connect to Oracle")
                 cursor = conn.cursor()
                 if oracle_type == "JAVA_GROUP":
-                    cursor.execute(
-                        "SELECT object_name, object_type FROM all_objects "
-                        "WHERE owner = :owner AND object_type LIKE 'JAVA %' "
-                        "ORDER BY object_type, object_name",
-                        {"owner": owner},
-                    )
+                    cursor.execute(oracle_queries.LIST_JAVA_OBJECTS, {"owner": owner})
                 else:
                     cursor.execute(
-                        "SELECT object_name, object_type FROM all_objects "
-                        "WHERE owner = :owner AND object_type = :obj_type "
-                        "ORDER BY object_name",
+                        oracle_queries.LIST_OBJECTS_BY_TYPE,
                         {"owner": owner, "obj_type": oracle_type},
                     )
                 return cursor.fetchall()
@@ -749,7 +1197,7 @@ class TableDetailsLoader:
                 if not conn:
                     raise ConnectionError("Could not connect to Oracle")
                 cursor = conn.cursor()
-                cursor.execute("SELECT db_link, host FROM all_db_links WHERE owner = 'PUBLIC' ORDER BY db_link")
+                cursor.execute(oracle_queries.LIST_PUBLIC_DB_LINKS)
                 return cursor.fetchall()
             finally:
                 if cursor is not None:
@@ -800,10 +1248,7 @@ class TableDetailsLoader:
                 if not conn:
                     raise ConnectionError("Could not connect to Oracle")
                 cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT synonym_name, table_owner, table_name FROM all_synonyms "
-                    "WHERE owner = 'PUBLIC' ORDER BY synonym_name"
-                )
+                cursor.execute(oracle_queries.LIST_PUBLIC_SYNONYMS)
                 return cursor.fetchall()
             finally:
                 if cursor is not None:
@@ -867,87 +1312,27 @@ class TableDetailsLoader:
                 cursor = conn.cursor()
 
                 if owner:
-                    cursor.execute(
-                        "SELECT column_name, data_type, nullable, data_length,"
-                        " data_precision, data_scale "
-                        "FROM all_tab_columns "
-                        "WHERE owner = :owner AND table_name = :tname "
-                        "ORDER BY column_id",
-                        {"owner": owner, "tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_ALL_TAB_COLUMNS, {"owner": owner, "tname": table_name})
                 else:
-                    cursor.execute(
-                        "SELECT column_name, data_type, nullable, data_length,"
-                        " data_precision, data_scale "
-                        "FROM user_tab_columns "
-                        "WHERE table_name = :tname ORDER BY column_id",
-                        {"tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_USER_TAB_COLUMNS, {"tname": table_name})
                 col_rows = cursor.fetchall()
 
                 if owner:
-                    cursor.execute(
-                        "SELECT cols.column_name "
-                        "FROM all_constraints cons "
-                        "JOIN all_cons_columns cols"
-                        "  ON cons.constraint_name = cols.constraint_name"
-                        " AND cons.owner = cols.owner "
-                        "WHERE cons.constraint_type = 'P'"
-                        "  AND cons.owner = :owner AND cons.table_name = :tname",
-                        {"owner": owner, "tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_ALL_PK_COLUMNS, {"owner": owner, "tname": table_name})
                 else:
-                    cursor.execute(
-                        "SELECT cols.column_name "
-                        "FROM user_constraints cons "
-                        "JOIN user_cons_columns cols ON cons.constraint_name = cols.constraint_name "
-                        "WHERE cons.constraint_type = 'P' AND cons.table_name = :tname",
-                        {"tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_USER_PK_COLUMNS, {"tname": table_name})
                 pk_set = {r[0] for r in cursor.fetchall()}
 
                 if owner:
-                    cursor.execute(
-                        "SELECT cons.constraint_name, cons.constraint_type, cols.column_name "
-                        "FROM all_constraints cons "
-                        "JOIN all_cons_columns cols"
-                        "  ON cons.constraint_name = cols.constraint_name"
-                        " AND cons.owner = cols.owner "
-                        "WHERE cons.owner = :owner AND cons.table_name = :tname"
-                        "  AND cons.constraint_type IN ('P','U','R') "
-                        "ORDER BY cons.constraint_type, cons.constraint_name, cols.position",
-                        {"owner": owner, "tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_ALL_CONSTRAINTS, {"owner": owner, "tname": table_name})
                 else:
-                    cursor.execute(
-                        "SELECT cons.constraint_name, cons.constraint_type, cols.column_name "
-                        "FROM user_constraints cons "
-                        "JOIN user_cons_columns cols ON cons.constraint_name = cols.constraint_name "
-                        "WHERE cons.table_name = :tname AND cons.constraint_type IN ('P','U','R') "
-                        "ORDER BY cons.constraint_type, cons.constraint_name, cols.position",
-                        {"tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_USER_CONSTRAINTS, {"tname": table_name})
                 con_rows = cursor.fetchall()
 
                 if owner:
-                    cursor.execute(
-                        "SELECT idx.index_name, idx.uniqueness, cols.column_name "
-                        "FROM all_indexes idx "
-                        "JOIN all_ind_columns cols ON idx.index_name = cols.index_name"
-                        " AND idx.owner = cols.index_owner "
-                        "WHERE idx.table_owner = :owner AND idx.table_name = :tname "
-                        "ORDER BY idx.index_name, cols.column_position",
-                        {"owner": owner, "tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_ALL_INDEX_COLUMNS, {"owner": owner, "tname": table_name})
                 else:
-                    cursor.execute(
-                        "SELECT idx.index_name, idx.uniqueness, cols.column_name "
-                        "FROM user_indexes idx "
-                        "JOIN user_ind_columns cols ON idx.index_name = cols.index_name "
-                        "WHERE idx.table_name = :tname "
-                        "ORDER BY idx.index_name, cols.column_position",
-                        {"tname": table_name},
-                    )
+                    cursor.execute(oracle_queries.GET_USER_INDEX_COLUMNS, {"tname": table_name})
                 idx_rows = cursor.fetchall()
 
                 return {
@@ -1061,18 +1446,20 @@ class TableDetailsLoader:
             status_prefix="Error loading Oracle table details",
         )
 
-    def load_uds_table_details(self, item, item_data):
-        """Loads column metadata for a UDS table or view asynchronously."""
-        if not item_data or item.rowCount() == 0 or item.child(0).text() != "Loading...":
+    def _load_udp_columns_virtual(self, index, uds_model: SchemaTreeModel):
+        """Lazy-load column metadata directly into SchemaTreeModel without QStandardItem."""
+        if not index.isValid():
+            return
+        node = uds_model._node_for_index(index)
+        item_data = node.user_data
+        if not item_data or not node.is_awaiting_load():
             return
         qual = item_data.get("qualified_name") or item_data.get("table_name")
         conn_data = item_data.get("conn_data") or {}
         ds_data = item_data.get("ds_data")
         if not qual:
-            item.removeRows(0, item.rowCount())
-            item.appendRow(_create_empty_item("No columns"))
+            uds_model.set_node_children(index, [_SchemaNode(text="No columns", is_muted=True)])
             return
-
         if not hasattr(self, "_uds_workers"):
             self._uds_workers: set[WorkerThread] = set()
         if item_data.get("_uds_loading"):
@@ -1092,23 +1479,13 @@ class TableDetailsLoader:
                         if pg_conn:
                             cur = pg_conn.cursor()
                             cur.execute(
-                                "SELECT a.attname, format_type(a.atttypid, a.atttypmod), "
-                                "a.attnotnull, COALESCE(i.indisprimary, false) "
-                                "FROM pg_attribute a "
-                                "LEFT JOIN pg_index i ON a.attrelid = i.indrelid "
-                                "AND a.attnum = ANY(i.indkey) AND i.indisprimary "
-                                "WHERE a.attrelid = %s::regclass "
-                                "AND a.attnum > 0 AND NOT a.attisdropped "
-                                "ORDER BY a.attnum",
+                                pg_queries.GET_TABLE_COLUMN_TYPES_SIMPLE,
                                 (f'"{schema_name or "public"}"."{table_name}"',),
                             )
                             pg_rows = cur.fetchall()
                             cur.close()
                             if pg_rows:
-                                return [
-                                    (r[0], r[1], bool(r[3]), bool(r[2]))
-                                    for r in pg_rows
-                                ]
+                                return [(r[0], r[1], bool(r[3]), bool(r[2])) for r in pg_rows]
                     except Exception:
                         pass
                     finally:
@@ -1119,20 +1496,15 @@ class TableDetailsLoader:
                                 pass
                 elif stype == "SERVICENOW":
                     try:
-                        from db.servicenow_metadata import fetch_servicenow_columns
+                        from db.engines.servicenow_metadata import fetch_servicenow_columns
                         sn_cols = fetch_servicenow_columns(ds_data, table_name)
                         if sn_cols:
-                            return [
-                                (c["name"], c.get("type", ""), bool(c.get("pk", False)), False)
-                                for c in sn_cols
-                            ]
+                            return [(c["name"], c.get("type", ""), bool(c.get("pk", False)), False) for c in sn_cols]
                     except Exception:
                         pass
                 elif is_oracle(stype) and sync_mode != "cached":
                     try:
-                        ora_rows = DuckDBManager.describe_uds_oracle_table(
-                            ds_data, schema_name, table_name
-                        )
+                        ora_rows = DuckDBManager.describe_uds_oracle_table(ds_data, schema_name, table_name)
                         if ora_rows:
                             return ora_rows
                     except Exception:
@@ -1144,9 +1516,7 @@ class TableDetailsLoader:
                 uds_conn = db.create_uds_connection(conn_data, data_sources=sources)
                 if not uds_conn:
                     raise ConnectionError("Failed to open UDP workspace session")
-                return DuckDBManager.describe_uds_table(
-                    uds_conn, ds_data, schema_name, table_name, qual
-                )
+                return DuckDBManager.describe_uds_table(uds_conn, ds_data, schema_name, table_name, qual)
             finally:
                 if uds_conn is not None:
                     try:
@@ -1160,21 +1530,17 @@ class TableDetailsLoader:
         def _on_finished(rows, error):
             self._uds_workers.discard(worker)
             item_data.pop("_uds_loading", None)
-            try:
-                if item.model() is None or item.rowCount() == 0 or item.child(0).text() != "Loading...":
-                    return
-            except RuntimeError:
+            if self.manager.schema_tree.model() is not uds_model:
                 return
-
-            item.removeRows(0, item.rowCount())
+            if not node.is_awaiting_load():
+                return
             if error:
-                item.appendRow(_create_empty_item(f"Error: {error}"))
+                uds_model.set_node_children(index, [_SchemaNode(text=f"Error: {error}", is_muted=True)])
                 return
             if not rows:
-                item.appendRow(_create_empty_item("No columns"))
+                uds_model.set_node_children(index, [_SchemaNode(text="No columns", is_muted=True)])
                 return
-            columns_folder = QStandardItem(f"Columns ({len(rows)})")
-            columns_folder.setEditable(False)
+            folder = _SchemaNode(text=f"Columns ({len(rows)})")
             for col_info in rows:
                 col_name = str(col_info[0])
                 col_type = str(col_info[1])
@@ -1185,21 +1551,96 @@ class TableDetailsLoader:
                     desc += " [PK]"
                 if not_null:
                     desc += " [NOT NULL]"
-                col_item = QStandardItem(desc)
-                col_item.setEditable(False)
-                self.manager._set_tree_item_icon(col_item, level="COLUMN")
                 col_data = dict(item_data)
                 col_data["type"] = "column"
                 col_data["column_name"] = col_name
                 col_data["data_type"] = col_type
-                col_item.setData(col_data, Qt.ItemDataRole.UserRole)
-                columns_folder.appendRow(col_item)
-            item.appendRow(columns_folder)
-            if hasattr(self.manager, "schema_tree"):
-                self.manager.schema_tree.expand(columns_folder.index())
+                folder.add_child(_SchemaNode(text=desc, icon_level="COLUMN", user_data=col_data))
+            uds_model.set_node_children(index, [folder])
+            folder_idx = uds_model.index(0, 0, index)
+            if folder_idx.isValid() and hasattr(self.manager, "schema_tree"):
+                self.manager.schema_tree.expand(folder_idx)
 
         worker.finished_signal.connect(_on_finished)
         worker.start()
+
+    def _load_servicenow_columns_virtual(self, index, model: SchemaTreeModel):
+        """Lazy-load ServiceNow table columns directly into the virtual tree model."""
+        if not index.isValid():
+            return
+        node = model._node_for_index(index)
+        item_data = node.user_data
+        if not item_data or not node.is_awaiting_load():
+            return
+        table_name = item_data.get("table_name")
+        conn_data = item_data.get("conn_data")
+        if not table_name or not conn_data:
+            return
+
+        def _fetch():
+            from db.engines.servicenow_metadata import fetch_servicenow_columns
+
+            cols = fetch_servicenow_columns(conn_data, table_name)
+            if cols:
+                return cols
+            conn = db.create_servicenow_connection(conn_data)
+            if conn:
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute(sqlite_queries.pragma_table_info(table_name))
+                    rows = cursor.fetchall()
+                    return [
+                        {
+                            "name": row[1],
+                            "label": row[1],
+                            "type": str(row[2] or "") if len(row) > 2 else "",
+                            "pk": bool(row[5]) if len(row) > 5 else False,
+                        }
+                        for row in rows
+                    ]
+                finally:
+                    conn.close()
+            return []
+
+        def _build(col_details):
+            folder = _SchemaNode(text=f"Columns ({len(col_details)})")
+            if not col_details:
+                folder.add_child(_SchemaNode(text="No columns found", is_muted=True, parent=folder))
+                return [folder]
+            for col in col_details:
+                col_name = col.get("name", "")
+                col_label = col.get("label", col_name)
+                col_type = col.get("type", "")
+                is_pk = col.get("pk", False)
+                ref = col.get("reference", "")
+                type_suffix = f" ({col_type})" if col_type else ""
+                if is_pk:
+                    desc = f"{col_name} [PK]{type_suffix}"
+                    icon_name, icon_color = "msc.key", "#FFC107"
+                elif ref:
+                    desc = f"{col_name}{type_suffix} -> {ref}"
+                    icon_name, icon_color = "msc.link", "#2196F3"
+                else:
+                    desc = f"{col_name}{type_suffix}"
+                    icon_name, icon_color = "msc.symbol-variable", "#78909C"
+                tip_lines = [f"Column: {col_name}"]
+                if col_type:
+                    tip_lines.append(f"Type: {col_type}")
+                if col_label and col_label.lower() != col_name.lower():
+                    tip_lines.append(f"Label: {col_label}")
+                if ref:
+                    tip_lines.append(f"References: {ref}")
+                folder.add_child(_SchemaNode(
+                    text=desc,
+                    type_text=f"FK -> {ref}" if ref else col_type,
+                    tooltip="\n".join(tip_lines),
+                    icon_name=icon_name,
+                    icon_color=icon_color,
+                    parent=folder,
+                ))
+            return [folder]
+
+        self._run_virtual_task(index, model, _fetch, _build, "Error loading ServiceNow details")
 
     def load_sqlite_table_details(self, table_item, item_data, sync: bool = False):
         if not item_data or not _is_awaiting_load(table_item):
@@ -1218,19 +1659,19 @@ class TableDetailsLoader:
                 if not conn:
                     raise ConnectionError("Failed to open SQLite database")
                 cursor = conn.cursor()
-                cursor.execute(f'PRAGMA table_info("{table_name}");')
+                cursor.execute(sqlite_queries.pragma_table_info(table_name))
                 columns = cursor.fetchall()
-                cursor.execute(f'PRAGMA index_list("{table_name}");')
+                cursor.execute(sqlite_queries.pragma_index_list(table_name))
                 indexes = cursor.fetchall()
                 idx_details = []
                 for idx in indexes or []:
                     seq, idx_name, unique, origin, partial = idx
                     if idx_name.startswith("sqlite_autoindex_"):
                         continue
-                    cursor.execute(f'PRAGMA index_info("{idx_name}");')
+                    cursor.execute(sqlite_queries.pragma_index_info(idx_name))
                     idx_cols = cursor.fetchall()
                     idx_details.append((idx_name, unique, origin, [c[2] for c in idx_cols]))
-                cursor.execute(f'PRAGMA foreign_key_list("{table_name}");')
+                cursor.execute(sqlite_queries.pragma_foreign_key_list(table_name))
                 fks = cursor.fetchall()
                 return {
                     "columns": columns,
@@ -1382,38 +1823,13 @@ class TableDetailsLoader:
                 cursor.execute(col_query, (full_table_path,))
                 columns = cursor.fetchall()
 
-                con_query = """
-                SELECT
-                    tc.constraint_name,
-                    tc.constraint_type,
-                    kcu.column_name
-                FROM information_schema.table_constraints tc
-                JOIN information_schema.key_column_usage kcu
-                  ON tc.constraint_name = kcu.constraint_name
-                  AND tc.table_schema = kcu.table_schema
-                WHERE tc.table_schema = %s AND tc.table_name = %s
-                ORDER BY tc.constraint_type, tc.constraint_name;
-                """
-                cursor.execute(con_query, (schema_name, table_name))
+                cursor.execute(pg_queries.GET_TABLE_CONSTRAINTS_SIMPLE, (schema_name, table_name))
                 constraints = cursor.fetchall()
 
-                idx_query = "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = %s AND tablename = %s;"
-                cursor.execute(idx_query, (schema_name, table_name))
+                cursor.execute(pg_queries.GET_TABLE_INDEXES_SIMPLE, (schema_name, table_name))
                 indexes = cursor.fetchall()
 
-                trig_query = """
-                SELECT
-                    t.tgname as trigger_name,
-                    pg_get_triggerdef(t.oid) as trigger_def,
-                    t.tgenabled as trigger_enabled
-                FROM pg_trigger t
-                JOIN pg_class c ON t.tgrelid = c.oid
-                JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = %s AND c.relname = %s
-                AND NOT t.tgisinternal
-                ORDER BY t.tgname;
-                """
-                cursor.execute(trig_query, (schema_name, table_name))
+                cursor.execute(pg_queries.GET_TABLE_TRIGGERS_SIMPLE, (schema_name, table_name))
                 triggers = cursor.fetchall()
 
                 rls_enabled = False
@@ -1422,12 +1838,7 @@ class TableDetailsLoader:
                 policies_error = None
                 try:
                     cursor.execute(
-                        """
-                        SELECT relrowsecurity, relforcerowsecurity
-                        FROM pg_class c
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                        WHERE n.nspname = %s AND c.relname = %s;
-                        """,
+                        pg_queries.GET_TABLE_RLS_FLAGS,
                         (schema_name, table_name),
                     )
                     rls_info = cursor.fetchone()
@@ -1435,17 +1846,7 @@ class TableDetailsLoader:
                         rls_enabled = rls_info[0]
                         rls_forced = rls_info[1]
                     cursor.execute(
-                        """
-                        SELECT
-                            pol.polname as policy_name,
-                            pol.polcmd as policy_cmd,
-                            pol.polpermissive as policy_permissive
-                        FROM pg_policy pol
-                        JOIN pg_class c ON pol.polrelid = c.oid
-                        JOIN pg_namespace n ON n.oid = c.relnamespace
-                        WHERE n.nspname = %s AND c.relname = %s
-                        ORDER BY pol.polname;
-                        """,
+                        pg_queries.GET_TABLE_POLICIES_SIMPLE,
                         (schema_name, table_name),
                     )
                     policies = cursor.fetchall()
@@ -1632,13 +2033,7 @@ class TableDetailsLoader:
     def _load_table_policies(self, table_item, item_data, cursor, schema_name, table_name):
         try:
             # First, check if RLS is enabled on the table
-            rls_query = """
-            SELECT relrowsecurity, relforcerowsecurity 
-            FROM pg_class c 
-            JOIN pg_namespace n ON n.oid = c.relnamespace 
-            WHERE n.nspname = %s AND c.relname = %s;
-            """
-            cursor.execute(rls_query, (schema_name, table_name))
+            cursor.execute(pg_queries.GET_TABLE_RLS_FLAGS, (schema_name, table_name))
             rls_info = cursor.fetchone()
             
             rls_enabled = False
@@ -1648,18 +2043,7 @@ class TableDetailsLoader:
                 rls_forced = rls_info[1]
 
             # Next, fetch policies
-            pol_query = """
-            SELECT 
-                pol.polname as policy_name,
-                pol.polcmd as policy_cmd,
-                pol.polpermissive as policy_permissive
-            FROM pg_policy pol
-            JOIN pg_class c ON pol.polrelid = c.oid
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = %s AND c.relname = %s
-            ORDER BY pol.polname;
-            """
-            cursor.execute(pol_query, (schema_name, table_name))
+            cursor.execute(pg_queries.GET_TABLE_POLICIES_SIMPLE, (schema_name, table_name))
             policies = cursor.fetchall()
 
             status_text = "RLS Enabled" if rls_enabled else "RLS Disabled"
