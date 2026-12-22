@@ -10,13 +10,18 @@ from typing import Any
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 import db
+from db.catalog import pg_queries
+from db.inspection.query_builders import (
+    build_create_unified_view_sql,
+    build_unified_view_preview_sql,
+)
 from db.connectors import (
     get_connector,
     is_oracle,
     is_postgres,
     normalize_connector_code,
 )
-from db.duckdb_manager import DuckDBManager
+from db.engines.duckdb_manager import DuckDBManager
 
 
 def _format_sync_mode(ds: dict[str, Any]) -> str:
@@ -161,10 +166,7 @@ class UnifiedViewTableColumnsWorker(QRunnable):
                 if pg_conn:
                     cur = pg_conn.cursor()
                     cur.execute(
-                        "SELECT a.attname, format_type(a.atttypid, a.atttypmod) "
-                        "FROM pg_attribute a "
-                        "WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped "
-                        "ORDER BY a.attnum",
+                        pg_queries.GET_TABLE_COLUMN_NAMES_AND_TYPES,
                         (f'"{self.schema_name or "public"}"."{self.table_name}"',),
                     )
                     rows = cur.fetchall()
@@ -192,7 +194,7 @@ class UnifiedViewTableColumnsWorker(QRunnable):
 
         if stype == "SERVICENOW":
             try:
-                from db.servicenow_metadata import fetch_servicenow_columns
+                from db.engines.servicenow_metadata import fetch_servicenow_columns
                 sn_cols = fetch_servicenow_columns(self.ds_data, self.table_name)
                 if sn_cols:
                     return [{"name": str(c["name"]), "type": str(c.get("type", "VARCHAR"))} for c in sn_cols]
@@ -201,7 +203,7 @@ class UnifiedViewTableColumnsWorker(QRunnable):
 
         uds_conn = None
         try:
-            from db.unified_view_builder import SourceTableNode
+            from db.engines.unified_view_builder import SourceTableNode
 
             cfg = dict(self.conn_data)
             if sync_mode != "cached":
@@ -277,7 +279,7 @@ class UnifiedViewPreviewWorker(QRunnable):
             uds_conn, _ = DuckDBManager.create_uds_session(self.conn_data, data_sources=raw_sources)
 
             t0 = time.perf_counter()
-            cursor = uds_conn.execute(f"SELECT * FROM ({cleaned}) AS _uv_preview LIMIT {self.limit}")
+            cursor = uds_conn.execute(build_unified_view_preview_sql(cleaned, self.limit))
             columns = [desc[0] for desc in (cursor.description or [])]
             rows = cursor.fetchall()
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
@@ -365,7 +367,7 @@ class UnifiedViewSaveWorker(QRunnable):
                     schema_name=self.schema_name,
                     select_sql=self.select_sql,
                 )
-                ddl = f"CREATE OR REPLACE VIEW {self.schema_name}.{self.view_name} AS\n{self.select_sql.strip().rstrip(';')}"
+                ddl = build_create_unified_view_sql(self.schema_name, self.view_name, self.select_sql)
 
             self.signals.finished.emit({
                 "view_name": self.view_name,

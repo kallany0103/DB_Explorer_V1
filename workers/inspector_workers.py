@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, Signal, QRunnable
 import db
 import db.catalog.pg_queries as pg_queries
 import db.catalog.oracle_queries as oracle_queries
+import db.catalog.sqlite_queries as sqlite_queries
 from workers.inspector_stats import (
     fetch_statistics_results,
     is_oracle as _is_oracle_item,
@@ -357,7 +358,7 @@ class InspectorWorker(QRunnable):
             data["sql"] = f"-- Sequence: {schema_name}.{self.obj_name}\n\nCREATE SEQUENCE {schema_name}.{self.obj_name} ...;"
             
         elif obj_type == 'connection':
-            cursor.execute("SELECT version(), current_database(), current_user, inet_server_addr(), inet_server_port();")
+            cursor.execute(pg_queries.GET_SERVER_INFO)
             row = cursor.fetchone()
             if row:
                 data["details"] = {
@@ -597,7 +598,7 @@ class InspectorWorker(QRunnable):
 
             # DDL Generation
             try:
-                from db.oracle_utils import generate_oracle_table_ddl
+                from db.engines.oracle_utils import generate_oracle_table_ddl
                 oracle_target_type = "TABLE"
                 if obj_type in ('materialized_view', 'matview') or "MATERIALIZED" in table_type:
                     oracle_target_type = "MATERIALIZED VIEW"
@@ -632,7 +633,7 @@ class InspectorWorker(QRunnable):
                 clean_vals = [val.read() if hasattr(val, "read") else val for val in row]
                 data["details"] = dict(zip(cols, clean_vals))
             try:
-                from db.oracle_utils import generate_oracle_object_source
+                from db.engines.oracle_utils import generate_oracle_object_source
                 data["sql"] = generate_oracle_object_source(conn_data, schema_name, self.obj_name, obj_type=obj_type.upper())
             except Exception as e:
                 data["sql"] = f"-- Error generating source for {self.obj_name}: {e}"
@@ -645,7 +646,7 @@ class InspectorWorker(QRunnable):
                 clean_vals = [val.read() if hasattr(val, "read") else val for val in row]
                 data["details"] = dict(zip(cols, clean_vals))
             try:
-                from db.oracle_utils import generate_oracle_object_source
+                from db.engines.oracle_utils import generate_oracle_object_source
                 data["sql"] = generate_oracle_object_source(conn_data, schema_name, self.obj_name, obj_type='SEQUENCE')
             except Exception:
                 data["sql"] = f"-- Sequence: {schema_name}.{eff_obj}\nCREATE SEQUENCE {schema_name}.{eff_obj};"
@@ -658,7 +659,7 @@ class InspectorWorker(QRunnable):
                 clean_vals = [val.read() if hasattr(val, "read") else val for val in row]
                 data["details"] = dict(zip(cols, clean_vals))
             try:
-                from db.oracle_utils import generate_oracle_object_source
+                from db.engines.oracle_utils import generate_oracle_object_source
                 data["sql"] = generate_oracle_object_source(conn_data, schema_name, self.obj_name, obj_type='TRIGGER')
             except Exception as e:
                 data["sql"] = f"-- Trigger: {schema_name}.{eff_obj}\n-- Error: {e}"
@@ -671,7 +672,7 @@ class InspectorWorker(QRunnable):
                 clean_vals = [val.read() if hasattr(val, "read") else val for val in row]
                 data["details"] = dict(zip(cols, clean_vals))
             try:
-                from db.oracle_utils import generate_oracle_object_source
+                from db.engines.oracle_utils import generate_oracle_object_source
                 data["sql"] = generate_oracle_object_source(conn_data, schema_name, self.obj_name, obj_type='SYNONYM')
             except Exception:
                 target_owner = data["details"].get("Target owner", "")
@@ -680,11 +681,7 @@ class InspectorWorker(QRunnable):
 
         elif obj_type == 'connection':
             version_str = "Oracle Database"
-            for ver_q in (
-                "SELECT BANNER FROM v$version WHERE ROWNUM = 1",
-                "SELECT BANNER_FULL FROM v$version WHERE ROWNUM = 1",
-                "SELECT PRODUCT || ' ' || VERSION FROM product_component_version WHERE ROWNUM = 1",
-            ):
+            for ver_q in oracle_queries.VERSION_QUERIES:
                 try:
                     cursor.execute(ver_q)
                     v_row = cursor.fetchone()
@@ -725,7 +722,7 @@ class InspectorWorker(QRunnable):
         db_path = conn_data.get('db_path')
         version_str = "SQLite"
         try:
-            cursor.execute("SELECT sqlite_version()")
+            cursor.execute(sqlite_queries.GET_SQLITE_VERSION)
             row = cursor.fetchone()
             if row:
                 version_str = f"SQLite {row[0]}"
@@ -742,13 +739,13 @@ class InspectorWorker(QRunnable):
 
         tbl_cnt, view_cnt, idx_cnt = 0, 0, 0
         try:
-            cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+            cursor.execute(sqlite_queries.COUNT_TABLES)
             r = cursor.fetchone()
             tbl_cnt = r[0] if r else 0
-            cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='view'")
+            cursor.execute(sqlite_queries.COUNT_VIEWS)
             r = cursor.fetchone()
             view_cnt = r[0] if r else 0
-            cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'")
+            cursor.execute(sqlite_queries.COUNT_INDEXES)
             r = cursor.fetchone()
             idx_cnt = r[0] if r else 0
         except Exception:
@@ -777,7 +774,7 @@ class InspectorWorker(QRunnable):
                 "definition": f"PRIMARY KEY ({', '.join(pk_cols)})",
             })
         try:
-            cursor.execute(f"PRAGMA foreign_key_list('{table_name}')")
+            cursor.execute(sqlite_queries.pragma_foreign_key_list(table_name))
             for r in cursor.fetchall():
                 constraints.append({
                     "name": f"fk_{table_name}_{r[2]}_{r[3]}",
@@ -787,10 +784,10 @@ class InspectorWorker(QRunnable):
         except Exception:
             pass
         try:
-            cursor.execute(f"PRAGMA index_list('{table_name}')")
+            cursor.execute(sqlite_queries.pragma_index_list(table_name))
             for r in cursor.fetchall():
                 if r[2] and not str(r[1]).startswith("sqlite_autoindex_"):
-                    cursor.execute(f"PRAGMA index_info('{r[1]}')")
+                    cursor.execute(sqlite_queries.pragma_index_info(r[1]))
                     icols = [str(ir[2]) for ir in cursor.fetchall()]
                     constraints.append({
                         "name": str(r[1]),
@@ -805,12 +802,12 @@ class InspectorWorker(QRunnable):
         data = {"type": "object", "details": {}, "columns": [], "constraints": [], "sql": ""}
         is_view, ddl_sql = False, ""
         try:
-            cursor.execute("SELECT type, sql FROM sqlite_master WHERE name = ?", (table_name,))
+            cursor.execute(sqlite_queries.GET_OBJECT_DDL_ANY, (table_name,))
             r = cursor.fetchone()
             if r:
                 is_view = (r[0] == "view")
                 ddl_sql = (r[1] or "") + ";"
-            cursor.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", (table_name,))
+            cursor.execute(sqlite_queries.GET_INDEX_DDLS_FOR_TABLE, (table_name,))
             for ir in cursor.fetchall():
                 if ir and ir[0]:
                     ddl_sql += f"\n\n{ir[0]};"
@@ -820,7 +817,7 @@ class InspectorWorker(QRunnable):
         row_count = "N/A"
         if not is_view:
             try:
-                cursor.execute(f'SELECT count(*) FROM "{table_name}"')
+                cursor.execute(sqlite_queries.count_rows(table_name))
                 r = cursor.fetchone()
                 row_count = r[0] if r else 0
             except Exception:
@@ -828,7 +825,7 @@ class InspectorWorker(QRunnable):
 
         columns = []
         try:
-            cursor.execute(f"PRAGMA table_info('{table_name}')")
+            cursor.execute(sqlite_queries.pragma_table_info(table_name))
             for r in cursor.fetchall():
                 columns.append({
                     "name": str(r[1]),

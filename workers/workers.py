@@ -13,8 +13,9 @@ from PySide6.QtCore import QRunnable, QThread, Signal
 import db
 from ui.feature_flags import import_feature_symbol
 from utils.export_utils import write_csv_chunks, write_xlsx_chunks
-from db.result_metadata import resolve_column_specs
-from db.query_context import (
+from db.inspection.query_builders import build_export_select_query, build_postgres_query_wrapper
+from db.inspection.result_metadata import resolve_column_specs
+from db.inspection.query_context import (
     resolve_object_writability,
     resolve_writable_table_context,
     strip_identifier_quotes,
@@ -28,11 +29,11 @@ from workers.signals import (
 )
 
 DuckDBManager = (
-    import_feature_symbol("unified_data_source", "db.duckdb_manager", "DuckDBManager")
-    or import_feature_symbol("connector_servicenow", "db.duckdb_manager", "DuckDBManager")
+    import_feature_symbol("unified_data_source", "db.engines.duckdb_manager", "DuckDBManager")
+    or import_feature_symbol("connector_servicenow", "db.engines.duckdb_manager", "DuckDBManager")
 )
-get_synced_tables = import_feature_symbol("connector_servicenow", "db.servicenow_dlt", "get_synced_tables")
-sync_servicenow_table = import_feature_symbol("connector_servicenow", "db.servicenow_dlt", "sync_servicenow_table")
+get_synced_tables = import_feature_symbol("connector_servicenow", "db.engines.servicenow_dlt", "get_synced_tables")
+sync_servicenow_table = import_feature_symbol("connector_servicenow", "db.engines.servicenow_dlt", "sync_servicenow_table")
 
 logger = logging.getLogger(__name__)
 
@@ -325,9 +326,7 @@ def _rewrite_single_pg_uds_query(query: str, target_sources: list[dict] | None) 
             tbl.set("db", None)
 
     pg_sql = tree.sql(dialect="postgres")
-    esc_alias = alias.replace("'", "''")
-    esc_pg_sql = pg_sql.replace("'", "''")
-    return f"SELECT * FROM postgres_query('{esc_alias}', '{esc_pg_sql}')"
+    return build_postgres_query_wrapper(alias, pg_sql)
 
 
 # 1. RunnableExport (For Large Data / Direct Export)
@@ -351,35 +350,29 @@ class RunnableExport(QRunnable):
             # Connection Logic
             if code == 'SQLITE':
                 conn = db.create_sqlite_connection(conn_data["db_path"])
-                query = f'SELECT * FROM "{self.table_name}"'
             elif code == 'POSTGRES':
                 db_name = conn_data.get('database', 'unknown')
                 app_name = f"Universal SQL Client (Export) - {db_name}"
                 conn = db.create_postgres_connection(conn_data, application_name=app_name)
-                schema_name = self.item_data.get("schema_name")
-                query = f'SELECT * FROM "{schema_name}"."{self.table_name}"'
             elif code == 'CSV':
-                 conn = db.create_csv_connection(conn_data)
-                 clean_tbl = os.path.splitext(self.table_name)[0]
-                 query = f'SELECT * FROM "{clean_tbl}"'
+                conn = db.create_csv_connection(conn_data)
             elif code in ('EXCEL', 'XLSX'):
-                 conn = db.create_excel_connection(conn_data)
-                 query = f'SELECT * FROM "{self.table_name}"'
+                conn = db.create_excel_connection(conn_data)
             elif code == 'SERVICENOW':
-                 _ensure_servicenow_tables_synced(conn_data, [self.table_name])
-                 conn = db.create_servicenow_connection(conn_data)
-                 query = f'SELECT * FROM "{self.table_name}"'
+                _ensure_servicenow_tables_synced(conn_data, [self.table_name])
+                conn = db.create_servicenow_connection(conn_data)
             elif code == 'UDP':
-                 qual = self.item_data.get("qualified_name") or self.table_name
-                 query = f'SELECT * FROM {qual}'
-                 _sync_uds_servicenow_sources(conn_data, query)
-                 target_sources = _resolve_uds_sources_for_query(conn_data, query)
-                 conn = db.create_uds_connection(conn_data, data_sources=target_sources)
+                _, query = build_export_select_query(code, self.item_data, self.table_name)
+                _sync_uds_servicenow_sources(conn_data, query)
+                target_sources = _resolve_uds_sources_for_query(conn_data, query)
+                conn = db.create_uds_connection(conn_data, data_sources=target_sources)
             elif code in ('ORACLE', 'ORACLE_DB'):
-                 conn = db.get_pooled_oracle_connection(conn_data=conn_data)
-                 query = f'SELECT * FROM {self.table_name}'
+                conn = db.get_pooled_oracle_connection(conn_data=conn_data)
             else:
-                 raise ValueError(f"Unsupported database type: {code}")
+                raise ValueError(f"Unsupported database type: {code}")
+
+            if code != 'UDP':
+                _, query = build_export_select_query(code, self.item_data, self.table_name)
 
             if not conn:
                 raise ConnectionError("Failed to connect to the database for export.")
@@ -797,7 +790,7 @@ class RunnableQuery(QRunnable):
                     return
                 cursor = self._conn.cursor()
 
-                from db.oracle_utils import is_oracle_explain_query, execute_oracle_explain
+                from db.engines.oracle_utils import is_oracle_explain_query, execute_oracle_explain
                 is_expl, is_anlz, clean_expl_sql = is_oracle_explain_query(self.query)
                 if is_expl:
                     results, columns, column_specs, oracle_explain_json, expl_elapsed = execute_oracle_explain(
@@ -1052,7 +1045,7 @@ class RunnableTransactionQuery(QRunnable):
                 else None
             )
             if is_oracle:
-                from db.oracle_utils import is_oracle_explain_query, execute_oracle_explain
+                from db.engines.oracle_utils import is_oracle_explain_query, execute_oracle_explain
                 is_expl, is_anlz, clean_expl_sql = is_oracle_explain_query(self._query)
                 if is_expl:
                     results, columns, column_specs, oracle_explain_json, expl_elapsed = execute_oracle_explain(
