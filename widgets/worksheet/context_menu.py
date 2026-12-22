@@ -7,7 +7,7 @@ from ui.menu_style import apply_menu_style
 from ui.feature_flags import import_feature_symbol, is_feature_enabled
 from widgets.worksheet.query.query_preparation import get_tab_connection_data
 
-_detect_db_code = import_feature_symbol("object_describe", "db.object_describe", "_detect_db_code")
+_detect_db_code = import_feature_symbol("object_describe", "db.inspection.object_describe", "_detect_db_code")
 
 
 def show_editor_context_menu(manager, pos, editor):

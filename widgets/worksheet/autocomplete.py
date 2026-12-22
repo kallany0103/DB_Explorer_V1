@@ -1,6 +1,6 @@
 import threading
 
-from db.autocomplete_metadata import _fetch_db_words, fetch_columns
+from db.inspection.autocomplete_metadata import _fetch_db_words, fetch_columns
 
 
 SQL_KEYWORDS = [

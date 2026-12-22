@@ -5,7 +5,7 @@ from widgets.worksheet.editor_actions import FindReplaceDialog
 import re
 import os
 import json
-from db.db_retrieval import get_hierarchy_data
+from db.metadata.retrieval import get_hierarchy_data
 from db.db_connections import get_downloads_dir
 from ui.feature_flags import is_feature_enabled
     

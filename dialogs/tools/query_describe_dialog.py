@@ -38,7 +38,7 @@ from ui.icons import AppIcons, get_icon
 from ui.components import SecondaryButton, LoadingOverlay, SearchBox
 from ui.dialog_utils import fit_dialog_to_screen
 from workers.workers import WorkerThread
-from db.query_describe import describe_select_query, format_describe_text
+from db.inspection.query_describe import describe_select_query, format_describe_text
 from widgets.results_view.output_tabs import FlatSelectionDelegate
 
 

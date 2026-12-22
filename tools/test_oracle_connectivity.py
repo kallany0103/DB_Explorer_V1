@@ -37,7 +37,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import oracledb  # noqa: E402
 
-from db.oracle_utils import (  # noqa: E402
+from db.engines.oracle_utils import (  # noqa: E402
     build_oracle_dsn,
     diagnose_oracle_error,
     find_default_tns_admin_dir,

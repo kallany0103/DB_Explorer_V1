@@ -1,5 +1,5 @@
 from PySide6.QtCore import QRunnable, QObject, Signal
-from db.schema_diff_engine import (
+from db.inspection.schema_diff_engine import (
     introspect_schema_metadata,
     compare_schemas,
     generate_ddl_migration_script

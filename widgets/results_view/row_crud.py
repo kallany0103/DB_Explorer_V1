@@ -10,7 +10,7 @@ from utils.export_utils import extract_model_headers, write_csv_chunks, write_xl
 import db
 from db.connectors import is_oracle, is_postgres, normalize_connector_code
 from db.db_connections import get_downloads_dir
-from db.introspection import build_delete_sql, build_insert_sql, build_update_sql
+from db.inspection.introspection import build_delete_sql, build_insert_sql, build_update_sql
 from widgets.results_view.value_state import (
     display_cell_text,
     editor_text_from_raw,

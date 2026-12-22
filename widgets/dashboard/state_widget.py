@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, Signal, QObject, QRunnable, Slot, QSize, QTimer
 from ui.icons import get_icon
 import db
 from db.connectors import normalize_connector_code
-from db.db_modifications import terminate_postgres_backend, cancel_postgres_backend
+from db.metadata.modifications import terminate_postgres_backend, cancel_postgres_backend
 from ui.components import SecondaryButton, IconButton
 
 

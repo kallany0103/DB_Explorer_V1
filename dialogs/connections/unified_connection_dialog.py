@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 import db
 from db.connectors import get_connector
-from db.db_retrieval import get_connection_types
+from db.metadata.retrieval import get_connection_types
 from dialogs.connections.engine_forms import (
     BaseEngineForm,
     CSVEngineForm,

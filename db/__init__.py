@@ -19,11 +19,11 @@ from db.db_connections import (
     DB_FILE,
 )
 
-from db.db_bootstrap import (
+from db.metadata.bootstrap import (
     ensure_hierarchy_db,
 )
 
-from db.db_retrieval import (
+from db.metadata.retrieval import (
     get_all_connections_from_db,
     get_hierarchy_data,
     get_data_sources_by_connection,
@@ -37,7 +37,7 @@ from db.db_retrieval import (
     get_postgres_server_logs,
 )
 
-from db.schema_retrieval import (
+from db.inspection.schema_retrieval import (
     get_sqlite_schema,
     get_postgres_schema,
     get_oracle_schema,
@@ -48,7 +48,7 @@ from db.schema_retrieval import (
     get_oracle_available_schemas,
 )
 
-from db.db_modifications import (
+from db.metadata.modifications import (
     add_connection_group,
     add_connection,
     add_data_source,
@@ -195,28 +195,28 @@ __all__ = [
 ]
 
 _LAZY_MODULE_EXPORTS: dict[str, str] = {
-    "DuckDBManager": "db.duckdb_manager",
-    "test_servicenow_connection": "db.servicenow_metadata",
-    "fetch_servicenow_tables": "db.servicenow_metadata",
-    "fetch_servicenow_columns": "db.servicenow_metadata",
-    "sync_servicenow_table": "db.servicenow_dlt",
-    "get_synced_tables": "db.servicenow_dlt",
-    "enable_dbms_output": "db.oracle_utils",
-    "disable_dbms_output": "db.oracle_utils",
-    "fetch_dbms_output": "db.oracle_utils",
-    "is_oracle_plsql": "db.oracle_utils",
-    "prepare_oracle_query": "db.oracle_utils",
-    "split_oracle_statements": "db.oracle_utils",
-    "execute_oracle_script": "db.oracle_utils",
-    "parse_oracle_ddl_target": "db.oracle_utils",
-    "fetch_oracle_compiler_errors": "db.oracle_utils",
-    "generate_oracle_table_ddl": "db.oracle_utils",
-    "generate_oracle_object_source": "db.oracle_utils",
-    "generate_oracle_insert_script": "db.oracle_utils",
-    "generate_oracle_update_script": "db.oracle_utils",
-    "generate_postgres_table_ddl": "db.postgres_utils",
-    "generate_postgres_insert_script": "db.postgres_utils",
-    "generate_postgres_update_script": "db.postgres_utils",
+    "DuckDBManager": "db.engines.duckdb_manager",
+    "test_servicenow_connection": "db.engines.servicenow_metadata",
+    "fetch_servicenow_tables": "db.engines.servicenow_metadata",
+    "fetch_servicenow_columns": "db.engines.servicenow_metadata",
+    "sync_servicenow_table": "db.engines.servicenow_dlt",
+    "get_synced_tables": "db.engines.servicenow_dlt",
+    "enable_dbms_output": "db.engines.oracle_utils",
+    "disable_dbms_output": "db.engines.oracle_utils",
+    "fetch_dbms_output": "db.engines.oracle_utils",
+    "is_oracle_plsql": "db.engines.oracle_utils",
+    "prepare_oracle_query": "db.engines.oracle_utils",
+    "split_oracle_statements": "db.engines.oracle_utils",
+    "execute_oracle_script": "db.engines.oracle_utils",
+    "parse_oracle_ddl_target": "db.engines.oracle_utils",
+    "fetch_oracle_compiler_errors": "db.engines.oracle_utils",
+    "generate_oracle_table_ddl": "db.engines.oracle_utils",
+    "generate_oracle_object_source": "db.engines.oracle_utils",
+    "generate_oracle_insert_script": "db.engines.oracle_utils",
+    "generate_oracle_update_script": "db.engines.oracle_utils",
+    "generate_postgres_table_ddl": "db.engines.postgres_utils",
+    "generate_postgres_insert_script": "db.engines.postgres_utils",
+    "generate_postgres_update_script": "db.engines.postgres_utils",
 }
 
 

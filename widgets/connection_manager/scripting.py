@@ -4,18 +4,18 @@ from widgets.worksheet.code_editor import CodeEditor
 from ui.components import LoadingOverlay, ToastNotification
 from workers.connection_workers import TableScriptWorker
 from db.connectors import is_oracle, is_postgres, normalize_connector_code
-from db.introspection import (
+from db.inspection.introspection import (
     get_postgres_function_ddl,
     get_postgres_sequence_ddl,
     get_sqlite_table_ddl,
 )
-from db.oracle_utils import (
+from db.engines.oracle_utils import (
     generate_oracle_table_ddl,
     generate_oracle_object_source,
     generate_oracle_insert_script,
     generate_oracle_update_script,
 )
-from db.postgres_utils import (
+from db.engines.postgres_utils import (
     generate_postgres_table_ddl,
     generate_postgres_insert_script,
     generate_postgres_update_script,

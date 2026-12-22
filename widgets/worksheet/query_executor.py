@@ -206,13 +206,13 @@ def describe_query(manager):
         manager.show_info("Please select a database connection for the current worksheet.")
         return
 
-    from db.object_describe import _detect_db_code
+    from db.inspection.object_describe import _detect_db_code
     code = _detect_db_code(conn_data) if isinstance(conn_data, dict) else ""
     if not supports_describe(code):
         manager.show_info("Describe is only supported for PostgreSQL, Oracle, and SQLite databases.")
         return
 
-    from db.query_describe import resolve_describe_query
+    from db.inspection.query_describe import resolve_describe_query
 
     clean_query = ""
     object_name = None
@@ -280,7 +280,7 @@ def describe_object(manager, target: str = None, conn_data: dict = None):
         manager.show_info("Please select a database connection to describe an object.")
         return
 
-    from db.object_describe import _detect_db_code
+    from db.inspection.object_describe import _detect_db_code
     code = _detect_db_code(conn_data) if isinstance(conn_data, dict) else ""
     if not supports_describe(code):
         manager.show_info("Describe is only supported for PostgreSQL, Oracle, and SQLite databases.")
@@ -313,7 +313,7 @@ def describe_object(manager, target: str = None, conn_data: dict = None):
             return
 
     # Normalize partially selected or malformed quotes (e.g. Emam"."credential)
-    from db.object_describe import parse_object_identifier
+    from db.inspection.object_describe import parse_object_identifier
     from_match = re.search(r'\bFROM\s+(["`]?[\w]+["`]?\.?["`]?[\w]+["`]?)', resolved_target, re.IGNORECASE)
     if from_match:
         resolved_target = from_match.group(1).replace('"', '').replace('`', '')
@@ -350,7 +350,7 @@ def quick_describe(manager, target: str = None, conn_data: dict = None):
         manager.show_info("Please select a database connection to describe an object.")
         return
 
-    from db.object_describe import _detect_db_code
+    from db.inspection.object_describe import _detect_db_code
     code = _detect_db_code(conn_data) if isinstance(conn_data, dict) else ""
     if not supports_describe(code):
         manager.show_info("Quick Describe is only supported for PostgreSQL, Oracle, and SQLite databases.")
@@ -373,7 +373,7 @@ def quick_describe(manager, target: str = None, conn_data: dict = None):
 
     # Normalize partially selected or malformed quotes
     if resolved_target:
-        from db.object_describe import parse_object_identifier
+        from db.inspection.object_describe import parse_object_identifier
         s_hint, o_name = parse_object_identifier(resolved_target)
         if s_hint and o_name:
             resolved_target = f'"{s_hint}"."{o_name}"'
