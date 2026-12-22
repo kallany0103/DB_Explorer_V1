@@ -28,6 +28,5 @@
   "grid_copy_headers": true,
   "ai_provider": "OpenAI",
   "ai_model": "",
-  "ai_api_key": "",
   "ai_base_url": ""
 }
