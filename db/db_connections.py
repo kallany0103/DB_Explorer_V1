@@ -1,4 +1,5 @@
 # db_connections.py
+import json
 import sqlite3 as sqlite
 import psycopg2
 from psycopg2 import OperationalError
@@ -13,6 +14,8 @@ from db.connection_pool import (
     get_or_create_pool,
     get_or_create_oracle_pool,
     get_pooled_uds_session,
+    get_pooled_csv_session,
+    get_pooled_excel_session,
     close_all_pools,
     invalidate_pool,
     invalidate_oracle_pool,
@@ -256,7 +259,7 @@ _oracle_thick_mode_initialized = False
 
 def _init_oracle_thick_mode(lib_dir: str | None = None) -> bool:
     global _oracle_thick_mode_initialized
-    from db.oracle_utils import init_oracle_thick_mode
+    from db.engines.oracle_utils import init_oracle_thick_mode
     success = init_oracle_thick_mode(lib_dir=lib_dir)
     if success:
         _oracle_thick_mode_initialized = True
@@ -270,7 +273,7 @@ def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=N
     if conn_data is None and isinstance(host, dict):
         conn_data = host
     if conn_data:
-        from db.oracle_utils import get_last_thick_mode_error, uses_oracle_client
+        from db.engines.oracle_utils import get_last_thick_mode_error, uses_oracle_client
 
         client_dir = conn_data.get("oracle_client_dir")
         if uses_oracle_client(conn_data):
@@ -311,10 +314,10 @@ def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=N
                     port = conn_data.get("port") or 1521
                     service_name = conn_data.get("service_name") or conn_data.get("database")
                     db_type = conn_data.get("oracle_db_type") or conn_data.get("database_type") or "service_name"
-                    from db.oracle_utils import build_oracle_dsn
+                    from db.engines.oracle_utils import build_oracle_dsn
                     dsn = build_oracle_dsn(host, port, service_name, db_type=db_type)
 
-            from db.oracle_utils import find_default_tns_admin_dir, get_oracle_auth_mode
+            from db.engines.oracle_utils import find_default_tns_admin_dir, get_oracle_auth_mode
             mode = get_oracle_auth_mode(conn_data.get("role"))
 
             connect_kwargs: dict[str, Any] = {
@@ -338,7 +341,7 @@ def get_pooled_oracle_connection(host=None, port=None, service_name=None, user=N
     except Exception as e:
         import oracledb as _oracledb  # noqa: PLC0415
         if isinstance(e, _oracledb.DatabaseError):
-            from db.oracle_utils import diagnose_oracle_error
+            from db.engines.oracle_utils import diagnose_oracle_error
             advice = diagnose_oracle_error(e)
             err_msg = f"Oracle connection error: {e}"
             if advice:
@@ -355,33 +358,59 @@ def create_servicenow_connection(conn_data):
         conn_id = conn_data.get("id") or conn_data.get("connection_id") or "default"
         resolve_val = conn_data.get("resolve_display_values")
         use_display = True if resolve_val is None else bool(resolve_val)
-        from db.duckdb_manager import DuckDBManager
+        from db.engines.duckdb_manager import DuckDBManager
         return DuckDBManager.create_servicenow_session(conn_id, use_display_values=use_display)
     except Exception as e:
         logger.error(f"ServiceNow DuckDB connection error: {e}")
         return None
 
-def create_csv_connection(conn_data):
+def _extract_flat_file_options(conn_data: dict[str, Any]) -> dict[str, Any]:
+    """Return flat-file options (such as ``table_overrides``) from a connection dict."""
+    opts: dict[str, Any] = {}
+    raw_cfg = conn_data.get("config_json")
+    if isinstance(raw_cfg, str) and raw_cfg.strip():
+        try:
+            parsed = json.loads(raw_cfg)
+            if isinstance(parsed, dict):
+                opts.update(parsed)
+        except Exception:
+            pass
+    elif isinstance(raw_cfg, dict):
+        opts.update(raw_cfg)
+    if isinstance(conn_data.get("options"), dict):
+        opts.update(conn_data["options"])
+    if isinstance(conn_data.get("table_overrides"), dict):
+        opts["table_overrides"] = conn_data["table_overrides"]
+    return opts
+
+
+def create_csv_connection(conn_data, use_pool=True):
     """Establishes an in-process DuckDB session mounting CSV files as SQL views."""
     try:
         path = conn_data.get("db_path") or conn_data.get("file_path") or conn_data.get("folder_path")
         if not path:
             raise ValueError("Missing db_path in conn_data")
-        from db.duckdb_manager import DuckDBManager
-        return DuckDBManager.create_csv_session(path)
+        opts = _extract_flat_file_options(conn_data)
+        if use_pool:
+            return get_pooled_csv_session(path, options=opts)
+        from db.engines.duckdb_manager import DuckDBManager
+        return DuckDBManager.create_csv_session(path, options=opts)
     except Exception as e:
         logger.error(f"DuckDB CSV connection error: {e}")
         return None
 
 
-def create_excel_connection(conn_data):
+def create_excel_connection(conn_data, use_pool=True):
     """Establishes an in-process DuckDB session mounting Excel sheets as SQL views."""
     try:
         path = conn_data.get("db_path") or conn_data.get("file_path") or conn_data.get("folder_path")
         if not path:
             raise ValueError("Missing db_path in conn_data")
-        from db.duckdb_manager import DuckDBManager
-        return DuckDBManager.create_excel_session(path)
+        opts = _extract_flat_file_options(conn_data)
+        if use_pool:
+            return get_pooled_excel_session(path, options=opts)
+        from db.engines.duckdb_manager import DuckDBManager
+        return DuckDBManager.create_excel_session(path, options=opts)
     except Exception as e:
         logger.error(f"DuckDB Excel connection error: {e}")
         return None
@@ -393,7 +422,7 @@ def create_uds_connection(conn_data, data_sources=None, use_pool=True):
         if use_pool:
             conn, statuses = get_pooled_uds_session(conn_data, data_sources=data_sources)
         else:
-            from db.duckdb_manager import DuckDBManager
+            from db.engines.duckdb_manager import DuckDBManager
             conn, statuses = DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
         for alias, st in (statuses or {}).items():
             if not st.get("ok"):

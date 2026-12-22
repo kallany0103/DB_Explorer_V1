@@ -1,4 +1,5 @@
 import os
+from db.connectors import db_parent_node_for
 import json
 import re
 import sqlite3 as sqlite
@@ -9,7 +10,7 @@ from db.db_connections import DB_FILE, create_postgres_connection
 from ui.feature_flags import import_feature_symbol
 
 _normalize_instance_url = import_feature_symbol(
-    "connector_servicenow", "db.servicenow_metadata", "_normalize_instance_url"
+    "connector_servicenow", "db.engines.servicenow_metadata", "_normalize_instance_url"
 )
 
 def terminate_postgres_backend(conn_data, pid):
@@ -282,10 +283,14 @@ def delete_all_history(conn_id):
         conn.commit()
 #{moitre}
 
-def add_connection_type(name, code):
+def add_connection_type(name, code, parent_node=None):
+    resolved_parent = parent_node or db_parent_node_for(code)
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.execute("INSERT INTO usf_connection_types (name, code) VALUES (?, ?)", (name, code))
+        c.execute(
+            "INSERT INTO usf_connection_types (name, code, parent_node) VALUES (?, ?, ?)",
+            (name, code, resolved_parent),
+        )
         conn.commit()
 
 def update_connection_group(group_id, name):
@@ -306,10 +311,19 @@ def delete_connection_group(group_id):
         c.execute("DELETE FROM usf_connection_groups WHERE id = ?", (group_id,))
         conn.commit()
 
-def update_connection_type(type_id, name, code):
+def update_connection_type(type_id, name, code, parent_node=None):
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.execute("UPDATE usf_connection_types SET name = ?, code = ? WHERE id = ?", (name, code, type_id))
+        if parent_node is not None:
+            c.execute(
+                "UPDATE usf_connection_types SET name = ?, code = ?, parent_node = ? WHERE id = ?",
+                (name, code, parent_node, type_id),
+            )
+        else:
+            c.execute(
+                "UPDATE usf_connection_types SET name = ?, code = ? WHERE id = ?",
+                (name, code, type_id),
+            )
         conn.commit()
 
 def delete_connection_type(type_id):
@@ -949,7 +963,7 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
         if not file_path or not os.path.exists(file_path):
             return False, f"Excel file or directory not found: '{file_path}'", 0.0
         try:
-            from db.duckdb_manager import _discover_excel_sheets
+            from db.engines.duckdb_manager import _discover_excel_sheets
             sheets = _discover_excel_sheets(file_path)
             elapsed_ms = round((time.time() - start_time) * 1000, 1)
             return True, f"Excel source accessible ({len(sheets)} sheet(s) found).", elapsed_ms
@@ -988,7 +1002,7 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
 
     elif is_oracle(source_type):
         try:
-            from db.duckdb_manager import DuckDBManager
+            from db.engines.duckdb_manager import DuckDBManager
             ok, msg = DuckDBManager.test_uds_oracle_connection(ds_data)
             elapsed_ms = round((time.time() - start_time) * 1000, 1)
             return ok, msg, elapsed_ms
@@ -996,7 +1010,7 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
             return False, f"Oracle connection error: {e}", 0.0
 
     elif source_type == "SERVICENOW":
-        from db.servicenow_metadata import test_servicenow_connection
+        from db.engines.servicenow_metadata import test_servicenow_connection
         ok, msg = test_servicenow_connection(ds_data)
         elapsed_ms = round((time.time() - start_time) * 1000, 1)
         return ok, msg, elapsed_ms

@@ -9,7 +9,7 @@ from db.db_connections import (
     get_pooled_postgres_connection,
     return_pooled_postgres_connection,
 )
-from db.type_utils import normalize_type  # noqa: F401 – re-exported for backward compatibility
+from db.inspection.type_utils import normalize_type  # noqa: F401 – re-exported for backward compatibility
 from workers.signals import tracker
 
 
@@ -72,12 +72,18 @@ def get_hierarchy_data():
     """Returns all usf_connection_types, usf_connection_groups, and usf_connections for the main tree view."""
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.execute("SELECT id, code, name FROM usf_connection_types")
+        c.execute("SELECT id, code, name, parent_node FROM usf_connection_types")
         usf_connection_types = sorted(c.fetchall(), key=_connection_type_sort_key)
 
         data = []
-        for connection_type_id, code, connection_type_name in usf_connection_types:
-            connection_type_data = {'id': connection_type_id, 'code': code, 'name': connection_type_name, 'usf_connection_groups': []}
+        for connection_type_id, code, connection_type_name, parent_node in usf_connection_types:
+            connection_type_data = {
+                'id': connection_type_id,
+                'code': code,
+                'name': connection_type_name,
+                'parent_node': parent_node or 'dc',
+                'usf_connection_groups': [],
+            }
             c.execute(
                 "SELECT id, name FROM usf_connection_groups WHERE connection_type_id=?", (connection_type_id,))
             connection_groups = c.fetchall()
@@ -556,9 +562,9 @@ def get_connection_types():
     """Returns all available connection types."""
     with sqlite.connect(DB_FILE) as conn:
         c = conn.cursor()
-        c.execute("SELECT id, code, name FROM usf_connection_types")
+        c.execute("SELECT id, code, name, parent_node FROM usf_connection_types")
         rows = sorted(c.fetchall(), key=_connection_type_sort_key)
-        return [{"id": r[0], "code": r[1], "name": r[2]} for r in rows]
+        return [{"id": r[0], "code": r[1], "name": r[2], "parent_node": r[3] or "dc"} for r in rows]
 
 def get_groups_by_type(type_id):
     """Returns all connection groups for a specific connection type."""
