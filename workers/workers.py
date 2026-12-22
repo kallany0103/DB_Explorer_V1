@@ -877,10 +877,13 @@ class RunnableQuery(QRunnable):
                     "reason": "Execution plans cannot be edited directly",
                     "reason_code": "explain",
                 }
-            elif code in ("SERVICENOW", "CSV", "EXCEL", "XLSX"):
+            elif code in ("SERVICENOW", "CSV", "EXCEL", "XLSX", "UDP"):
                 if code == "SERVICENOW":
                     reason = "ServiceNow results cannot be modified through the result grid"
                     reason_code = "servicenow"
+                elif code == "UDP":
+                    reason = "Unified Data Plane (UDP) connections do not support inline editing"
+                    reason_code = "udp"
                 elif code in ("EXCEL", "XLSX"):
                     reason = "Excel data source is a static file snapshot"
                     reason_code = "excel"
@@ -1124,6 +1127,12 @@ class RunnableTransactionQuery(QRunnable):
                     "is_writable": False,
                     "reason": "Execution plans cannot be edited directly",
                     "reason_code": "explain",
+                }
+            elif code == "UDP":
+                conn_payload["table_writability"] = {
+                    "is_writable": False,
+                    "reason": "Unified Data Plane (UDP) connections do not support inline editing",
+                    "reason_code": "udp",
                 }
             elif is_returning_results:
                 table_ctx = resolve_writable_table_context(self._query)
