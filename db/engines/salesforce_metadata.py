@@ -38,6 +38,29 @@ def _create_client(
         ) from exc
 
     resolved_domain = _normalize_domain(instance_url, domain)
+    if client_id and client_secret and not (username and password):
+        import urllib.parse
+        import urllib.request
+        import json
+
+        host = (instance_url or "").strip().replace("https://", "").replace("http://", "").rstrip("/")
+        if not host:
+            host = f"{resolved_domain}.salesforce.com"
+        token_url = f"https://{host}/services/oauth2/token"
+        payload = urllib.parse.urlencode({
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+        }).encode()
+        req = urllib.request.Request(token_url, data=payload, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            res_data = json.loads(resp.read().decode())
+        access_token = res_data.get("access_token")
+        inst_url = res_data.get("instance_url", host).replace("https://", "").replace("http://", "").split("/")[0]
+        if not access_token:
+            raise ValueError("OAuth client_credentials did not return an access_token.")
+        return Salesforce(instance=inst_url, session_id=access_token)
+
     kwargs: Dict[str, Any] = {"domain": resolved_domain}
     if client_id and client_secret:
         kwargs["consumer_key"] = client_id

@@ -1392,6 +1392,25 @@ class ConnectionDialogs:
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save ServiceNow connection:\n{e}")
 
+    def add_salesforce_connection(self, parent_item):
+        connection_group_id = parent_item.data(Qt.ItemDataRole.UserRole + 1)
+        type_item = parent_item.parent()
+        type_id = type_item.data(Qt.ItemDataRole.UserRole + 1) if type_item else None
+
+        from dialogs.connections.factory import SalesforceConnectionDialog
+        dialog = SalesforceConnectionDialog(self.manager, type_id=type_id, group_id=connection_group_id)
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            data = dialog.getData()
+            try:
+                conn_name = data.get("name", "Connection")
+                new_conn_id = db.add_connection(data, connection_group_id)
+                self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
+                self._reload_and_expand_group(parent_item)
+                ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
+            except Exception as e:
+                QMessageBox.critical(self.manager, "Error", f"Failed to save Salesforce connection:\n{e}")
+
    
     def edit_uds_connection(self, item):
         conn_data = item.data(Qt.ItemDataRole.UserRole)
@@ -1494,6 +1513,33 @@ class ConnectionDialogs:
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update ServiceNow connection:\n{e}")
+
+    def edit_salesforce_connection(self, item):
+        conn_data = item.data(Qt.ItemDataRole.UserRole)
+        if not conn_data:
+            return
+
+        group_item = item.parent()
+        group_id = group_item.data(Qt.ItemDataRole.UserRole + 1) if group_item else None
+        type_item = group_item.parent() if group_item else None
+        type_id = type_item.data(Qt.ItemDataRole.UserRole + 1) if type_item else None
+
+        from dialogs.connections.factory import SalesforceConnectionDialog
+        dialog = SalesforceConnectionDialog(self.manager, conn_data=conn_data, type_id=type_id, group_id=group_id)
+        orig_pwd = str(conn_data.get("password", "") or "")
+        dialog.set_original_password(orig_pwd)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            new_data = dialog.getData()
+            try:
+                conn_name = new_data.get("name", "Connection")
+                db.update_connection(new_data)
+                self.manager._save_tree_expansion_state()
+                self.manager.load_data()
+                self.manager._restore_tree_expansion_state()
+                self.manager.refresh_all_comboboxes()
+                ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
+            except Exception as e:
+                QMessageBox.critical(self.manager, "Error", f"Failed to update Salesforce connection:\n{e}")
 
     def add_csv_connection(self, parent_item):
         connection_group_id = parent_item.data(Qt.ItemDataRole.UserRole + 1)

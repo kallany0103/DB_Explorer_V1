@@ -516,8 +516,9 @@ class SchemaMenuBuilder:
         if index is not None:
             reset_act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, True))
 
-        # ServiceNow specific actions
-        if is_servicenow:
+        # ServiceNow / Salesforce specific actions
+        is_salesforce = norm_type == "SALESFORCE" or item_data.get("type") == "salesforce_table"
+        if is_servicenow or is_salesforce:
             menu.addAction(view_sub.menuAction())
             menu.addSeparator()
             menu.addAction(query_act)
@@ -527,7 +528,7 @@ class SchemaMenuBuilder:
             menu.addSeparator()
 
             conn_id = (item_data.get("conn_data") or {}).get("id") or "default"
-            target_name = item_data.get("table_name", display_name)
+            target_name = item_data.get("table_name") or item_data.get("table") or display_name
             from widgets.connection_manager.favorites import is_table_favorite
             is_fav = is_table_favorite(conn_id, target_name)
             fav_label = "Remove from Favorites" if is_fav else "Add to Favorites"
@@ -538,12 +539,20 @@ class SchemaMenuBuilder:
             )
             menu.addAction(act_fav)
 
-            act_sync = action(self.manager, "Re-sync Table from ServiceNow", "mdi.cloud-sync")
-            act_sync.triggered.connect(
-                lambda: self.manager.connection_actions.resync_servicenow_table(
-                    item_data, target_name
+            if is_salesforce:
+                act_sync = action(self.manager, "Re-sync Table from Salesforce", "mdi.cloud-sync")
+                act_sync.triggered.connect(
+                    lambda: self.manager.connection_actions.resync_salesforce_table(
+                        item_data, target_name
+                    )
                 )
-            )
+            else:
+                act_sync = action(self.manager, "Re-sync Table from ServiceNow", "mdi.cloud-sync")
+                act_sync.triggered.connect(
+                    lambda: self.manager.connection_actions.resync_servicenow_table(
+                        item_data, target_name
+                    )
+                )
             menu.addAction(act_sync)
             self._add_refresh_actions(menu, index)
             return

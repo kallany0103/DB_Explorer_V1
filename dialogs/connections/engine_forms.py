@@ -1165,6 +1165,13 @@ class SalesforceEngineForm(BaseEngineForm):
         self.server_form.setHorizontalSpacing(14)
         self.server_form.setVerticalSpacing(8)
 
+        self.auth_method_combo = QComboBox()
+        self.auth_method_combo.addItems([
+            "Username & Password",
+            "OAuth 2.0 (Client Credentials)",
+        ])
+        self.auth_method_combo.currentIndexChanged.connect(self._on_auth_method_changed)
+
         self.instance_url_input = QLineEdit()
         self.instance_url_input.setMinimumWidth(0)
         self.instance_url_input.setPlaceholderText("e.g. mycompany.my.salesforce.com or login")
@@ -1179,32 +1186,125 @@ class SalesforceEngineForm(BaseEngineForm):
         self.token_input = PasswordBox()
         self.token_input.setMinimumWidth(0)
 
+        self.client_id_input = QLineEdit()
+        self.client_id_input.setMinimumWidth(0)
+        self.client_id_input.setPlaceholderText("Connected App Consumer Key")
+
+        self.client_secret_input = PasswordBox()
+        self.client_secret_input.setMinimumWidth(0)
+
+        self.server_form.addRow(make_field_label("Auth Method"), self.auth_method_combo)
         self.server_form.addRow(make_field_label("Instance / Domain"), self.instance_url_input)
         self.server_form.addRow(make_field_label("Username"), self.user_input)
         self.server_form.addRow(make_field_label("Password"), self.password_input)
         self.server_form.addRow(make_field_label("Security Token"), self.token_input)
+        self.server_form.addRow(make_field_label("Consumer Key"), self.client_id_input)
+        self.server_form.addRow(make_field_label("Consumer Secret"), self.client_secret_input)
         self.main_layout.addLayout(self.server_form)
+        self._on_auth_method_changed(0)
 
-    def get_connection_data(self) -> dict[str, Any]:
-        return {
-            "instance_url": self.instance_url_input.text().strip() or "login",
-            "user": self.user_input.text().strip(),
-            "password": self.password_input.text(),
-            "security_token": self.token_input.text().strip(),
-        }
+    def _on_auth_method_changed(self, index: int) -> None:
+        is_oauth = index == 1
+        for widget in (self.user_input, self.password_input, self.token_input):
+            widget.setVisible(not is_oauth)
+            lbl = self.server_form.labelForField(widget)
+            if lbl:
+                lbl.setVisible(not is_oauth)
+        for widget in (self.client_id_input, self.client_secret_input):
+            widget.setVisible(is_oauth)
+            lbl = self.server_form.labelForField(widget)
+            if lbl:
+                lbl.setVisible(is_oauth)
 
-    def load_connection_data(self, data: dict[str, Any]) -> None:
-        self.instance_url_input.setText(str(data.get("instance_url") or ""))
-        self.user_input.setText(str(data.get("user") or data.get("username") or ""))
-        self.password_input.setText(str(data.get("password") or ""))
-        self.token_input.setText(str(data.get("security_token") or ""))
+    def get_data(self) -> dict[str, Any]:
+        data = super().get_data()
+        is_oauth = self.auth_method_combo.currentIndex() == 1
+        instance_url = self.instance_url_input.text().strip() or "login"
+        user = "" if is_oauth else self.user_input.text().strip()
+        password = "" if is_oauth else self.password_input.text()
+        security_token = "" if is_oauth else self.token_input.text().strip()
+        client_id = self.client_id_input.text().strip() if is_oauth else ""
+        client_secret = self.client_secret_input.text() if is_oauth else ""
+        auth_type = "oauth_client_credentials" if is_oauth else "password"
+        data.update({
+            "host": instance_url,
+            "instance_url": instance_url,
+            "user": user,
+            "password": password,
+            "security_token": security_token,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "auth_type": auth_type,
+            "config_json": {
+                "instance_url": instance_url,
+                "user": user,
+                "security_token": security_token,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "auth_type": auth_type,
+            },
+        })
+        return data
+
+    def load_data(self, data: dict[str, Any]) -> None:
+        super().load_data(data)
+        cfg = data.get("config_json")
+        if isinstance(cfg, str) and cfg.strip():
+            try:
+                import json
+                cfg = json.loads(cfg)
+            except Exception:
+                cfg = {}
+        elif not isinstance(cfg, dict):
+            cfg = {}
+        extra = data.get("additional_params") if isinstance(data.get("additional_params"), dict) else {}
+
+        instance_url = data.get("instance_url") or data.get("host") or cfg.get("instance_url") or extra.get("instance_url") or ""
+        username = data.get("user") or data.get("username") or cfg.get("user") or extra.get("user") or ""
+        password = data.get("password") or cfg.get("password") or extra.get("password") or ""
+        token = data.get("security_token") or cfg.get("security_token") or extra.get("security_token") or ""
+        client_id = data.get("client_id") or cfg.get("client_id") or extra.get("client_id") or ""
+        client_secret = data.get("client_secret") or cfg.get("client_secret") or extra.get("client_secret") or ""
+        auth_type = data.get("auth_type") or cfg.get("auth_type") or extra.get("auth_type") or ""
+
+        is_oauth = auth_type == "oauth_client_credentials" or bool(client_id and client_secret and not username)
+        self.auth_method_combo.setCurrentIndex(1 if is_oauth else 0)
+        self._on_auth_method_changed(1 if is_oauth else 0)
+
+        self.instance_url_input.setText(str(instance_url))
+        self.user_input.setText(str(username))
+        self.password_input.setText(str(password))
+        self.token_input.setText(str(token))
+        self.client_id_input.setText(str(client_id))
+        self.client_secret_input.setText(str(client_secret))
 
     def validate(self) -> tuple[bool, str]:
+        if self.auth_method_combo.currentIndex() == 1:
+            if not self.client_id_input.text().strip():
+                return False, "Consumer Key is required."
+            if not self.client_secret_input.text():
+                return False, "Consumer Secret is required."
+            return True, ""
         if not self.user_input.text().strip():
             return False, "Username is required."
         if not self.password_input.text():
             return False, "Password is required."
         return True, ""
+
+    def test_connection(self) -> tuple[bool, str]:
+        try:
+            from db.engines.salesforce_metadata import test_salesforce_connection
+            is_oauth = self.auth_method_combo.currentIndex() == 1
+            return test_salesforce_connection(
+                instance_url=self.instance_url_input.text().strip() or "login",
+                username="" if is_oauth else self.user_input.text().strip(),
+                password="" if is_oauth else self.password_input.text(),
+                security_token="" if is_oauth else self.token_input.text().strip(),
+                client_id=self.client_id_input.text().strip() if is_oauth else "",
+                client_secret=self.client_secret_input.text() if is_oauth else "",
+            )
+        except Exception as e:
+            return False, str(e)
 
 
 class CSVEngineForm(BaseEngineForm):

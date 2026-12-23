@@ -122,6 +122,21 @@ def sync_salesforce_table(
         use_bulk=use_bulk,
     )
 
+    q_tbl = _quote_ident(table_name)
+    if not records:
+        _emit(f"0 rows returned for {table_name}; creating empty table in DuckDB...")
+        os.makedirs(os.path.dirname(os.path.abspath(duckdb_path)), exist_ok=True)
+        col_defs = ", ".join(f"{_quote_ident(f)} VARCHAR" for f in (field_names or ["Id"]))
+        with duckdb.connect(duckdb_path) as conn:
+            conn.execute(f"DROP VIEW IF EXISTS main.{q_tbl};")
+            conn.execute(f"CREATE OR REPLACE TABLE main.{q_tbl} ({col_defs});")
+        _emit(f"Synced 0 rows for {table_name}.")
+        return {
+            "table": table_name,
+            "rows_synced": 0,
+            "duckdb_path": duckdb_path,
+        }
+
     import dlt
 
     os.makedirs(os.path.dirname(os.path.abspath(duckdb_path)), exist_ok=True)
@@ -131,16 +146,35 @@ def sync_salesforce_table(
         dataset_name=_SF_RAW_SCHEMA,
     )
 
-    @dlt.resource(name=table_name, write_disposition="replace")
+    _SF_TO_DLT_TYPE = {
+        "boolean": "bool",
+        "int": "bigint",
+        "double": "double",
+        "currency": "double",
+        "percent": "double",
+        "date": "date",
+        "datetime": "timestamp",
+        "time": "time",
+    }
+    dlt_columns = {
+        c["name"]: {"data_type": _SF_TO_DLT_TYPE.get((c.get("type") or "").lower(), "text")}
+        for c in cols
+        if c.get("name")
+    }
+
+    @dlt.resource(name=table_name, write_disposition="replace", columns=dlt_columns)
     def _sf_resource():
         yield records
 
     _emit(f"Loading {len(records)} rows into DuckDB...")
-    pipeline.run(_sf_resource())
+    load_info = pipeline.run(_sf_resource())
 
-    q_tbl = _quote_ident(table_name)
+    # dlt normalizes CamelCase SObject names (e.g. AgentWork -> agent_work)
+    raw_table_name = pipeline.default_schema.naming.normalize_table_identifier(table_name)
+    q_raw_tbl = _quote_ident(raw_table_name)
     with duckdb.connect(duckdb_path) as conn:
-        conn.execute(f"CREATE OR REPLACE VIEW main.{q_tbl} AS SELECT * FROM {_SF_RAW_SCHEMA}.{q_tbl};")
+        conn.execute(f"DROP TABLE IF EXISTS main.{q_tbl};")
+        conn.execute(f"CREATE OR REPLACE VIEW main.{q_tbl} AS SELECT * FROM {_SF_RAW_SCHEMA}.{q_raw_tbl};")
 
     _emit(f"Synced {len(records)} rows for {table_name}.")
     return {

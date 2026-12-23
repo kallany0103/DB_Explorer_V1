@@ -488,6 +488,174 @@ class SchemaLoader:
             if not skip_restore:
                 self.manager._restore_schema_tree_expansion_state(conn_data.get("id"))
 
+    def populate_salesforce_schema(self, data, skip_restore=False):
+        """UI-only: render the Salesforce SObject list emitted by SalesforceSchemaWorker."""
+        try:
+            self.manager._last_salesforce_schema_data = data
+            conn_data = data.get("conn_data", {})
+            tables = data.get("tables", [])
+            table_entries = data.get("table_entries", [])
+            label_map = {
+                entry.get("name"): entry.get("label")
+                for entry in table_entries
+                if isinstance(entry, dict) and entry.get("name")
+            }
+
+            if not tables:
+                self.manager.status.showMessage("No SObjects found or access restricted.", 5000)
+                return
+
+            conn_id = conn_data.get("id") or conn_data.get("connection_id") or "default"
+            from widgets.connection_manager.favorites import get_favorite_tables
+            favs = get_favorite_tables(conn_id)
+
+            cached_tables: set[str] = set()
+            try:
+                from db.engines.duckdb_manager import DuckDBManager
+                from db.engines.salesforce_dlt import get_synced_tables
+                db_path = DuckDBManager.get_salesforce_duckdb_path(conn_id)
+                cached_tables = {t["name"].lower() for t in get_synced_tables(db_path)}
+            except Exception:
+                cached_tables = set()
+
+            core_crm = {
+                "account", "contact", "lead", "opportunity", "case",
+                "task", "event", "campaign", "contract", "order",
+                "product2", "pricebook2", "quote", "asset", "solution",
+            }
+            user_sec = {
+                "user", "profile", "userrole", "group", "groupmember",
+                "permissionset", "permissionsetassignment",
+            }
+
+            fav_tables = [t for t in tables if t.lower() in favs]
+            crm_tables = [t for t in tables if t.lower() in core_crm]
+            user_tables = [t for t in tables if t.lower() in user_sec]
+            custom_tables = [t for t in tables if t.lower().endswith("__c")]
+            all_sorted = sorted(tables, key=lambda x: x.lower())
+
+            self._prepare_schema_tree()
+            status_text = f"{len(tables):,} objects"
+            if hasattr(self.manager, "schema_status_label"):
+                self.manager.schema_status_label.setText(status_text)
+            self.manager._default_schema_status = status_text
+
+            def _create_table_node(t_name):
+                t_lower = t_name.lower()
+                is_fav = t_lower in favs
+                is_cached = t_lower in cached_tables
+                is_core = t_lower in core_crm
+
+                lbl = label_map.get(t_name, "")
+                tag = " • Cached" if is_cached else ""
+                t_type_text = f"Table{tag}"
+
+                tip_lines = [f"Salesforce SObject: {t_name}"]
+                if lbl and lbl.lower() != t_name.lower():
+                    tip_lines.append(f"Label: {lbl}")
+                if is_fav:
+                    tip_lines.append("In Favorites")
+                if is_cached:
+                    tip_lines.append("Cached locally in DuckDB (Fast offline queries)")
+
+                node = _SchemaNode(
+                    text=t_name,
+                    type_text=t_type_text,
+                    tooltip="\n".join(tip_lines),
+                    icon_name="msc.table",
+                    icon_color="#1E88E5" if is_core else "#4CAF50",
+                    user_data={
+                        "type": "salesforce_table",
+                        "db_type": "SALESFORCE",
+                        "table": t_name,
+                        "table_name": t_name,
+                        "conn_data": conn_data,
+                        "label": lbl,
+                        "is_fav": is_fav,
+                        "is_cached": is_cached,
+                    },
+                )
+                node.add_child(_SchemaNode(text="Loading...", parent=node))
+                return node
+
+            virtual_model = getattr(self.manager, "_schema_tree_model", None)
+            if virtual_model is not None and isinstance(virtual_model, SchemaTreeModel):
+                cat_nodes = []
+                default_expand_rows = []
+                categories = (
+                    ("Favorites", "msc.star-full", "#FFC107", sorted(fav_tables, key=str.lower), True, False),
+                    ("Core CRM", "msc.checklist", "#1E88E5", sorted(crm_tables, key=str.lower), True, False),
+                    ("User & Security", "msc.organization", "#8E24AA", sorted(user_tables, key=str.lower), False, False),
+                    ("Custom Objects", "msc.extensions", "#E65100", sorted(custom_tables, key=str.lower), False, True),
+                    ("All Objects", "msc.database", "#78909C", all_sorted, False, False),
+                )
+                for cat_name, cat_icon, cat_color, table_list, default_expanded, allow_empty in categories:
+                    if not table_list and not allow_empty:
+                        continue
+                    folder = _SchemaNode(
+                        text=f"{cat_name} ({len(table_list)})",
+                        type_text="Category",
+                        icon_name=cat_icon,
+                        icon_color=cat_color,
+                        user_data={"type": "category", "name": cat_name},
+                    )
+                    if table_list:
+                        for t_name in table_list:
+                            folder.add_child(_create_table_node(t_name))
+                    elif allow_empty:
+                        folder.add_child(_SchemaNode(
+                            text="No custom objects found (*__c)",
+                            type_text="Info",
+                            is_muted=True,
+                            user_data={"type": "info"},
+                            parent=folder,
+                        ))
+                    if default_expanded:
+                        default_expand_rows.append(len(cat_nodes))
+                    cat_nodes.append(folder)
+
+                if self.manager.schema_tree.model() is not virtual_model:
+                    self.manager.schema_tree.setModel(virtual_model)
+                header = self.manager.schema_tree.header()
+                header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+                header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+                self.manager._apply_schema_header_style()
+                virtual_model.set_root_nodes(cat_nodes)
+                for row_idx in default_expand_rows:
+                    idx = virtual_model.index(row_idx, 0)
+                    self.manager.schema_tree.expand(idx)
+            else:
+                self.manager.schema_model.clear()
+                self.manager.schema_model.setHorizontalHeaderLabels(["Name", "Type"])
+                all_node = QStandardItem(get_icon("mdi.folder-outline", "#6b7280"), f"All Objects ({len(all_sorted)})")
+                all_node.setEditable(False)
+                all_node.setData({"type": "category", "conn_data": conn_data}, Qt.ItemDataRole.UserRole)
+                all_type = QStandardItem("Category")
+                all_type.setEditable(False)
+                for tbl in all_sorted:
+                    is_cached = tbl.lower() in cached_tables
+                    item = QStandardItem(get_icon("msc.table", "#1E88E5" if tbl.lower() in core_crm else "#4CAF50"), tbl)
+                    item.setEditable(False)
+                    item.setData({
+                        "type": "salesforce_table",
+                        "db_type": "SALESFORCE",
+                        "table": tbl,
+                        "table_name": tbl,
+                        "conn_data": conn_data,
+                        "is_cached": is_cached,
+                    }, Qt.ItemDataRole.UserRole)
+                    type_item = QStandardItem("Table • Cached" if is_cached else "Table")
+                    type_item.setEditable(False)
+                    all_node.appendRow([item, type_item])
+                self.manager.schema_model.appendRow([all_node, all_type])
+                self.manager.schema_tree.expand(self.manager.schema_model.indexFromItem(all_node))
+
+            self.manager.tree_helpers.update_schema_column_widths()
+            if not skip_restore:
+                self.manager._restore_schema_tree_expansion_state(conn_data.get("id"))
+        except Exception as exc:
+            self.manager.status.showMessage(f"Error loading Salesforce schema: {exc}", 5000)
+
     def populate_servicenow_schema(self, data, skip_restore=False):
         """UI-only: render the ServiceNow table list emitted by ServiceNowSchemaWorker."""
         try:

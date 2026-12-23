@@ -306,6 +306,73 @@ def get_servicenow_schema(conn_info, table_name=None):
     return schema_data
 
 
+def get_salesforce_schema(conn_info: dict, table_name: str | None = None) -> dict:
+    """Retrieve metadata for Salesforce SObjects using REST metadata and local DuckDB cache."""
+    from db.engines.salesforce_metadata import fetch_salesforce_tables, fetch_salesforce_columns
+    from db.engines.salesforce_dlt import get_synced_tables
+    from db.engines.duckdb_manager import DuckDBManager
+
+    instance_url = conn_info.get("instance_url") or conn_info.get("host") or ""
+    username = conn_info.get("user") or conn_info.get("username") or ""
+    password = conn_info.get("password") or ""
+    security_token = conn_info.get("security_token") or ""
+    domain = conn_info.get("domain") or "login"
+    client_id = conn_info.get("client_id") or ""
+    client_secret = conn_info.get("client_secret") or ""
+
+    schema_data: dict = {}
+    target_tables = [table_name] if table_name else []
+
+    if not target_tables:
+        raw_tables = fetch_salesforce_tables(
+            instance_url=instance_url,
+            username=username,
+            password=password,
+            security_token=security_token,
+            domain=domain,
+            client_id=client_id,
+            client_secret=client_secret,
+        )
+        target_tables = [t["name"] for t in raw_tables if t.get("name")]
+
+    conn_id = conn_info.get("id") or conn_info.get("connection_id") or "default"
+    db_path = DuckDBManager.get_salesforce_duckdb_path(conn_id)
+    synced_tables = {t["name"] for t in get_synced_tables(db_path)}
+
+    for table in target_tables:
+        cols_meta = fetch_salesforce_columns(
+            instance_url=instance_url,
+            username=username,
+            password=password,
+            table_name=table,
+            security_token=security_token,
+            domain=domain,
+            client_id=client_id,
+            client_secret=client_secret,
+        )
+        columns = []
+        foreign_keys = []
+
+        for c in cols_meta or []:
+            columns.append({
+                "name": c["name"],
+                "type": c.get("type", "STRING"),
+                "pk": c.get("pk", False),
+            })
+            ref = c.get("reference")
+            if ref:
+                foreign_keys.append({"from": c["name"], "table": ref, "to": "Id"})
+
+        schema_data[table] = {
+            "table": table,
+            "columns": columns,
+            "foreign_keys": foreign_keys,
+            "is_cached": table in synced_tables,
+        }
+
+    return schema_data
+
+
 def get_postgres_available_schemas(conn_info: dict) -> list[str]:
     """Return sorted non-system schema names for a Postgres connection."""
     conn = None
