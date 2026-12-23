@@ -15,6 +15,7 @@ from .engine_forms import (
     PostgresEngineForm,
     SQLiteEngineForm,
     ServiceNowEngineForm,
+    SalesforceEngineForm,
 )
 
 
@@ -72,6 +73,13 @@ CONNECTION_DIALOG_SPECS: dict[str, ConnectionDialogSpec] = {
         min_size=(620, 500),
         form_cls=ServiceNowEngineForm,
     ),
+    "SALESFORCE": ConnectionDialogSpec(
+        code="SALESFORCE",
+        title="Salesforce",
+        subtitle="Import SObjects from Salesforce org via REST / Bulk API.",
+        min_size=(620, 460),
+        form_cls=SalesforceEngineForm,
+    ),
 }
 
 
@@ -118,6 +126,9 @@ ExcelConnectionDialog.__name__ = "ExcelConnectionDialog"
 ServiceNowConnectionDialog = _make_dialog_cls(CONNECTION_DIALOG_SPECS["SERVICENOW"])
 ServiceNowConnectionDialog.__name__ = "ServiceNowConnectionDialog"
 
+SalesforceConnectionDialog = _make_dialog_cls(CONNECTION_DIALOG_SPECS["SALESFORCE"])
+SalesforceConnectionDialog.__name__ = "SalesforceConnectionDialog"
+
 
 class OracleConnectionDialog(_make_dialog_cls(CONNECTION_DIALOG_SPECS["ORACLE_DB"])):
     """Oracle connection dialog with effective-DSN helper."""
@@ -135,6 +146,7 @@ _DIALOG_CLASSES: dict[str, type[BaseConnectionDialog]] = {
     "CSV": CSVConnectionDialog,
     "EXCEL": ExcelConnectionDialog,
     "SERVICENOW": ServiceNowConnectionDialog,
+    "SALESFORCE": SalesforceConnectionDialog,
 }
 
 

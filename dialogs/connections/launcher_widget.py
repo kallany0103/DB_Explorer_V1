@@ -116,6 +116,7 @@ class LauncherWidget(QWidget):
         ("CSV", "CSV DataStores", "A local directory of CSV files", "assets/csv.svg"),
         ("EXCEL", "Excel DataStores", "Query .xlsx workbooks or directories", "assets/excel.svg"),
         ("SERVICENOW", "ServiceNow PODs", "Instance URL and API credentials", "assets/servicenow.svg"),
+        ("SALESFORCE", "Salesforce PODs", "SObjects via REST / Bulk API", "assets/salesforce.svg"),
         ("ORACLE", "Oracle Databases", "Service name, SID, TNS, or wallet", "assets/oracle.svg"),
         ("POSTGRES", "PostgreSQL Databases", "Host, port, database, and credentials", "assets/postgresql.svg"),
         ("SQLITE", "SQLite Databases", "A local SQLite database file", "assets/sqlite.svg"),
