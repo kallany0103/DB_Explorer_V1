@@ -131,6 +131,99 @@ def _ensure_servicenow_tables_synced(
                 ) from sync_err
 
 
+def _extract_salesforce_table_names(query: str) -> list[str]:
+    """Return unique Salesforce SObject names referenced in *query* (preserving case)."""
+    cleaned = strip_sql_comments(query or "").strip()
+    if not cleaned:
+        return []
+    seen: set[str] = set()
+    tables: list[str] = []
+    try:
+        parsed = sqlglot.parse(cleaned, read="duckdb")
+        cte_names = {
+            cte.alias_or_name.lower()
+            for tree in parsed
+            if tree is not None
+            for cte in tree.find_all(sqlglot_exp.CTE)
+            if cte.alias_or_name
+        }
+        for tree in parsed:
+            if tree is None:
+                continue
+            for tbl in tree.find_all(sqlglot_exp.Table):
+                schema = (tbl.db or "").strip().lower()
+                name = (tbl.name or "").strip()
+                low = name.lower()
+                if not name or schema == "information_schema" or low in cte_names or low.startswith("information_schema"):
+                    continue
+                if low not in seen:
+                    seen.add(low)
+                    tables.append(name)
+        return tables
+    except Exception:
+        pass
+
+    pattern = re.compile(
+        r'\b(?:from|join)\s+(?:(["`\[]?[a-zA-Z0-9_]+["`\]]?)\s*\.\s*)?("[^"]+"|`[^`]+`|\[[^\]]+\]|[a-zA-Z_][a-zA-Z0-9_]*)',
+        re.IGNORECASE,
+    )
+    for match in pattern.finditer(cleaned):
+        schema = strip_identifier_quotes(match.group(1) or "").strip().lower()
+        name = strip_identifier_quotes(match.group(2)).strip()
+        low = name.lower()
+        if name and schema != "information_schema" and not low.startswith("information_schema") and low not in seen:
+            seen.add(low)
+            tables.append(name)
+    return tables
+
+
+def _ensure_salesforce_tables_synced(
+    conn_data: dict,
+    table_names: list[str],
+    limit: int = 5000,
+    force_resync: bool = False,
+) -> None:
+    """Sync any uncached (or forced) Salesforce SObjects into local DuckDB."""
+    targets = [t.strip() for t in table_names if t and t.strip()]
+    if not targets:
+        return
+
+    from db.engines.duckdb_manager import DuckDBManager as _DuckDBManager
+    from db.engines.salesforce_dlt import get_synced_tables as _sf_get_synced_tables
+    from db.engines.salesforce_dlt import sync_salesforce_table as _sf_sync_table
+
+    conn_id = conn_data.get("id") or conn_data.get("connection_id") or "default"
+    db_path = _DuckDBManager.get_salesforce_duckdb_path(conn_id)
+    synced = set() if force_resync else {t["name"].lower() for t in _sf_get_synced_tables(db_path)}
+
+    for tbl_name in targets:
+        low = tbl_name.lower()
+        if low not in synced and not low.startswith("information_schema"):
+            try:
+                _sf_sync_table(
+                    duckdb_path=db_path,
+                    instance_url=conn_data.get("instance_url") or conn_data.get("host") or "",
+                    username=conn_data.get("username") or "",
+                    password=conn_data.get("password") or "",
+                    table_name=tbl_name,
+                    security_token=conn_data.get("security_token") or "",
+                    domain=conn_data.get("domain") or "login",
+                    client_id=conn_data.get("client_id") or "",
+                    client_secret=conn_data.get("client_secret") or "",
+                    limit=limit,
+                )
+                synced.add(low)
+            except Exception as sync_err:
+                err_str = str(sync_err).strip()
+                first_line = err_str.split("\n")[0][:150]
+                logger.warning("Salesforce auto-sync notice for %s: %s", tbl_name, first_line)
+                if force_resync:
+                    raise
+                raise ConnectionError(
+                    f"Failed to sync table '{tbl_name}' from Salesforce: {first_line}"
+                ) from sync_err
+
+
 def _sync_uds_servicenow_sources(conn_data: dict, query: str) -> None:
     """Sync referenced ServiceNow tables for UDS queries (live fetches fresh API data; cached uses local copy)."""
     if not sync_servicenow_table or not get_synced_tables or not DuckDBManager:
@@ -361,6 +454,9 @@ class RunnableExport(QRunnable):
             elif code == 'SERVICENOW':
                 _ensure_servicenow_tables_synced(conn_data, [self.table_name])
                 conn = db.create_servicenow_connection(conn_data)
+            elif code == 'SALESFORCE':
+                _ensure_salesforce_tables_synced(conn_data, [self.table_name])
+                conn = db.create_salesforce_connection(conn_data)
             elif code == 'UDP':
                 _, query = build_export_select_query(code, self.item_data, self.table_name)
                 _sync_uds_servicenow_sources(conn_data, query)
@@ -815,6 +911,16 @@ class RunnableQuery(QRunnable):
                         enable_dbms=enable_dbms,
                         on_chunk=on_dbms_chunk,
                     )
+            elif code == 'SALESFORCE':
+                _ensure_salesforce_tables_synced(
+                    self.conn_data,
+                    _extract_salesforce_table_names(self.query),
+                    force_resync=bool(self.conn_data.get("force_salesforce_resync")),
+                )
+                if not self._set_conn(db.create_salesforce_connection(self.conn_data), "Failed to connect to Salesforce DuckDB"):
+                    return
+                cursor = self._conn.cursor()
+                cursor.execute(self.query)
             else:
                 if self.conn_data.get("db_path"):
                     if not self._set_conn(db.create_sqlite_connection(self.conn_data["db_path"]), "Failed to connect to SQLite database"):
@@ -877,10 +983,13 @@ class RunnableQuery(QRunnable):
                     "reason": "Execution plans cannot be edited directly",
                     "reason_code": "explain",
                 }
-            elif code in ("SERVICENOW", "CSV", "EXCEL", "XLSX", "UDP"):
+            elif code in ("SERVICENOW", "SALESFORCE", "CSV", "EXCEL", "XLSX", "UDP"):
                 if code == "SERVICENOW":
                     reason = "ServiceNow results cannot be modified through the result grid"
                     reason_code = "servicenow"
+                elif code == "SALESFORCE":
+                    reason = "Salesforce results cannot be modified through the result grid"
+                    reason_code = "salesforce"
                 elif code == "UDP":
                     reason = "Unified Data Plane (UDP) connections do not support inline editing"
                     reason_code = "udp"

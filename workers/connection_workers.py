@@ -422,6 +422,90 @@ class ServiceNowSyncWorker(QRunnable):
             except RuntimeError:
                 pass
 
+
+class SalesforceSchemaWorker(QRunnable):
+    """Loads the Salesforce SObject list off the GUI thread."""
+
+    def __init__(self, conn_data: dict):
+        super().__init__()
+        self.conn_data = conn_data
+        self.signals = SchemaWorkerSignals()
+
+    def run(self):
+        try:
+            from db.engines.salesforce_metadata import fetch_salesforce_tables
+
+            raw_tables = fetch_salesforce_tables(
+                instance_url=self.conn_data.get("instance_url") or self.conn_data.get("host") or "",
+                username=self.conn_data.get("username") or "",
+                password=self.conn_data.get("password") or "",
+                security_token=self.conn_data.get("security_token") or "",
+                domain=self.conn_data.get("domain") or "login",
+                client_id=self.conn_data.get("client_id") or "",
+                client_secret=self.conn_data.get("client_secret") or "",
+            )
+            table_entries = [t for t in raw_tables if isinstance(t, dict) and t.get("name")]
+            tables = [t["name"] for t in table_entries]
+            try:
+                self.signals.finished.emit({
+                    "conn_data": self.conn_data,
+                    "tables": tables,
+                    "table_entries": table_entries,
+                })
+            except RuntimeError:
+                pass
+        except Exception as exc:
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
+
+
+class SalesforceSyncWorker(QRunnable):
+    """Syncs or re-syncs a Salesforce SObject into local DuckDB cache off the GUI thread."""
+
+    def __init__(self, conn_data: dict, table_name: str, limit: int = 5000):
+        super().__init__()
+        self.conn_data = conn_data
+        self.table_name = table_name
+        self.limit = limit
+        self.signals = SchemaWorkerSignals()
+
+    def run(self):
+        try:
+            from db.engines.duckdb_manager import DuckDBManager
+            from db.engines.salesforce_dlt import sync_salesforce_table
+
+            conn_id = self.conn_data.get("id") or "default"
+            duckdb_path = DuckDBManager.get_salesforce_duckdb_path(conn_id)
+            result = sync_salesforce_table(
+                duckdb_path=duckdb_path,
+                instance_url=self.conn_data.get("instance_url") or self.conn_data.get("host") or "",
+                username=self.conn_data.get("username") or "",
+                password=self.conn_data.get("password") or "",
+                table_name=self.table_name,
+                security_token=self.conn_data.get("security_token") or "",
+                domain=self.conn_data.get("domain") or "login",
+                client_id=self.conn_data.get("client_id") or "",
+                client_secret=self.conn_data.get("client_secret") or "",
+                limit=self.limit,
+            )
+            try:
+                self.signals.finished.emit({
+                    "table_name": self.table_name,
+                    "db_path": duckdb_path,
+                    "result": result,
+                    "status": "success",
+                })
+            except RuntimeError:
+                pass
+        except Exception as exc:
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
+
+
 class OracleSchemaWorker(QRunnable):
     """Fetches the list of accessible Oracle schema owners off the GUI thread.
 

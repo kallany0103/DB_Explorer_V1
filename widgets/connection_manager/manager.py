@@ -39,6 +39,7 @@ from workers.connection_workers import (
     OracleSchemaWorker,
     PostgresSchemaWorker,
     ServiceNowSchemaWorker,
+    SalesforceSchemaWorker,
     SQLiteSchemaWorker,
     ERDSchemaFetchWorker,
     UDSSchemaWorker,
@@ -1069,6 +1070,10 @@ class ConnectionManager(QWidget):
             self.status.showMessage(f"Loading ServiceNow schema for {conn_name}...", 3000)
             worker = ServiceNowSchemaWorker(conn_data)
             self._start_schema_load(item, worker, self.schema_loader.populate_servicenow_schema, skip_restore=skip_restore)
+        elif "salesforce" in connection_type_name or db_type == "salesforce":
+            self.status.showMessage(f"Loading Salesforce schema for {conn_name}...", 3000)
+            worker = SalesforceSchemaWorker(conn_data)
+            self._start_schema_load(item, worker, self.schema_loader.populate_salesforce_schema, skip_restore=skip_restore)
         elif "oracle" in connection_type_name or "oracle" in db_type:
             self.status.showMessage(f"Loading Oracle schema for {conn_name}...", 3000)
             worker = OracleSchemaWorker(conn_data)

@@ -95,6 +95,7 @@ class ExplorerMenuBuilder:
             "CSV": ("New CSV Connection", "mdi.file-plus-outline", "add_csv_connection"),
             "EXCEL": ("New Excel Connection", "mdi.file-excel-outline", "add_excel_connection"),
             "SERVICENOW": ("New ServiceNow Connection", "mdi.cloud-plus-outline", "add_servicenow_connection"),
+            "SALESFORCE": ("New Salesforce Connection", "mdi.cloud-plus-outline", "add_salesforce_connection"),
             "UDP": ("New UDP", "mdi.database-plus", "add_uds_connection"),
         }
         entry = _NEW_CONN_ACTIONS.get(code)
@@ -306,7 +307,7 @@ class ExplorerMenuBuilder:
 
             return
         
-        if code == "SERVICENOW":
+        if code in ("SERVICENOW", "SALESFORCE"):
             menu.addSeparator()
 
             act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
@@ -316,7 +317,10 @@ class ExplorerMenuBuilder:
             menu.addSeparator()
 
             act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
-            act.triggered.connect(lambda: self.manager.connection_dialogs.edit_servicenow_connection(item))
+            if code == "SALESFORCE":
+                act.triggered.connect(lambda: self.manager.connection_dialogs.edit_salesforce_connection(item))
+            else:
+                act.triggered.connect(lambda: self.manager.connection_dialogs.edit_servicenow_connection(item))
             menu.addAction(act)
 
             menu.addSeparator()

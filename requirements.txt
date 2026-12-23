@@ -18,4 +18,4 @@ watchdog==7.1.1
 pydantic==2.14.4
 orjson==3.13.0
 loguru==0.8.0
-
+simple-salesforce

@@ -517,6 +517,83 @@ def _resolve_servicenow_column_specs(conn_data, query, description):
     return specs
 
 
+_SALESFORCE_COL_CACHE: dict[tuple[str, str], dict[str, dict]] = {}
+
+
+def _to_snake_lower(name: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def _resolve_salesforce_column_specs(conn_data, query, description):
+    """Resolve real column types from Salesforce SObject describe metadata."""
+    col_meta_map = {}
+    if isinstance(conn_data, dict) and query:
+        table_name = ""
+        try:
+            ctx = resolve_writable_table_context(query)
+            if ctx and ctx.get("table_name"):
+                table_name = ctx["table_name"]
+        except Exception:
+            pass
+
+        if not table_name:
+            m = re.search(
+                r'\bFROM\s+(?:["`\[]?[A-Za-z0-9_]+["`\]]?\.)?("[^"]+"|[A-Za-z0-9_]+)',
+                query,
+                re.IGNORECASE,
+            )
+            if m:
+                table_name = m.group(1).strip('"')
+
+        if table_name:
+            inst = (conn_data.get("instance_url") or conn_data.get("host") or "").rstrip("/").lower()
+            cache_key = (inst, table_name.lower())
+            cached = _SALESFORCE_COL_CACHE.get(cache_key)
+            if cached is None:
+                try:
+                    from db.engines.salesforce_metadata import fetch_salesforce_columns
+
+                    sf_cols = fetch_salesforce_columns(
+                        instance_url=conn_data.get("instance_url") or conn_data.get("host") or "",
+                        username=conn_data.get("username") or "",
+                        password=conn_data.get("password") or "",
+                        table_name=table_name,
+                        security_token=conn_data.get("security_token") or "",
+                        domain=conn_data.get("domain") or "login",
+                        client_id=conn_data.get("client_id") or "",
+                        client_secret=conn_data.get("client_secret") or "",
+                    )
+                    if sf_cols:
+                        cached = {}
+                        for c in sf_cols:
+                            cname = c.get("name")
+                            if not cname:
+                                continue
+                            cached[cname.lower()] = c
+                            cached[_to_snake_lower(cname)] = c
+                        _SALESFORCE_COL_CACHE[cache_key] = cached
+                except Exception:
+                    cached = None
+            if cached:
+                col_meta_map = cached
+
+    specs = []
+    for desc in description:
+        name = _description_value(desc, "name", 0, "")
+        meta = col_meta_map.get(name.lower())
+        if meta:
+            sf_type = meta.get("type") or ""
+            dtype = normalize_type(sf_type) if sf_type else ""
+            spec = _default_column_spec(name, dtype)
+            spec["pk"] = bool(meta.get("pk", False) or name.lower() == "id")
+            spec["fk"] = bool(meta.get("reference") or sf_type.lower() == "reference")
+        else:
+            spec = _default_column_spec(name, "")
+        spec["read_only"] = True
+        specs.append(spec)
+    return specs
+
+
 def resolve_column_specs(code, conn, conn_data, query, description):
     columns = [_description_value(desc, "name", 0, "") for desc in description]
     code_upper = normalize_connector_code(code)
@@ -529,6 +606,8 @@ def resolve_column_specs(code, conn, conn_data, query, description):
         specs = _resolve_oracle_column_specs(conn, query, description)
     elif code_upper == "SERVICENOW":
         specs = _resolve_servicenow_column_specs(conn_data, query, description)
+    elif code_upper == "SALESFORCE":
+        specs = _resolve_salesforce_column_specs(conn_data, query, description)
     elif code_upper == "UDP":
         specs = _resolve_duckdb_column_specs(description, conn=conn, conn_data=conn_data, query=query)
     elif is_flat_file(code_upper):

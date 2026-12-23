@@ -18,7 +18,7 @@ _SERVICENOW_COMMON_COLS: dict[str, list[str]] = {
 }
 
 _SUPPORTED_ROW_CODES = frozenset({
-    "UDP", "POSTGRES", "SQLITE", "CSV", "EXCEL", "SERVICENOW", "ORACLE_DB", "ORACLE_FA",
+    "UDP", "POSTGRES", "SQLITE", "CSV", "EXCEL", "SERVICENOW", "SALESFORCE", "ORACLE_DB", "ORACLE_FA",
 })
 
 
@@ -113,7 +113,7 @@ def build_table_rows_query(
     elif norm == "EXCEL":
         table_label = table_name
         query = f"SELECT * FROM {_quote_ident(table_name)}"
-    elif is_oracle(norm) or norm in ("SQLITE", "SERVICENOW"):
+    elif is_oracle(norm) or norm in ("SQLITE", "SERVICENOW", "SALESFORCE"):
         table_label = table_name
         query = f"SELECT * FROM {table_name}"
     else:

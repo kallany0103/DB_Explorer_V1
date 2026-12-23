@@ -45,6 +45,7 @@ from db.inspection.schema_retrieval import (
     get_csv_schema,
     get_excel_schema,
     get_servicenow_schema,
+    get_salesforce_schema,
     get_postgres_available_schemas,
     get_oracle_available_schemas,
 )
@@ -138,6 +139,7 @@ __all__ = [
     "get_csv_schema",
     "get_excel_schema",
     "get_servicenow_schema",
+    "get_salesforce_schema",
     "get_postgres_available_schemas",
     "add_connection_type",
     "update_connection_group",

@@ -367,6 +367,31 @@ class ConnectionActions:
         worker.signals.error.connect(_on_sync_error)
         self.manager.thread_pool.start(worker)
 
+    def resync_salesforce_table(self, item_data, table_name):
+        """Asynchronously syncs/re-syncs a Salesforce SObject into local DuckDB cache."""
+        if not item_data or not table_name:
+            return
+        conn_data = item_data.get("conn_data")
+        if not conn_data:
+            return
+
+        self.manager.status.showMessage(f"Re-syncing '{table_name}' from Salesforce", 15000)
+        from workers.connection_workers import SalesforceSyncWorker
+        worker = SalesforceSyncWorker(conn_data, table_name)
+
+        def _on_sync_finished(res):
+            self.manager.status.showMessage(f"Successfully re-synced '{table_name}' into local cache!", 5000)
+            last_data = getattr(self.manager, "_last_salesforce_schema_data", None)
+            if last_data and hasattr(self.manager, "schema_loader"):
+                self.manager.schema_loader.populate_salesforce_schema(last_data)
+
+        def _on_sync_error(err):
+            self.manager.status.showMessage(f"Failed to re-sync '{table_name}': {err}", 8000)
+
+        worker.signals.finished.connect(_on_sync_finished)
+        worker.signals.error.connect(_on_sync_error)
+        self.manager.thread_pool.start(worker)
+
     def toggle_table_pin(self, item_data, table_name):
         """Toggles favorite pin for a table with instant in-place DOM update and visual loading feedback."""
         if not item_data or not table_name:
