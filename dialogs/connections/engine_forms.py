@@ -1147,6 +1147,66 @@ class ServiceNowEngineForm(BaseEngineForm):
             return False, str(e)
 
 
+class SalesforceEngineForm(BaseEngineForm):
+    """Configuration form for Salesforce PODs."""
+
+    code = "SALESFORCE"
+    title_text = "Salesforce"
+    subtitle_text = "SObjects via REST / Bulk API"
+    icon_path = "assets/salesforce.svg"
+
+    def setup_fields(self) -> None:
+        self.main_layout.addWidget(create_static_header("ORG & CREDENTIALS"))
+
+        self.server_form = QFormLayout()
+        self.server_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.server_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.server_form.setContentsMargins(0, 0, 0, 0)
+        self.server_form.setHorizontalSpacing(14)
+        self.server_form.setVerticalSpacing(8)
+
+        self.instance_url_input = QLineEdit()
+        self.instance_url_input.setMinimumWidth(0)
+        self.instance_url_input.setPlaceholderText("e.g. mycompany.my.salesforce.com or login")
+
+        self.user_input = QLineEdit()
+        self.user_input.setMinimumWidth(0)
+        self.user_input.setPlaceholderText("Salesforce username (email)")
+
+        self.password_input = PasswordBox()
+        self.password_input.setMinimumWidth(0)
+
+        self.token_input = PasswordBox()
+        self.token_input.setMinimumWidth(0)
+
+        self.server_form.addRow(make_field_label("Instance / Domain"), self.instance_url_input)
+        self.server_form.addRow(make_field_label("Username"), self.user_input)
+        self.server_form.addRow(make_field_label("Password"), self.password_input)
+        self.server_form.addRow(make_field_label("Security Token"), self.token_input)
+        self.main_layout.addLayout(self.server_form)
+
+    def get_connection_data(self) -> dict[str, Any]:
+        return {
+            "instance_url": self.instance_url_input.text().strip() or "login",
+            "user": self.user_input.text().strip(),
+            "password": self.password_input.text(),
+            "security_token": self.token_input.text().strip(),
+        }
+
+    def load_connection_data(self, data: dict[str, Any]) -> None:
+        self.instance_url_input.setText(str(data.get("instance_url") or ""))
+        self.user_input.setText(str(data.get("user") or data.get("username") or ""))
+        self.password_input.setText(str(data.get("password") or ""))
+        self.token_input.setText(str(data.get("security_token") or ""))
+
+    def validate(self) -> tuple[bool, str]:
+        if not self.user_input.text().strip():
+            return False, "Username is required."
+        if not self.password_input.text():
+            return False, "Password is required."
+        return True, ""
+
+
 class CSVEngineForm(BaseEngineForm):
     """Configuration form for CSV DataStore."""
 

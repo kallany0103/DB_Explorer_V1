@@ -29,6 +29,7 @@ from dialogs.connections.engine_forms import (
     PostgresEngineForm,
     SQLiteEngineForm,
     ServiceNowEngineForm,
+    SalesforceEngineForm,
     UDSEngineForm,
 )
 from dialogs.connections.launcher_widget import LauncherWidget
@@ -54,6 +55,7 @@ class UnifiedConnectionDialog(QDialog):
                 ("ORACLE", "ORACLE_DB"),
                 ("SQLITE", "SQLITE"),
                 ("SERVICENOW", "SERVICENOW"),
+                ("SALESFORCE", "SALESFORCE"),
                 ("EXCEL", "EXCEL"),
                 ("CSV", "CSV"),
                 ("UDP", "UDP"),
@@ -286,6 +288,7 @@ class UnifiedConnectionDialog(QDialog):
             "POSTGRES": PostgresEngineForm(),
             "SQLITE": SQLiteEngineForm(),
             "SERVICENOW": ServiceNowEngineForm(),
+            "SALESFORCE": SalesforceEngineForm(),
             "CSV": CSVEngineForm(),
             "EXCEL": ExcelEngineForm(),
             "UDP": UDSEngineForm(),

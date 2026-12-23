@@ -37,6 +37,7 @@ __all__ = [
     "create_postgres_connection",
     "get_pooled_oracle_connection",
     "create_servicenow_connection",
+    "create_salesforce_connection",
     "create_csv_connection",
     "create_excel_connection",
     "create_uds_connection",
@@ -362,6 +363,17 @@ def create_servicenow_connection(conn_data):
         return DuckDBManager.create_servicenow_session(conn_id, use_display_values=use_display)
     except Exception as e:
         logger.error(f"ServiceNow DuckDB connection error: {e}")
+        return None
+
+
+def create_salesforce_connection(conn_data):
+    """Establishes a connection to the local DuckDB database backing Salesforce."""
+    try:
+        conn_id = conn_data.get("id") or conn_data.get("connection_id") or "default"
+        from db.engines.duckdb_manager import DuckDBManager
+        return DuckDBManager.create_salesforce_session(conn_id)
+    except Exception as e:
+        logger.error(f"Salesforce DuckDB connection error: {e}")
         return None
 
 def _extract_flat_file_options(conn_data: dict[str, Any]) -> dict[str, Any]:

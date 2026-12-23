@@ -5,6 +5,7 @@ from db.db_connections import (
     create_postgres_connection,
     get_pooled_oracle_connection,
     create_servicenow_connection,
+    create_salesforce_connection,
     create_csv_connection,
     create_excel_connection,
     create_uds_connection,
@@ -89,6 +90,7 @@ from db.metadata.modifications import (
 csv_connection = create_csv_connection
 excel_connection = create_excel_connection
 servicenow_connection = create_servicenow_connection
+salesforce_connection = create_salesforce_connection
 postgres_connection = create_postgres_connection
 sqlite_connection = create_sqlite_connection
 oracle_connection = get_pooled_oracle_connection
@@ -99,6 +101,7 @@ __all__ = [
     "create_postgres_connection",
     "get_pooled_oracle_connection",
     "create_servicenow_connection",
+    "create_salesforce_connection",
     "create_csv_connection",
     "create_excel_connection",
     "get_pooled_postgres_connection",
@@ -192,6 +195,11 @@ __all__ = [
     "fetch_servicenow_columns",
     "sync_servicenow_table",
     "get_synced_tables",
+    "test_salesforce_connection",
+    "fetch_salesforce_tables",
+    "fetch_salesforce_columns",
+    "sync_salesforce_table",
+    "get_salesforce_synced_tables",
 ]
 
 _LAZY_MODULE_EXPORTS: dict[str, str] = {
@@ -201,6 +209,11 @@ _LAZY_MODULE_EXPORTS: dict[str, str] = {
     "fetch_servicenow_columns": "db.engines.servicenow_metadata",
     "sync_servicenow_table": "db.engines.servicenow_dlt",
     "get_synced_tables": "db.engines.servicenow_dlt",
+    "test_salesforce_connection": "db.engines.salesforce_metadata",
+    "fetch_salesforce_tables": "db.engines.salesforce_metadata",
+    "fetch_salesforce_columns": "db.engines.salesforce_metadata",
+    "sync_salesforce_table": "db.engines.salesforce_dlt",
+    "get_salesforce_synced_tables": "db.engines.salesforce_dlt",
     "enable_dbms_output": "db.engines.oracle_utils",
     "disable_dbms_output": "db.engines.oracle_utils",
     "fetch_dbms_output": "db.engines.oracle_utils",

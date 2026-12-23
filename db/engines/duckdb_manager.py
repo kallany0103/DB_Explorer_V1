@@ -302,6 +302,24 @@ class DuckDBManager:
                 return ThreadSafeConnectionProxy(_ServiceNowConnectionProxy(conn, "_sn_raw_vals"))
         return ThreadSafeConnectionProxy(conn)
 
+    @staticmethod
+    def get_salesforce_duckdb_path(conn_id: str | int) -> str:
+        """Returns the local DuckDB database path for a Salesforce connection."""
+        from db.db_connections import user_data_path
+        db_file = user_data_path(f"databases/salesforce_{conn_id}.duckdb")
+        Path(db_file).parent.mkdir(parents=True, exist_ok=True)
+        return str(Path(db_file).resolve())
+
+    @staticmethod
+    def create_salesforce_session(conn_id: str | int) -> duckdb.DuckDBPyConnection:
+        """Opens a read-only connection to the local persistent DuckDB database for Salesforce."""
+        db_path = DuckDBManager.get_salesforce_duckdb_path(conn_id)
+        if not os.path.exists(db_path):
+            init_conn = duckdb.connect(database=db_path)
+            init_conn.close()
+        conn = duckdb.connect(database=db_path, read_only=True)
+        return ThreadSafeConnectionProxy(conn)
+
     # ------------------------------------------------------------------
     # Unified Data Source (UDS) Embedded Workspace Management
     # ------------------------------------------------------------------
