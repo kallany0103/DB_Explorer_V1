@@ -1167,8 +1167,8 @@ class SalesforceEngineForm(BaseEngineForm):
 
         self.auth_method_combo = QComboBox()
         self.auth_method_combo.addItems([
-            "Username & Password",
             "OAuth 2.0 (Client Credentials)",
+            "Username & Password",
         ])
         self.auth_method_combo.currentIndexChanged.connect(self._on_auth_method_changed)
 
@@ -1204,7 +1204,7 @@ class SalesforceEngineForm(BaseEngineForm):
         self._on_auth_method_changed(0)
 
     def _on_auth_method_changed(self, index: int) -> None:
-        is_oauth = index == 1
+        is_oauth = index == 0
         for widget in (self.user_input, self.password_input, self.token_input):
             widget.setVisible(not is_oauth)
             lbl = self.server_form.labelForField(widget)
@@ -1218,7 +1218,7 @@ class SalesforceEngineForm(BaseEngineForm):
 
     def get_data(self) -> dict[str, Any]:
         data = super().get_data()
-        is_oauth = self.auth_method_combo.currentIndex() == 1
+        is_oauth = self.auth_method_combo.currentIndex() == 0
         instance_url = self.instance_url_input.text().strip() or "login"
         user = "" if is_oauth else self.user_input.text().strip()
         password = "" if is_oauth else self.password_input.text()
@@ -1268,8 +1268,8 @@ class SalesforceEngineForm(BaseEngineForm):
         auth_type = data.get("auth_type") or cfg.get("auth_type") or extra.get("auth_type") or ""
 
         is_oauth = auth_type == "oauth_client_credentials" or bool(client_id and client_secret and not username)
-        self.auth_method_combo.setCurrentIndex(1 if is_oauth else 0)
-        self._on_auth_method_changed(1 if is_oauth else 0)
+        self.auth_method_combo.setCurrentIndex(0 if is_oauth else 1)
+        self._on_auth_method_changed(0 if is_oauth else 1)
 
         self.instance_url_input.setText(str(instance_url))
         self.user_input.setText(str(username))
@@ -1279,7 +1279,7 @@ class SalesforceEngineForm(BaseEngineForm):
         self.client_secret_input.setText(str(client_secret))
 
     def validate(self) -> tuple[bool, str]:
-        if self.auth_method_combo.currentIndex() == 1:
+        if self.auth_method_combo.currentIndex() == 0:
             if not self.client_id_input.text().strip():
                 return False, "Consumer Key is required."
             if not self.client_secret_input.text():
