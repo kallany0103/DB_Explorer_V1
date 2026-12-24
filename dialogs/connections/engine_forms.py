@@ -1294,7 +1294,7 @@ class SalesforceEngineForm(BaseEngineForm):
     def test_connection(self) -> tuple[bool, str]:
         try:
             from db.engines.salesforce_metadata import test_salesforce_connection
-            is_oauth = self.auth_method_combo.currentIndex() == 1
+            is_oauth = self.auth_method_combo.currentIndex() == 0
             return test_salesforce_connection(
                 instance_url=self.instance_url_input.text().strip() or "login",
                 username="" if is_oauth else self.user_input.text().strip(),
