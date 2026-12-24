@@ -1,4 +1,4 @@
-from PySide6.QtGui import QPalette, QColor, QFont
+from PySide6.QtGui import QPalette, QColor, QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication, QToolTip
 import os
 import json
@@ -35,13 +35,24 @@ def get_saved_theme():
             pass
     return "Grey (Default)"
 
+def _resolve_font_family(candidates: tuple[str, ...]) -> str:
+    """Return the first installed font family from *candidates*, falling back to 'Segoe UI'."""
+    installed = set(QFontDatabase.families())
+    for family in candidates:
+        if family in installed:
+            return family
+    return "Segoe UI"
+
+
 def setup_theme(app: QApplication, theme_name=None):
     """
     Applies the global theme, palette, and enforces the 'Fusion' style
     to ensure consistent rendering across Windows 10, Windows 11, and other OSes.
     """
     app.setStyle("Fusion")
-    app.setFont(QFont("Segoe UI Variable", 9))
+    ui_font = _resolve_font_family(("Segoe UI Variable", "Segoe UI"))
+    sidebar_font = _resolve_font_family(("Inter", "Segoe UI Variable", "Segoe UI"))
+    app.setFont(QFont(ui_font, 9))
     
     if theme_name is None:
         theme_name = get_saved_theme()
@@ -83,6 +94,21 @@ def setup_theme(app: QApplication, theme_name=None):
     if os.path.exists(style_path):
         with open(style_path, "r", encoding="utf-8") as f:
             qss = f.read()
+
+        # Resolve font-family lists to a single installed family so Qt on Windows 10
+        # does not mis-resolve missing fonts (Inter / Segoe UI Variable) to a symbol font.
+        qss = qss.replace(
+            'font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;',
+            f'font-family: "{sidebar_font}", sans-serif;',
+        )
+        qss = qss.replace(
+            'font-family: "Segoe UI Variable", "Segoe UI", sans-serif;',
+            f'font-family: "{ui_font}", sans-serif;',
+        )
+        qss = qss.replace(
+            'font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;',
+            f'font-family: "{ui_font}", sans-serif;',
+        )
             
         if theme_name == "Light Blue":
             qss = qss.replace("#9FA6AF", "#859FB3")
