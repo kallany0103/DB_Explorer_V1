@@ -139,6 +139,8 @@ binaries = []
 hiddenimports = [
     'xlsxwriter',
     'sqlglot',
+    'sqlparse',
+    'simple_salesforce',
     'keyring.backends.Windows',
     'PySide6.QtSvg',
 ]
