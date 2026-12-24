@@ -1,6 +1,7 @@
 import os
 import sqlite3 as sqlite
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait as futures_wait
 
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 from db.db_connections import DB_FILE
@@ -672,28 +673,33 @@ def _fetch_live_pg_objects(ds: dict) -> list[tuple[str, str, str]]:
             pass
 
 
-def _resolve_selected_view_keys(ds: dict, source_type: str) -> set[tuple[str, str]]:
-    """Return {(schema_lower, name_lower)} for views in a live Postgres/Oracle UDS source."""
+def _resolve_selected_view_keys(ds: dict, source_type: str) -> tuple[set[tuple[str, str]], bool | None, str | None]:
+    """Return ({(schema_lower, name_lower)}, connected_ok, error_msg) for views in a live Postgres/Oracle source."""
     try:
         if source_type == "POSTGRES":
-            return {
+            objs = _fetch_live_pg_objects(ds)
+            view_keys = {
                 (sch.lower(), name.lower())
-                for sch, name, obj_type in _fetch_live_pg_objects(ds)
+                for sch, name, obj_type in objs
                 if obj_type == "VIEW"
             }
+            return view_keys, True, None
         if source_type in ("ORACLE", "ORACLE_DB"):
             from db.engines.duckdb_manager import DuckDBManager
 
-            ora_objs = DuckDBManager.list_uds_oracle_objects(ds, hide_sys=False)
-            return {
+            ds_opts = DuckDBManager._parse_source_options(ds)
+            hide_sys = bool(ds_opts.get("hide_system_schemas", True))
+            ora_objs = DuckDBManager.list_uds_oracle_objects(ds, hide_sys=hide_sys)
+            view_keys = {
                 (sch.lower(), obj["name"].lower())
                 for sch, tbls in ora_objs.items()
                 for obj in tbls
                 if (obj.get("type") or "").upper() == "VIEW"
             }
-    except Exception:
-        pass
-    return set()
+            return view_keys, True, None
+    except Exception as exc:
+        return set(), False, str(exc)
+    return set(), None, None
 
 
 def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
@@ -714,11 +720,12 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
             isinstance(item, dict) and not (item.get("type") or item.get("table_type"))
             for item in selected
         )
-        view_keys = (
-            _resolve_selected_view_keys(ds, source_type)
-            if needs_type_lookup and source_type in ("POSTGRES", "ORACLE", "ORACLE_DB")
-            else set()
-        )
+        lookup_ok: bool | None = None
+        lookup_err: str | None = None
+        if needs_type_lookup and source_type in ("POSTGRES", "ORACLE", "ORACLE_DB"):
+            view_keys, lookup_ok, lookup_err = _resolve_selected_view_keys(ds, source_type)
+        else:
+            view_keys = set()
         for item in selected:
             if not isinstance(item, dict):
                 continue
@@ -740,7 +747,10 @@ def _load_single_uds_source_entry(conn_data: dict, ds: dict) -> dict:
                 t_type = "TABLE"
             schemas_map.setdefault(sch_name, []).append({"name": tbl_name, "type": t_type})
             foreign_tables.append({"table_name": tbl_name, "schema_name": sch_name, "table_type": t_type})
-        ok, msg, _ms = db.test_data_source_connection(ds)
+        if lookup_ok is not None:
+            ok, msg = lookup_ok, lookup_err
+        else:
+            ok, msg, _ms = db.test_data_source_connection(ds)
         ds["is_healthy"] = bool(ok)
         ds["health_error"] = None if ok else msg
         ds["mode_label"] = "Local File" if source_type == "SQLITE" else "Live"
@@ -840,6 +850,19 @@ class UDSSingleDataSourceWorker(QRunnable):
                 pass
 
 
+_UDS_SOURCE_TIMEOUT_SEC = 30.0
+_UDS_POLL_INTERVAL_SEC = 0.2
+
+
+def _make_failed_uds_entry(ds: dict, error_msg: str) -> dict:
+    """Build an unhealthy placeholder entry when a live UDS source fails or times out."""
+    ds_copy = dict(ds)
+    ds_copy["is_healthy"] = False
+    ds_copy["health_error"] = error_msg
+    ds_copy["mode_label"] = "Error"
+    return {"ds_data": ds_copy, "schemas": {}, "foreign_tables": []}
+
+
 class UDSSchemaWorker(QRunnable):
     """Fetches all data sources, schemas, tables, and unified views for a UDS workspace off the GUI thread."""
 
@@ -872,33 +895,52 @@ class UDSSchemaWorker(QRunnable):
                 pool = ThreadPoolExecutor(max_workers=min(4, len(live_sources)))
                 try:
                     futures = {pool.submit(_load_single_uds_source_entry, self.conn_data, ds): ds for ds in live_sources}
-                    for fut in as_completed(futures):
+                    pending = set(futures.keys())
+                    deadline = time.monotonic() + _UDS_SOURCE_TIMEOUT_SEC
+                    while pending:
                         if self._canceled:
-                            pool.shutdown(wait=False, cancel_futures=True)
                             return
-                        ds = futures[fut]
-                        try:
-                            entry = fut.result(timeout=30)
-                        except Exception as ds_exc:
-                            ds_copy = dict(ds)
-                            ds_copy["is_healthy"] = False
-                            ds_copy["health_error"] = f"Timed out or failed: {ds_exc}"
-                            ds_copy["mode_label"] = "Error"
-                            entry = {
-                                "ds_data": ds_copy,
-                                "schemas": {},
-                                "foreign_tables": [],
-                            }
-                        entries_by_id[id(ds)] = entry
-                        try:
-                            self.signals.source_loaded.emit({
-                                "conn_data": self.conn_data,
-                                "entry": entry,
-                            })
-                        except RuntimeError:
-                            pass
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            for fut in pending:
+                                ds = futures[fut]
+                                fut.cancel()
+                                entry = _make_failed_uds_entry(
+                                    ds,
+                                    f"Timed out after {int(_UDS_SOURCE_TIMEOUT_SEC)}s while connecting.",
+                                )
+                                entries_by_id[id(ds)] = entry
+                                try:
+                                    self.signals.source_loaded.emit({
+                                        "conn_data": self.conn_data,
+                                        "entry": entry,
+                                    })
+                                except RuntimeError:
+                                    pass
+                            break
+                        done, pending = futures_wait(
+                            pending,
+                            timeout=min(_UDS_POLL_INTERVAL_SEC, remaining),
+                            return_when=FIRST_COMPLETED,
+                        )
+                        for fut in done:
+                            if self._canceled:
+                                return
+                            ds = futures[fut]
+                            try:
+                                entry = fut.result()
+                            except Exception as ds_exc:
+                                entry = _make_failed_uds_entry(ds, f"Timed out or failed: {ds_exc}")
+                            entries_by_id[id(ds)] = entry
+                            try:
+                                self.signals.source_loaded.emit({
+                                    "conn_data": self.conn_data,
+                                    "entry": entry,
+                                })
+                            except RuntimeError:
+                                pass
                 finally:
-                    pool.shutdown(wait=not self._canceled, cancel_futures=self._canceled)
+                    pool.shutdown(wait=False, cancel_futures=True)
 
             unified_views = []
             seen_uv: set[tuple[str, str]] = set()

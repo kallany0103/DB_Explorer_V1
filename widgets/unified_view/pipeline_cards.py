@@ -6,10 +6,11 @@ import os
 import uuid
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QComboBox,
     QFrame,
@@ -769,11 +770,10 @@ class PreviewAndSqlCard(_CollapsibleCard):
         self.run_preview_btn.setIconSize(QSize(14, 14))
         self.run_preview_btn.setIcon(get_icon("mdi.play", color="#ffffff"))
         self.run_preview_btn.ensurePolished()
-        idle_w = self.run_preview_btn.sizeHint().width()
-        self.run_preview_btn.setText("Running...")
-        loading_w = self.run_preview_btn.sizeHint().width()
-        self.run_preview_btn.setText("Run Preview")
-        self.run_preview_btn.setFixedWidth(max(idle_w, loading_w))
+        fm = self.run_preview_btn.fontMetrics()
+        text_w = max(fm.horizontalAdvance("Run Preview"), fm.horizontalAdvance("Running..."))
+        # Account for icon (14px) + gap + QSS horizontal padding (14px * 2) + border
+        self.run_preview_btn.setFixedWidth(text_w + 56)
         self.run_preview_btn.clicked.connect(self._on_run_preview_clicked)
         self.header_actions.addWidget(self.run_preview_btn)
 
@@ -806,7 +806,7 @@ class PreviewAndSqlCard(_CollapsibleCard):
         s_lay.setSpacing(4)
         self.sql_editor = QPlainTextEdit()
         self.sql_editor.setObjectName("uvSqlEditor")
-        self.sql_editor.setPlaceholderText("Add tables on the left or write a custom DuckDB SELECT query...")
+        self.sql_editor.setPlaceholderText("Add tables on the left or write a custom SQL SELECT query...")
         self.sql_editor.textChanged.connect(self._on_sql_changed)
         s_lay.addWidget(self.sql_editor, 1)
 
@@ -817,10 +817,37 @@ class PreviewAndSqlCard(_CollapsibleCard):
         self.reset_sql_btn.clicked.connect(self.reset_sql_requested.emit)
         reset_row.addWidget(self.reset_sql_btn)
         reset_row.addStretch()
+
+        self.copy_sql_btn = QPushButton("Copy SQL")
+        self.copy_sql_btn.setObjectName("uvToolbarBtn")
+        self.copy_sql_btn.setIconSize(QSize(14, 14))
+        self.copy_sql_btn.setIcon(get_icon("mdi.content-copy", color="#374151"))
+        self.copy_sql_btn.setToolTip("Copy SQL to clipboard")
+        self.copy_sql_btn.ensurePolished()
+        copy_fm = self.copy_sql_btn.fontMetrics()
+        copy_text_w = max(copy_fm.horizontalAdvance("Copy SQL"), copy_fm.horizontalAdvance("Copied"))
+        self.copy_sql_btn.setFixedWidth(copy_text_w + 48)
+        self.copy_sql_btn.clicked.connect(self._on_copy_sql_clicked)
+        reset_row.addWidget(self.copy_sql_btn)
         s_lay.addLayout(reset_row)
         self.stack.addWidget(s_page)
 
         self.body_layout.addWidget(self.stack, 1)
+
+    def _on_copy_sql_clicked(self) -> None:
+        sql_text = self.get_sql()
+        if not sql_text:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(sql_text)
+        self.copy_sql_btn.setText("Copied")
+        self.copy_sql_btn.setIcon(get_icon("mdi.check", color="#16a34a"))
+        QTimer.singleShot(1500, self._reset_copy_sql_button)
+
+    def _reset_copy_sql_button(self) -> None:
+        self.copy_sql_btn.setText("Copy SQL")
+        self.copy_sql_btn.setIcon(get_icon("mdi.content-copy", color="#374151"))
 
     def _on_mode_btn_clicked(self) -> None:
         if self.is_collapsed:

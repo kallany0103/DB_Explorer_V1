@@ -719,7 +719,7 @@ class SchemaLoader:
                 if is_fav:
                     tip_lines.append("In Favorites")
                 if is_cached:
-                    tip_lines.append("Cached locally in DuckDB (Fast offline queries)")
+                    tip_lines.append("Cached locally for fast offline queries")
 
                 node = _SchemaNode(
                     text=t_name,

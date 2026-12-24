@@ -13,6 +13,7 @@ import db
 from db.catalog import pg_queries
 from db.inspection.query_builders import (
     build_create_unified_view_sql,
+    build_drop_unified_object_sql,
     build_unified_view_preview_sql,
 )
 from db.connection_pool import invalidate_uds_pool
@@ -247,7 +248,11 @@ class UnifiedViewValidateWorker(QRunnable):
             conn_id = self.conn_data.get("id")
             raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
             sources_to_mount = _filter_referenced_sources(raw_sources, self.select_sql) or raw_sources
-            uds_conn = db.create_uds_connection(self.conn_data, data_sources=sources_to_mount)
+            uds_conn = db.create_uds_connection(
+                self.conn_data,
+                data_sources=sources_to_mount,
+                query=self.select_sql,
+            )
             columns = DuckDBManager.validate_unified_view_sql(uds_conn, self.select_sql)
             self.signals.finished.emit({"columns": columns})
         except Exception as exc:
@@ -279,7 +284,11 @@ class UnifiedViewPreviewWorker(QRunnable):
             conn_id = self.conn_data.get("id")
             raw_sources = db.get_data_sources_by_connection(conn_id) if conn_id else []
             sources_to_mount = _filter_referenced_sources(raw_sources, cleaned) or raw_sources
-            uds_conn = db.create_uds_connection(self.conn_data, data_sources=sources_to_mount)
+            uds_conn = db.create_uds_connection(
+                self.conn_data,
+                data_sources=sources_to_mount,
+                query=cleaned,
+            )
 
             t0 = time.perf_counter()
             cursor = uds_conn.execute(build_unified_view_preview_sql(cleaned, self.limit))
@@ -328,6 +337,8 @@ class UnifiedViewSaveWorker(QRunnable):
         schema_name: str,
         select_sql: str,
         is_cached: bool = False,
+        original_view_name: str | None = None,
+        original_schema_name: str | None = None,
     ) -> None:
         super().__init__()
         self.conn_data = dict(conn_data or {})
@@ -335,6 +346,8 @@ class UnifiedViewSaveWorker(QRunnable):
         self.schema_name = schema_name
         self.select_sql = select_sql
         self.is_cached = is_cached
+        self.original_view_name = (original_view_name or "").strip() or None
+        self.original_schema_name = (original_schema_name or "").strip() or None
         self.signals = UnifiedViewWorkerSignals()
 
     def run(self) -> None:
@@ -361,6 +374,7 @@ class UnifiedViewSaveWorker(QRunnable):
                 uds_conn = db.create_uds_connection(
                     session_cfg,
                     data_sources=sources_to_mount or raw_sources,
+                    query=self.select_sql,
                 )
                 DuckDBManager.validate_unified_view_sql(uds_conn, self.select_sql)
                 if not conn_id:
@@ -378,6 +392,14 @@ class UnifiedViewSaveWorker(QRunnable):
                     select_sql=self.select_sql,
                     is_cached=False,
                 )
+                old_name = self.original_view_name
+                old_schema = self.original_schema_name or self.schema_name
+                if old_name and (
+                    old_name.lower() != self.view_name.strip().lower()
+                    or old_schema.lower() != self.schema_name.strip().lower()
+                ):
+                    db.delete_unified_view(conn_id, old_name, old_schema)
+                    uds_conn.execute(build_drop_unified_object_sql(old_schema, old_name, is_table=False))
                 ddl = build_create_unified_view_sql(self.schema_name, self.view_name, self.select_sql)
 
             self.signals.finished.emit({

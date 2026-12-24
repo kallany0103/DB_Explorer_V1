@@ -798,6 +798,7 @@ def invalidate_uds_pool(conn_id: Any = None) -> bool:
 def get_pooled_uds_session(
     conn_data: Dict[str, Any],
     data_sources: list[Dict[str, Any]] | None = None,
+    query: str | None = None,
 ) -> Tuple[Any, Dict[str, Dict[str, Any]]]:
     """Borrow a pooled UDS DuckDB session for *conn_data*, mounting any missing sources."""
     from db.engines.duckdb_manager import DuckDBManager
@@ -811,7 +812,7 @@ def get_pooled_uds_session(
             data_sources = (conn_data or {}).get("usf_data_sources") or []
 
     if not conn_id:
-        return DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
+        return DuckDBManager.create_uds_session(conn_data, data_sources=data_sources, query=query)
 
     needed_oracle_ext = DuckDBManager.resolve_uds_oracle_extension(data_sources)
     conn_lock = _get_uds_conn_lock(conn_id)
@@ -881,9 +882,17 @@ def get_pooled_uds_session(
                 "failed": failed,
                 "sn_verified": sn_verified,
                 "oracle_ext": needed_oracle_ext,
+                "replayed_views": {},
             }
             with _uds_pools_lock:
                 _uds_session_pools[conn_id] = entry
+            if query:
+                DuckDBManager._replay_virtual_views(
+                    proxy,
+                    conn_id,
+                    query=query,
+                    replayed=entry["replayed_views"],
+                )
         else:
             proxy = entry["proxy"]
             failed_map = entry.setdefault("failed", {})
@@ -931,6 +940,13 @@ def get_pooled_uds_session(
                         failed_map[alias] = (sig, now, st)
                 else:
                     statuses[alias] = {"ok": True, "error": None, "mode": "Pooled", "latency_ms": 0.0}
+            if query:
+                DuckDBManager._replay_virtual_views(
+                    proxy,
+                    conn_id,
+                    query=query,
+                    replayed=entry.setdefault("replayed_views", {}),
+                )
 
         return PooledUDSConnection(proxy, conn_id, tuple(sn_aliases)), statuses
 

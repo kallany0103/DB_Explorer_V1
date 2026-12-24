@@ -5,10 +5,12 @@ import logging
 import re
 import shutil
 import threading
+from functools import lru_cache
 from typing import Any
 import sqlglot
 from sqlglot import expressions as sqlglot_exp
 import sqlparse
+from psycopg2.extensions import STATUS_READY as _PG_STATUS_READY
 from PySide6.QtCore import QRunnable, QThread, Signal
 import db
 from ui.feature_flags import import_feature_symbol
@@ -36,6 +38,29 @@ get_synced_tables = import_feature_symbol("connector_servicenow", "db.engines.se
 sync_servicenow_table = import_feature_symbol("connector_servicenow", "db.engines.servicenow_dlt", "sync_servicenow_table")
 
 logger = logging.getLogger(__name__)
+
+_PG_SESSION_MUTATING_RE = re.compile(
+    r"^(?:set|reset|discard|listen|unlisten|prepare|deallocate|begin|start\s+transaction|create\s+(?:temp|temporary)\b)\b",
+    re.IGNORECASE,
+)
+_SN_OFFLINE_ERR_RE = re.compile(
+    r"(?:\bhttp\s+500\b|\bstatus[_\s]*(?:code)?\s*[:=]?\s*500\b|\b500\s+(?:server\s+error|internal)\b|\bsnow_adc\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_pg_session_mutating_query(query: str) -> bool:
+    """Return True when any statement in *query* may alter session-level PostgreSQL state."""
+    cleaned = strip_sql_comments(query or "").strip().rstrip(";")
+    if not cleaned:
+        return False
+    if ";" not in cleaned:
+        return bool(_PG_SESSION_MUTATING_RE.match(cleaned))
+    return any(
+        _PG_SESSION_MUTATING_RE.match(part)
+        for stmt in sqlparse.split(cleaned)
+        if (part := stmt.strip())
+    )
 
 
 def _fetch_cursor_rows(cursor, cancel_check=None, chunk_size: int = 1000) -> list:
@@ -118,7 +143,7 @@ def _ensure_servicenow_tables_synced(
                 err_str = str(sync_err).strip()
                 first_line = err_str.split("\n")[0][:150]
                 logger.warning("ServiceNow auto-sync notice for %s: %s", tbl_name, first_line)
-                if "500" in err_str or "snow_adc" in err_str:
+                if _SN_OFFLINE_ERR_RE.search(err_str):
                     inst = conn_data.get("instance_url", "")
                     raise ConnectionError(
                         f"ServiceNow instance {inst} is currently offline or hibernating. "
@@ -250,34 +275,41 @@ def _sync_uds_servicenow_sources(conn_data: dict, query: str) -> None:
         for ds in sn_sources
     }
 
-    refs: list[tuple[str, str, str]] = []
-    try:
-        parsed = sqlglot.parse(cleaned, read="duckdb")
-        cte_names = {
-            cte.alias_or_name.lower()
-            for tree in parsed
-            if tree is not None
-            for cte in tree.find_all(sqlglot_exp.CTE)
-            if cte.alias_or_name
-        }
-        for tree in parsed:
-            if tree is None:
-                continue
-            for tbl in tree.find_all(sqlglot_exp.Table):
-                cat = (tbl.catalog or "").strip().lower()
-                sch = (tbl.db or "").strip().lower()
-                name = (tbl.name or "").strip().lower()
-                if not name or sch == "information_schema" or name in cte_names or name.startswith("information_schema"):
-                    continue
-                refs.append((cat, sch, name))
-    except Exception:
-        pass
-
+    refs: list[tuple[str, str, str]] = list(DuckDBManager._query_table_refs(cleaned))
     if not refs:
         return
 
+    virtual_views: list[dict[str, Any]] = []
+    if conn_id:
+        try:
+            virtual_views = db.get_unified_views_by_connection(conn_id) or []
+        except Exception:
+            virtual_views = []
+
+    view_keys = {
+        (
+            str(uv.get("schema_name") or "main").strip().lower(),
+            str(uv.get("view_name") or "").strip().lower(),
+        )
+        for uv in virtual_views
+        if uv.get("view_name")
+    }
+    referenced_views = (
+        DuckDBManager._find_referenced_unified_views(cleaned, virtual_views)
+        if virtual_views
+        else []
+    )
+    for uv in referenced_views:
+        v_sql = uv.get("select_sql") or ""
+        if v_sql:
+            refs.extend(DuckDBManager._query_table_refs(v_sql))
+
     tables_by_ds: dict[int, tuple[dict, list[str]]] = {}
     for cat, sch, name in refs:
+        if not name or sch == "information_schema" or name.startswith("information_schema"):
+            continue
+        if not cat and (sch or "main", name) in view_keys:
+            continue
         target_ds = None
         if cat and cat in by_alias:
             target_ds = by_alias[cat]
@@ -308,22 +340,10 @@ def _uds_alias(ds: dict) -> str:
     ).lower()
 
 
-def _resolve_uds_sources_for_query(conn_data: dict, query: str) -> list[dict] | None:
-    """Return only UDS sources referenced by *query*, or None to mount all sources."""
-    if DuckDBManager is None:
-        return None
-    cleaned = strip_sql_comments(query or "").strip()
-    if not cleaned:
-        return None
-    if re.match(r"^(?:attach|detach|use|show|pragma|describe)\b", cleaned, re.IGNORECASE):
-        return None
-
-    conn_id = conn_data.get("id")
-    all_sources = db.get_data_sources_by_connection(conn_id) if conn_id else (conn_data.get("usf_data_sources") or [])
-    if not all_sources:
-        return None
-
-    by_alias = {_uds_alias(ds): ds for ds in all_sources}
+@lru_cache(maxsize=64)
+def _resolve_uds_aliases_cached(cleaned: str, aliases: tuple[str, ...]) -> tuple[str, ...] | None:
+    """Resolve UDS source aliases referenced by a cleaned query (cached parse result)."""
+    alias_set = set(aliases)
     try:
         parsed = sqlglot.parse(cleaned, read="duckdb")
     except Exception:
@@ -347,7 +367,7 @@ def _resolve_uds_sources_for_query(conn_data: dict, query: str) -> list[dict] | 
             cat = strip_identifier_quotes(tbl.catalog or "").strip().lower()
             sch = strip_identifier_quotes(tbl.db or "").strip().lower()
             name = strip_identifier_quotes(tbl.name or "").strip().lower()
-            if not name or name in cte_names:
+            if not name or (not cat and not sch and name in cte_names):
                 continue
             if (
                 cat == "information_schema"
@@ -358,21 +378,83 @@ def _resolve_uds_sources_for_query(conn_data: dict, query: str) -> list[dict] | 
             if cat in ("uds_views", "main") or (not cat and sch in ("uds_views", "main")):
                 return None
             if cat:
-                if cat in by_alias:
+                if cat in alias_set:
                     matched_aliases.add(cat)
                 else:
                     return None
             elif sch:
-                if sch in by_alias:
+                if sch in alias_set:
                     matched_aliases.add(sch)
                 else:
                     return None
-            elif len(all_sources) == 1:
-                matched_aliases.add(_uds_alias(all_sources[0]))
+            elif len(aliases) == 1:
+                matched_aliases.add(aliases[0])
             else:
                 return None
 
-    return [ds for ds in all_sources if _uds_alias(ds) in matched_aliases]
+    return tuple(alias for alias in aliases if alias in matched_aliases)
+
+
+def _resolve_uds_sources_for_query(conn_data: dict, query: str) -> list[dict] | None:
+    """Return only UDS sources referenced by *query*, or None to mount all sources."""
+    if DuckDBManager is None:
+        return None
+    cleaned = strip_sql_comments(query or "").strip()
+    if not cleaned:
+        return None
+    if re.match(r"^(?:attach|detach|use|show|pragma|describe)\b", cleaned, re.IGNORECASE):
+        return None
+
+    conn_id = conn_data.get("id")
+    all_sources = db.get_data_sources_by_connection(conn_id) if conn_id else (conn_data.get("usf_data_sources") or [])
+    if not all_sources:
+        return None
+
+    aliases = tuple(_uds_alias(ds) for ds in all_sources)
+    matched_aliases = _resolve_uds_aliases_cached(cleaned, aliases)
+    if matched_aliases is None:
+        return None
+    matched_set = set(matched_aliases)
+    return [ds for ds in all_sources if _uds_alias(ds) in matched_set]
+
+
+@lru_cache(maxsize=64)
+def _prepare_single_uds_source_sql(cleaned: str, alias: str, dialect: str) -> str | None:
+    """Strip the UDS catalog alias from a single-source SELECT and emit source-dialect SQL."""
+    try:
+        parsed = sqlglot.parse(cleaned, read="duckdb")
+    except Exception:
+        return None
+    if len(parsed) != 1 or not isinstance(parsed[0], (sqlglot_exp.Select, sqlglot_exp.Union)):
+        return None
+
+    tree = parsed[0]
+    for fn in tree.find_all(sqlglot_exp.Anonymous):
+        fname = (fn.name or "").strip().lower()
+        if fname == "postgres_query" or fname.startswith(("duckdb_", "read_")):
+            return None
+
+    cte_names = {
+        strip_identifier_quotes(cte.alias_or_name).lower()
+        for cte in tree.find_all(sqlglot_exp.CTE)
+        if cte.alias_or_name
+    }
+    for tbl in tree.find_all(sqlglot_exp.Table):
+        name = strip_identifier_quotes(tbl.name or "").strip().lower()
+        if not name:
+            return None
+        cat = strip_identifier_quotes(tbl.catalog or "").strip().lower()
+        sch = strip_identifier_quotes(tbl.db or "").strip().lower()
+        if not cat and not sch and name in cte_names:
+            continue
+        if cat == alias:
+            tbl.set("catalog", None)
+        elif not cat and sch == alias:
+            tbl.set("db", None)
+        else:
+            return None
+
+    return tree.sql(dialect=dialect)
 
 
 def _rewrite_single_pg_uds_query(query: str, target_sources: list[dict] | None) -> str | None:
@@ -388,38 +470,257 @@ def _rewrite_single_pg_uds_query(query: str, target_sources: list[dict] | None) 
     cleaned = strip_sql_comments(query or "").strip().rstrip(";")
     if not cleaned:
         return None
+    alias = _uds_alias(ds)
+    pg_sql = _prepare_single_uds_source_sql(cleaned, alias, "postgres")
+    if not pg_sql:
+        return None
+    return build_postgres_query_wrapper(alias, pg_sql)
+
+
+def _split_where_conjuncts(expr: sqlglot_exp.Expression) -> list[sqlglot_exp.Expression]:
+    """Flatten top-level AND expressions into individual predicate conjuncts."""
+    if isinstance(expr, sqlglot_exp.And):
+        return _split_where_conjuncts(expr.left) + _split_where_conjuncts(expr.right)
+    return [expr]
+
+
+def _is_safe_pg_pushdown_expr(expr: sqlglot_exp.Expression, table_alias: str) -> bool:
+    """Return True when *expr* can safely be pushed down to a single Postgres table."""
+    cols = list(expr.find_all(sqlglot_exp.Column))
+    if not cols:
+        return False
+    for col in cols:
+        if strip_identifier_quotes(col.table or "").lower() != table_alias:
+            return False
+    for bad_type in (sqlglot_exp.Subquery, sqlglot_exp.Anonymous, sqlglot_exp.Parameter, sqlglot_exp.Placeholder):
+        if next(expr.find_all(bad_type), None) is not None:
+            return False
+    return True
+
+
+def _collect_uds_join_entries(
+    tree: sqlglot_exp.Select,
+) -> tuple[list[tuple[sqlglot_exp.Expression, sqlglot_exp.Table, bool]], dict[str, int]] | None:
+    """Extract (owner_clause, table, is_nullable) entries and effective alias counts."""
+    from_clause = tree.args.get("from_")
+    if from_clause is None or not isinstance(from_clause.this, sqlglot_exp.Table):
+        return None
+
+    joins = list(tree.args.get("joins") or [])
+    base_nullable = any((j.side or "").upper() in ("RIGHT", "FULL") for j in joins)
+    entries: list[tuple[sqlglot_exp.Expression, sqlglot_exp.Table, bool]] = [
+        (from_clause, from_clause.this, base_nullable)
+    ]
+    for join in joins:
+        if not isinstance(join.this, sqlglot_exp.Table):
+            return None
+        entries.append((join, join.this, (join.side or "").upper() in ("LEFT", "FULL")))
+
+    alias_counts: dict[str, int] = {}
+    for _, tbl, _ in entries:
+        eff = strip_identifier_quotes(tbl.alias_or_name or "").lower()
+        if not eff:
+            return None
+        alias_counts[eff] = alias_counts.get(eff, 0) + 1
+    return entries, alias_counts
+
+
+def _collect_pruned_columns_by_alias(
+    tree: sqlglot_exp.Select,
+    conjuncts: list[sqlglot_exp.Expression],
+    pushed_indices: set[int],
+) -> tuple[bool, dict[str, list[str]]]:
+    """Return (can_prune, columns_by_table_alias) excluding already-pushed predicates."""
+    if next(tree.find_all(sqlglot_exp.Star), None) is not None:
+        return False, {}
+    all_cols = list(tree.find_all(sqlglot_exp.Column))
+    if not all_cols or not all(bool(col.table) for col in all_cols):
+        return False, {}
+    pushed_col_ids = {
+        id(col)
+        for idx in pushed_indices
+        for col in conjuncts[idx].find_all(sqlglot_exp.Column)
+    }
+    cols_by_alias: dict[str, list[str]] = {}
+    for col in all_cols:
+        if id(col) in pushed_col_ids:
+            continue
+        t_alias = strip_identifier_quotes(col.table or "").lower()
+        c_name = strip_identifier_quotes(col.name or "")
+        if not c_name:
+            continue
+        bucket = cols_by_alias.setdefault(t_alias, [])
+        if c_name not in bucket:
+            bucket.append(c_name)
+    return True, cols_by_alias
+
+
+def _build_pg_pushdown_replacement(
+    tbl: sqlglot_exp.Table,
+    pg_alias: str,
+    eff_alias: str,
+    inner_tbl: sqlglot_exp.Table,
+    table_conjuncts: list[sqlglot_exp.Expression],
+    proj_cols: list[str] | None,
+) -> sqlglot_exp.Alias:
+    """Build a ``postgres_query(alias, sql) AS table_alias`` AST node."""
+    inner_select = sqlglot_exp.Select(
+        expressions=[sqlglot_exp.column(c, quoted=True) for c in proj_cols]
+        if proj_cols
+        else [sqlglot_exp.Star()],
+    ).from_(inner_tbl)
+    combined = table_conjuncts[0]
+    for extra in table_conjuncts[1:]:
+        combined = sqlglot_exp.and_(combined, extra)
+    pg_sql = inner_select.where(combined).sql(dialect="postgres")
+    func_call = sqlglot_exp.Anonymous(
+        this="postgres_query",
+        expressions=[
+            sqlglot_exp.Literal.string(pg_alias),
+            sqlglot_exp.Literal.string(pg_sql),
+        ],
+    )
+    alias_node = tbl.args.get("alias")
+    if alias_node is None:
+        alias_node = sqlglot_exp.TableAlias(this=sqlglot_exp.to_identifier(eff_alias, quoted=True))
+    else:
+        alias_node = alias_node.copy()
+    return sqlglot_exp.Alias(this=func_call, alias=alias_node)
+
+
+def _rewrite_multi_source_pg_uds_query(query: str, target_sources: list[dict] | None) -> str | None:
+    """Push safe per-table filters and column projections into postgres_query() for multi-source joins."""
+    if not target_sources or len(target_sources) < 2:
+        return None
+    live_pg_aliases = {
+        _uds_alias(ds)
+        for ds in target_sources
+        if (ds.get("source_type") or ds.get("db_type") or "").upper() == "POSTGRES"
+        and (ds.get("sync_mode") or "live").lower() != "cached"
+    }
+    if not live_pg_aliases:
+        return None
+
+    cleaned = strip_sql_comments(query or "").strip().rstrip(";")
+    if not cleaned:
+        return None
     try:
         parsed = sqlglot.parse(cleaned, read="duckdb")
     except Exception:
         return None
-    if len(parsed) != 1 or not isinstance(parsed[0], (sqlglot_exp.Select, sqlglot_exp.Union)):
+    if len(parsed) != 1 or not isinstance(parsed[0], sqlglot_exp.Select):
         return None
-
     tree = parsed[0]
+
     for fn in tree.find_all(sqlglot_exp.Anonymous):
         fname = (fn.name or "").strip().lower()
         if fname == "postgres_query" or fname.startswith(("duckdb_", "read_")):
             return None
 
-    alias = _uds_alias(ds)
-    cte_names = {
-        strip_identifier_quotes(cte.alias_or_name).lower()
-        for cte in tree.find_all(sqlglot_exp.CTE)
-        if cte.alias_or_name
-    }
-    for tbl in tree.find_all(sqlglot_exp.Table):
-        name = strip_identifier_quotes(tbl.name or "").strip().lower()
-        if not name or name in cte_names:
-            continue
-        cat = strip_identifier_quotes(tbl.catalog or "").strip().lower()
-        sch = strip_identifier_quotes(tbl.db or "").strip().lower()
-        if cat == alias:
-            tbl.set("catalog", None)
-        elif not cat and sch == alias:
-            tbl.set("db", None)
+    collected = _collect_uds_join_entries(tree)
+    if collected is None:
+        return None
+    entries, alias_counts = collected
 
-    pg_sql = tree.sql(dialect="postgres")
-    return build_postgres_query_wrapper(alias, pg_sql)
+    where_clause = tree.args.get("where")
+    conjuncts = _split_where_conjuncts(where_clause.this) if where_clause is not None else []
+    pushed_indices: set[int] = set()
+    pushed_by_alias: dict[str, list[sqlglot_exp.Expression]] = {}
+    targets: list[tuple[sqlglot_exp.Expression, sqlglot_exp.Table, str, str, sqlglot_exp.Table]] = []
+
+    for owner, tbl, is_nullable in entries:
+        cat = strip_identifier_quotes(tbl.catalog or "").lower()
+        sch = strip_identifier_quotes(tbl.db or "").lower()
+        if cat in live_pg_aliases:
+            pg_alias = cat
+            inner_tbl = tbl.copy()
+            inner_tbl.set("catalog", None)
+        elif not cat and sch in live_pg_aliases:
+            pg_alias = sch
+            inner_tbl = tbl.copy()
+            inner_tbl.set("db", None)
+        else:
+            continue
+
+        eff_alias = strip_identifier_quotes(tbl.alias_or_name or "").lower()
+        if alias_counts.get(eff_alias, 0) != 1:
+            continue
+        inner_tbl.set("alias", None)
+
+        table_conjuncts: list[sqlglot_exp.Expression] = []
+        if not is_nullable and conjuncts:
+            for idx, cond in enumerate(conjuncts):
+                if idx in pushed_indices:
+                    continue
+                if _is_safe_pg_pushdown_expr(cond, eff_alias):
+                    cloned = cond.copy()
+                    for col in cloned.find_all(sqlglot_exp.Column):
+                        col.set("table", None)
+                    table_conjuncts.append(cloned)
+                    pushed_indices.add(idx)
+        pushed_by_alias[eff_alias] = table_conjuncts
+        targets.append((owner, tbl, pg_alias, eff_alias, inner_tbl))
+
+    if not targets:
+        return None
+
+    can_prune_cols, cols_by_alias = _collect_pruned_columns_by_alias(tree, conjuncts, pushed_indices)
+
+    rewritten_any = False
+    for owner, tbl, pg_alias, eff_alias, inner_tbl in targets:
+        table_conjuncts = pushed_by_alias[eff_alias]
+        # Only rewrite when a WHERE filter is actually pushed down; postgres_query()
+        # adds ~33% overhead on projection-only queries compared to the scanner path.
+        if not table_conjuncts:
+            continue
+        proj_cols = cols_by_alias.get(eff_alias) if can_prune_cols else None
+        owner.set(
+            "this",
+            _build_pg_pushdown_replacement(tbl, pg_alias, eff_alias, inner_tbl, table_conjuncts, proj_cols),
+        )
+        rewritten_any = True
+
+    if not rewritten_any:
+        return None
+
+    if where_clause is not None and pushed_indices:
+        remaining = [cond for idx, cond in enumerate(conjuncts) if idx not in pushed_indices]
+        if not remaining:
+            tree.set("where", None)
+        else:
+            new_where = remaining[0]
+            for extra in remaining[1:]:
+                new_where = sqlglot_exp.and_(new_where, extra)
+            where_clause.set("this", new_where)
+
+    return tree.sql(dialect="duckdb")
+
+
+def _prepare_native_uds_query(query: str, target_sources: list[dict] | None) -> tuple[str, str, dict] | None:
+    """Return (native_code, native_sql, source) for a plain single-source live query."""
+    if not target_sources or len(target_sources) != 1:
+        return None
+    ds = target_sources[0]
+    source_type = (ds.get("source_type") or ds.get("db_type") or "").upper()
+    if (ds.get("sync_mode") or "live").lower() == "cached":
+        return None
+    if source_type == "POSTGRES":
+        native_code, dialect = "POSTGRES", "postgres"
+    elif source_type in ("ORACLE", "ORACLE_DB"):
+        native_code, dialect = "ORACLE", "oracle"
+    elif source_type == "SQLITE":
+        native_code, dialect = "SQLITE", "sqlite"
+    else:
+        return None
+
+    cleaned = strip_sql_comments(query or "").strip().rstrip(";")
+    if not cleaned:
+        return None
+    alias = _uds_alias(ds)
+    native_sql = _prepare_single_uds_source_sql(cleaned, alias, dialect)
+    if not native_sql:
+        return None
+    return native_code, native_sql, ds
 
 
 # 1. RunnableExport (For Large Data / Direct Export)
@@ -435,6 +736,7 @@ class RunnableExport(QRunnable):
     def run(self):
         start_time = time.time()
         conn = None
+        pooled_pg_data = None
         try:
             conn_data = self.item_data['conn_data']
             # Ensure 'code' exists
@@ -446,7 +748,9 @@ class RunnableExport(QRunnable):
             elif code == 'POSTGRES':
                 db_name = conn_data.get('database', 'unknown')
                 app_name = f"Universal SQL Client (Export) - {db_name}"
-                conn = db.create_postgres_connection(conn_data, application_name=app_name)
+                conn = db.get_pooled_postgres_connection(conn_data, application_name=app_name)
+                if conn is not None:
+                    pooled_pg_data = conn_data
             elif code == 'CSV':
                 conn = db.create_csv_connection(conn_data)
             elif code in ('EXCEL', 'XLSX'):
@@ -461,7 +765,7 @@ class RunnableExport(QRunnable):
                 _, query = build_export_select_query(code, self.item_data, self.table_name)
                 _sync_uds_servicenow_sources(conn_data, query)
                 target_sources = _resolve_uds_sources_for_query(conn_data, query)
-                conn = db.create_uds_connection(conn_data, data_sources=target_sources)
+                conn = db.create_uds_connection(conn_data, data_sources=target_sources, query=query)
             elif code in ('ORACLE', 'ORACLE_DB'):
                 conn = db.get_pooled_oracle_connection(conn_data=conn_data)
             else:
@@ -521,7 +825,10 @@ class RunnableExport(QRunnable):
 
         finally:
             if conn:
-                conn.close()
+                if pooled_pg_data is not None:
+                    db.return_pooled_postgres_connection(pooled_pg_data, conn=conn)
+                else:
+                    conn.close()
 
 
 def _export_rows_to_file(
@@ -730,6 +1037,9 @@ class RunnableQuery(QRunnable):
         self._conn = None
         self._child_process = None
         self._conn_lock = threading.Lock()
+        self._pooled_pg_conn_data = None
+        self._restore_pg_autocommit = None
+        self._pg_session_dirty = False
 
     def cancel(self):
         self._is_cancelled = True
@@ -751,13 +1061,45 @@ class RunnableQuery(QRunnable):
             except Exception:
                 pass
 
-    def _set_conn(self, conn, missing_msg: str):
-        if self._is_cancelled:
-            if conn is not None:
+    def _release_conn(self, conn):
+        pooled_pg_data = self._pooled_pg_conn_data
+        restore_autocommit = self._restore_pg_autocommit
+        session_dirty = self._pg_session_dirty
+        self._pooled_pg_conn_data = None
+        self._restore_pg_autocommit = None
+        self._pg_session_dirty = False
+        if conn is None:
+            return
+        if pooled_pg_data is not None:
+            if session_dirty:
+                # Close dirty connections so session-level state (SET, temp tables, etc.)
+                # cannot leak to other pooled callers, then return to free the pool slot.
                 try:
                     conn.close()
                 except Exception:
                     pass
+            elif restore_autocommit is not None:
+                try:
+                    conn.autocommit = restore_autocommit
+                except Exception:
+                    pass
+            try:
+                db.return_pooled_postgres_connection(pooled_pg_data, conn=conn)
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def _set_conn(self, conn, missing_msg: str):
+        if self._is_cancelled:
+            if conn is not None:
+                self._release_conn(conn)
             return None
         if not conn:
             raise ConnectionError(missing_msg)
@@ -765,9 +1107,69 @@ class RunnableQuery(QRunnable):
             self._conn = conn
         return conn
 
+    def _try_native_uds_execution(self, target_sources):
+        """Execute a plain single-source live UDP query via its native pooled driver."""
+        prepared = _prepare_native_uds_query(self.query, target_sources)
+        if prepared is None:
+            return None
+        native_code, native_sql, source = prepared
+        conn = None
+        cursor = None
+        try:
+            if native_code == "POSTGRES":
+                conn = db.get_pooled_postgres_connection(
+                    source, application_name="Universal SQL Client (UDP)"
+                )
+                if conn is not None:
+                    self._pooled_pg_conn_data = source
+            elif native_code == "SQLITE":
+                db_path = source.get("db_path") or source.get("file_path")
+                if not db_path:
+                    return None
+                conn = db.create_sqlite_connection(db_path)
+            else:
+                conn = db.get_pooled_oracle_connection(conn_data=source)
+            if not conn:
+                self._pooled_pg_conn_data = None
+                return None
+            if not self._set_conn(conn, "Failed to connect to UDP workspace"):
+                return None
+            if native_code == "POSTGRES":
+                try:
+                    if getattr(conn, "autocommit", None) is False and getattr(conn, "status", None) == _PG_STATUS_READY:
+                        self._restore_pg_autocommit = False
+                        conn.autocommit = True
+                except Exception:
+                    self._restore_pg_autocommit = None
+            cursor = conn.cursor()
+            cursor.execute(native_sql)
+            return conn, cursor, native_code, source, native_sql
+        except Exception as exc:
+            logger.debug("Native UDP execution failed; falling back to DuckDB: %s", exc)
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            with self._conn_lock:
+                if self._conn is conn:
+                    self._conn = None
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                self._release_conn(conn)
+            if self._is_cancelled:
+                raise
+            return None
+
     def run(self):
         with self._conn_lock:
             self._conn = None
+            self._pooled_pg_conn_data = None
+            self._restore_pg_autocommit = None
+            self._pg_session_dirty = False
         cursor = None
         start_time = time.time()
 
@@ -787,6 +1189,9 @@ class RunnableQuery(QRunnable):
                 code = "POSTGRES"
 
             is_oracle = code in ("ORACLE", "ORACLE_DB")
+            metadata_code = code
+            metadata_conn_data = self.conn_data
+            metadata_query = self.query
             enable_dbms = bool(self.conn_data.get("enable_dbms_output", True)) if isinstance(self.conn_data, dict) else True
             should_handle_dbms = False
             is_oracle_explain = False
@@ -816,22 +1221,37 @@ class RunnableQuery(QRunnable):
                 if self._is_cancelled:
                     return
                 target_sources = _resolve_uds_sources_for_query(self.conn_data, self.query)
-                if not self._set_conn(
-                    db.create_uds_connection(self.conn_data, data_sources=target_sources),
-                    "Failed to connect to UDP workspace",
-                ):
+                native = None
+                if not self._is_cancelled:
+                    native = self._try_native_uds_execution(target_sources)
+                if self._is_cancelled:
                     return
-                cursor = self._conn.cursor()
-                exec_query = _rewrite_single_pg_uds_query(self.query, target_sources)
-                if exec_query:
-                    try:
-                        cursor.execute(exec_query)
-                    except Exception:
-                        if self._is_cancelled:
-                            raise
-                        cursor.execute(self.query)
+                if native is not None:
+                    conn, cursor, metadata_code, metadata_conn_data, metadata_query = native
                 else:
-                    cursor.execute(self.query)
+                    if not self._set_conn(
+                        db.create_uds_connection(
+                            self.conn_data,
+                            data_sources=target_sources,
+                            query=self.query,
+                        ),
+                        "Failed to connect to UDP workspace",
+                    ):
+                        return
+                    cursor = self._conn.cursor()
+                    exec_query = (
+                        _rewrite_single_pg_uds_query(self.query, target_sources)
+                        or _rewrite_multi_source_pg_uds_query(self.query, target_sources)
+                    )
+                    if exec_query:
+                        try:
+                            cursor.execute(exec_query)
+                        except Exception:
+                            if self._is_cancelled:
+                                raise
+                            cursor.execute(self.query)
+                    else:
+                        cursor.execute(self.query)
             elif code == "SERVICENOW":
                 _ensure_servicenow_tables_synced(
                     self.conn_data,
@@ -871,8 +1291,12 @@ class RunnableQuery(QRunnable):
                 # Label this connection as a worksheet session
                 db_name = self.conn_data.get("database", "postgres")
                 app_name = f"Universal SQL Client (Worksheet) - {db_name}"
+                pg_conn = db.get_pooled_postgres_connection(self.conn_data, application_name=app_name)
+                if pg_conn is not None:
+                    self._pooled_pg_conn_data = self.conn_data
+                    self._pg_session_dirty = _is_pg_session_mutating_query(self.query)
                 if not self._set_conn(
-                    db.create_postgres_connection(self.conn_data, application_name=app_name, bypass_cooldown=True),
+                    pg_conn,
                     "Failed to connect to PostgreSQL database",
                 ):
                     return
@@ -947,10 +1371,10 @@ class RunnableQuery(QRunnable):
                 column_specs = []
                 if active_desc:
                     columns, column_specs = resolve_column_specs(
-                        code,
+                        metadata_code,
                         self._conn,
-                        self.conn_data,
-                        self.query,
+                        metadata_conn_data,
+                        metadata_query,
                         active_desc,
                     )
                 if active_desc:
@@ -969,7 +1393,7 @@ class RunnableQuery(QRunnable):
 
             elapsed_time = time.time() - start_time
             
-            if self._conn and code in ("POSTGRES", "ORACLE", "ORACLE_DB"):
+            if self._conn and metadata_code in ("POSTGRES", "ORACLE", "ORACLE_DB"):
                 self._conn.commit()
 
             conn_payload = dict(self.conn_data) if isinstance(self.conn_data, dict) else {}
@@ -1019,7 +1443,7 @@ class RunnableQuery(QRunnable):
                         "reason": "Complex queries (with JOINs, CTEs, or functions) cannot be edited directly",
                         "reason_code": "complex_query",
                     }
-            if code == "POSTGRES" and self._conn and getattr(self._conn, "notices", None):
+            if metadata_code == "POSTGRES" and self._conn and getattr(self._conn, "notices", None):
                 conn_payload["pg_notices"] = list(self._conn.notices)
             if dbms_output:
                 conn_payload["dbms_output"] = dbms_output
@@ -1085,10 +1509,7 @@ class RunnableQuery(QRunnable):
                 except Exception:
                     pass
             if conn:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                self._release_conn(conn)
 
 
 # 4. RunnableTransactionQuery (Manual transaction mode)

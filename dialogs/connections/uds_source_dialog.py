@@ -10,7 +10,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 
 from db.connectors import get_connector_icon_path
-from db.inspection.introspection import fetch_source_schema_tree as _fetch_source_schema_tree
+from db.inspection.introspection import fetch_source_schema_objects as _fetch_source_schema_objects
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -53,6 +53,23 @@ from dialogs.connections.engine_forms import (
 )
 from ui.components import LoadingOverlay, PrimaryButton, SearchBox, SecondaryButton
 from workers.task_runner import run_task
+
+
+def _detach_worker(worker: Any) -> None:
+    """Disconnect task callbacks so a closing dialog never handles stale results."""
+    if worker is None:
+        return
+    signals = getattr(worker, "signals", None)
+    if signals is not None:
+        for sig_name in ("finished", "error"):
+            sig = getattr(signals, sig_name, None)
+            if sig is not None:
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
+    elif hasattr(worker, "isRunning") and worker.isRunning():
+        worker.wait(1000)
 
 
 class _CrispCheckBoxStyle(QProxyStyle):
@@ -234,7 +251,7 @@ class _SchemaTablePickerDialog(QDialog):
 
     def _load_schema(self) -> None:
         self._worker = run_task(
-            lambda: _fetch_source_schema_tree(self.source_payload),
+            lambda: _fetch_source_schema_objects(self.source_payload),
             on_success=lambda result: self._on_loaded(result, None),
             on_error=lambda error: self._on_loaded(None, error),
             parent=self,
@@ -261,9 +278,27 @@ class _SchemaTablePickerDialog(QDialog):
         }
 
         self._schema_map = {}
+        self._type_by_key: dict[tuple[str, str], str] = {}
         self._selected_by_schema = {}
         self._loaded_schemas = set()
         self._total_tables = 0
+
+        normalized_map: dict[str, list[str]] = {}
+        for sch_name, entries in schema_map.items():
+            names: list[str] = []
+            for entry in entries:
+                if isinstance(entry, dict):
+                    t_name = str(entry.get("name") or "")
+                    t_type = str(entry.get("type") or "TABLE").upper()
+                else:
+                    t_name = str(entry)
+                    t_type = "TABLE"
+                if not t_name:
+                    continue
+                names.append(t_name)
+                self._type_by_key[(sch_name.lower(), t_name.lower())] = t_type
+            normalized_map[sch_name] = names
+        schema_map = normalized_map
 
         self.tree.setUpdatesEnabled(False)
         self.tree.blockSignals(True)
@@ -470,26 +505,29 @@ class _SchemaTablePickerDialog(QDialog):
             for i in range(total):
                 top = self.tree.topLevelItem(i)
                 if top.checkState(0) == Qt.CheckState.Checked:
-                    selected.append({"schema": "main", "name": top.text(0)})
+                    tname = top.text(0)
+                    obj_type = self._type_by_key.get(("main", tname.lower()), "TABLE")
+                    selected.append({"schema": "main", "name": tname, "type": obj_type})
         else:
             total = self._total_tables
             for sch_name in sorted(self._schema_map.keys()):
                 selected_set = self._selected_by_schema.get(sch_name) or set()
                 for tname in self._schema_map[sch_name]:
                     if tname in selected_set:
+                        obj_type = self._type_by_key.get((sch_name.lower(), tname.lower()), "TABLE")
                         if is_sn:
                             if tname not in seen_names:
                                 seen_names.add(tname)
-                                selected.append({"schema": "main", "name": tname})
+                                selected.append({"schema": "main", "name": tname, "type": obj_type})
                         else:
-                            selected.append({"schema": sch_name, "name": tname})
+                            selected.append({"schema": sch_name, "name": tname, "type": obj_type})
         if total > 0 and (len(selected) == 0 or len(selected) == total):
             return []
         return selected
 
     def reject(self) -> None:
-        if self._worker and self._worker.isRunning():
-            self._worker.wait(1000)
+        _detach_worker(self._worker)
+        self._worker = None
         super().reject()
 
 
@@ -818,8 +856,8 @@ class SchemaOverrideDialog(QDialog):
         return dict(self._overrides)
 
     def reject(self) -> None:
-        if self._worker and self._worker.isRunning():
-            self._worker.wait(1000)
+        _detach_worker(self._worker)
+        self._worker = None
         super().reject()
 
 
@@ -1834,12 +1872,8 @@ class UDSSourceDialog(QDialog):
 
     def _stop_test_worker(self) -> None:
         worker = getattr(self, "_test_worker", None)
-        if worker is not None and worker.isRunning():
-            try:
-                worker.finished_signal.disconnect(self._on_test_finished)
-            except Exception:
-                pass
-            worker.wait(1500)
+        _detach_worker(worker)
+        self._test_worker = None
 
     def getData(self) -> dict[str, Any]:
         """Returns the normalized UDS data source payload."""
@@ -1882,6 +1916,11 @@ class UDSSourceDialog(QDialog):
                 "db_path": linked.get("db_path"),
                 "file_path": linked.get("db_path"),
                 "instance_url": linked.get("instance_url"),
+                "auth_type": linked.get("auth_type"),
+                "client_id": linked.get("client_id"),
+                "client_secret": linked.get("client_secret"),
+                "table_api_path": linked.get("table_api_path"),
+                "verify_ssl": linked.get("verify_ssl", True),
                 "dsn": linked.get("dsn"),
                 "service_name": linked.get("service_name"),
                 "oracle_db_type": linked.get("oracle_db_type") or linked.get("database_type"),
@@ -1928,6 +1967,11 @@ class UDSSourceDialog(QDialog):
                     and str(raw.get("oracle_client_dir") or "") == str(linked.get("oracle_client_dir") or "")
                     and raw_db_type == lnk_db_type
                     and str(raw.get("role") or "Normal") == str(linked.get("role") or "Normal")
+                )
+            if unchanged and stype == "SERVICENOW":
+                unchanged = all(
+                    str(raw.get(k) or "") == str(linked.get(k) or "")
+                    for k in ("auth_type", "client_id", "client_secret", "table_api_path")
                 )
             if unchanged:
                 linked_id = linked.get("id")

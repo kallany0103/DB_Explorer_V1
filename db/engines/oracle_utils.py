@@ -818,8 +818,10 @@ def _isolated_oracle_test_worker(conn_data: dict[str, Any]) -> tuple[bool, str]:
     if mode != oracledb.AUTH_MODE_DEFAULT:
         kwargs["mode"] = mode
     config_dir = conn_data.get("config_dir") or conn_data.get("tns_admin") or find_default_tns_admin_dir()
-    if config_dir and oracledb.is_thin_mode():
-        kwargs["config_dir"] = config_dir
+    if oracledb.is_thin_mode():
+        kwargs["tcp_connect_timeout"] = 5
+        if config_dir:
+            kwargs["config_dir"] = config_dir
 
     try:
         conn = oracledb.connect(**kwargs)
@@ -833,24 +835,41 @@ def _isolated_oracle_test_worker(conn_data: dict[str, Any]) -> tuple[bool, str]:
         return False, msg
 
 
-def test_oracle_connection_isolated(conn_data: dict[str, Any]) -> tuple[bool, str]:
+def test_oracle_connection_isolated(
+    conn_data: dict[str, Any],
+    timeout: float = 15.0,
+) -> tuple[bool, str]:
     """Test Oracle database connectivity inside an isolated subprocess.
 
     Running the test in a separate subprocess guarantees that testing Thin mode
     or testing Thick mode never mutates or locks the main application process's
     python-oracledb C-driver state (preventing DPY-2019 errors).
     """
+    executor: ProcessPoolExecutor | None = None
+    timed_out = False
     try:
-        with ProcessPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_isolated_oracle_test_worker, conn_data)
-            return future.result(timeout=30)
+        executor = ProcessPoolExecutor(max_workers=1)
+        future = executor.submit(_isolated_oracle_test_worker, conn_data)
+        return future.result(timeout=timeout)
     except FuturesTimeoutError:
-        return False, "Connection test timed out after 30 seconds."
+        timed_out = True
+        return False, f"Connection test timed out after {int(timeout)} seconds."
     except Exception as exc:
         logger.warning(
             f"ProcessPoolExecutor failed for Oracle connection test ({exc}), falling back to direct test"
         )
         return _isolated_oracle_test_worker(conn_data)
+    finally:
+        if executor is not None:
+            if timed_out:
+                procs = getattr(executor, "_processes", None) or {}
+                for proc in list(procs.values()):
+                    try:
+                        if proc.is_alive():
+                            proc.terminate()
+                    except Exception:
+                        pass
+            executor.shutdown(wait=False, cancel_futures=True)
 
 
 def enable_dbms_output(cursor: Any, buffer_size: int | None = None) -> None:
