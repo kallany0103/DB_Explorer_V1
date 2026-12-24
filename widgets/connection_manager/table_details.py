@@ -1545,7 +1545,12 @@ class TableDetailsLoader:
                     sources = _filter_referenced_sources(raw_sources, item_data["select_sql"]) or None
                 else:
                     sources = None
-                uds_conn = db.create_uds_connection(conn_data, data_sources=sources)
+                view_query = (
+                    f"SELECT * FROM {qual}"
+                    if qual and item_data.get("type") == "unified_view"
+                    else None
+                )
+                uds_conn = db.create_uds_connection(conn_data, data_sources=sources, query=view_query)
                 if not uds_conn:
                     raise ConnectionError("Failed to open UDP workspace session")
                 return DuckDBManager.describe_uds_table(uds_conn, ds_data, schema_name, table_name, qual)

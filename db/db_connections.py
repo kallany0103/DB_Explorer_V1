@@ -428,14 +428,14 @@ def create_excel_connection(conn_data, use_pool=True):
         return None
 
 
-def create_uds_connection(conn_data, data_sources=None, use_pool=True):
+def create_uds_connection(conn_data, data_sources=None, use_pool=True, query=None):
     """Establishes an embedded UDS workspace session mounting all (or selected) data sources."""
     try:
         if use_pool:
-            conn, statuses = get_pooled_uds_session(conn_data, data_sources=data_sources)
+            conn, statuses = get_pooled_uds_session(conn_data, data_sources=data_sources, query=query)
         else:
             from db.engines.duckdb_manager import DuckDBManager
-            conn, statuses = DuckDBManager.create_uds_session(conn_data, data_sources=data_sources)
+            conn, statuses = DuckDBManager.create_uds_session(conn_data, data_sources=data_sources, query=query)
         for alias, st in (statuses or {}).items():
             if not st.get("ok"):
                 logger.warning(f"UDS source '{alias}' failed to mount: {st.get('error')}")

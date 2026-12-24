@@ -2,20 +2,55 @@
 
 ## [v1.45.0] — Latest Update
 
-### Last Update
-December 20, 2026
+**Release Date:** December 23, 2026  
+**Supported Platforms:** Windows 10/11 (x64)
 
-### Features & Fixes in Last Update
-- **Architecture & Hardcoded-Code Cleanup**:
-  - Added single-source-of-truth modules: `app_info.py`, `db/constants.py`, `settings/ai_providers.py`, `ui/constants.py`, and `ui/shortcuts.py` (centralized 120+ keyboard shortcuts and resolved the `Alt+Shift+S` collision on *Search Objects*).
-  - Extended `CONNECTOR_REGISTRY` in `db/connectors.py` and migrated `db/`, `workers/`, `widgets/`, and `dialogs/connections/` away from ad-hoc engine string checks.
-  - Relocated catalog/introspection/DDL SQL into `db/` (`db/catalog/`, `db/connection_import.py`, `db/backup_catalog.py`, `db/introspection.py`, `db/explain_builder.py`, `db/autocomplete_metadata.py`).
-  - Collapsed 6 thin `*_dialog.py` wrappers into `dialogs/connections/factory.py` and removed 5 unused legacy `*_ds_dialog.py` files.
-- **Security & Reliability Fixes**:
-  - Moved `ai_api_key` storage from plaintext `settings/settings.json` to the OS credential store (`keyring`) with automatic migration.
-  - Made ServiceNow TLS verification configurable (`verify_ssl`, defaulting to `True`).
-  - Hardened SQLite `PRAGMA` identifier quoting, PostgreSQL DSN password escaping, and log secret redaction for JSON/OAuth tokens.
-  - Fixed packaged-build `USQLC_API_URL` fallback, hardcoded `"+06"` log timezone, hardcoded Oracle discovery drive letters, leftover test table exclusions, deprecated `secure_sqlite.py`, and selectorless `setStyleSheet()` rules that caused black tooltips on Windows.
+### Overview
+Universal SQL Client 1.45.0 introduces Salesforce connection support, significantly faster navigation and previews for Unified Data Plane (UDP) workflows, stronger credential and TLS security, and broad UI and stability refinements across the application.
+
+### New Features
+- **Salesforce Connection Support:** Connect to Salesforce PODs directly from the Connection Launcher with dedicated setup forms and metadata browsing.
+- **Virtualized UDP Schema Tree:** Browse large Unified Data Plane (UDP) schemas smoothly with on-demand rendering that keeps the Explorer responsive.
+- **Lazy-Loaded UDP Source Schema Picker:** Schemas in the UDP source picker now load on demand for much faster dialog startup.
+- **Direct ServiceNow Password Editing:** Update saved ServiceNow connection passwords directly inside the connection dialog.
+- **Unified View Progress Indicators:** Added loading spinners during preview and validation runs, with fixed button sizing so neighboring controls no longer shift.
+- **Schema Tree Reset Icon:** Added a dedicated vector icon for resetting the schema tree and refined reset behavior.
+- **Centralized Keyboard Shortcuts:** Consolidated 120+ keyboard shortcuts into a single consistent scheme across menus, toolbars, worksheets, and the cell viewer.
+- **AI Provider Registry:** Added centralized AI provider configuration backed by secure OS credential storage.
+
+### Improvements & UI Changes
+- **Faster Unified View Previews:** Pooled preview and validation sessions and streamlined schema checks for quicker query validation.
+- **More Responsive Dialogs & Explorer:** Moved remaining background lookups and tasks off the UI thread to prevent interface freezes.
+- **UDP Streaming & Caching:** Improved connection pooling, metadata caching, streaming support, and process tracking for UDP workloads.
+- **Read-Only Result Feedback:** Query results for UDP and flat-file sources now display a clear read-only banner, and unsupported complex UDP operations show a clear read-only message.
+- **Cleaner Visual Typography & Icons:** Refined text weights across menus, dialogs, and output panels for crisper readability, and ensured title bar, tree, and connector icons load reliably in packaged builds.
+- **Expanded Oracle Client Discovery:** Automatically detects Oracle Instant Client installations across available drives rather than fixed paths.
+- **Local Timezone Logging:** Application logs now record timestamps using your system's local timezone offset.
+- **Streamlined Connection Management:** Simplified connection dialogs, schema loaders, actions, menus, and table details while removing legacy duplicate dialogs and unused settings.
+
+### Bug Fixes
+- Fixed an issue where tooltip backgrounds rendered solid black on Windows inside menus, forms, and dialogs.
+- Resolved a keyboard shortcut conflict on Search Objects (`Alt+Shift+S`).
+- Fixed SQLite explorer menus showing terminal and search actions that are not applicable to SQLite connections.
+- Removed a hardcoded developer debug log path and updated command-line data paths to use the standard application data directory.
+
+### Security Fixes
+- **Secure AI API Key Storage:** Migrated `ai_api_key` out of plaintext settings into the Windows credential store and excluded it from JSON settings files.
+- **TLS Verification Enabled by Default:** ServiceNow connections now default to strict TLS certificate verification (`verify_ssl = True`), with an option to override when needed.
+- **Hardened Identifier & Secret Handling:** Improved SQLite identifier quoting, PostgreSQL connection string password escaping, and log redaction for JSON keys and OAuth tokens.
+- **Packaged Build Safety:** Disabled plaintext localhost API fallback in packaged builds and disabled the deprecated transparent SQLite encryption stub.
+
+### Breaking Changes
+- **AI API Key Location:** `ai_api_key` is no longer stored in or read from `settings/settings.json`; existing keys are automatically migrated to the OS credential store.
+- **ServiceNow TLS Default:** Connections using self-signed certificates must explicitly disable TLS verification now that `verify_ssl` defaults to `True`.
+
+### Known Issues
+- Unified views are not yet tested fully (only Virtual views are currently working).
+- Some database operations may occasionally fail or behave unexpectedly following internal query refactoring.
+
+### Installation & Upgrade Notes
+- **Download:** (Insert installer download link)
+- **Requirements:** Windows 10/11 (x64). No manual migration steps are required; existing AI API keys are migrated to the OS credential store automatically on launch.
 
 ---
 

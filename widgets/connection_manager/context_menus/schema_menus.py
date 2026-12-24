@@ -1257,6 +1257,15 @@ class SchemaMenuBuilder:
         act.triggered.connect(lambda: self.manager.connection_actions.open_query_tool(item_data))
         menu.addAction(act)
 
+        if (
+            is_feature_enabled(self.manager, "unified_data_source")
+            and CreateUnifiedViewDialog is not None
+            and bool(item_data.get("is_virtual", False))
+        ):
+            edit_act = action(self.manager, "Edit Unified View", "mdi.square-edit-outline")
+            edit_act.triggered.connect(partial(self._open_edit_unified_view, item_data, index))
+            menu.addAction(edit_act)
+
         menu.addSeparator()
         self._add_refresh_actions(menu, index)
 
@@ -1324,3 +1333,41 @@ class SchemaMenuBuilder:
         )
         if dlg.exec():
             self.manager.refresh_schema_tree_item(index, False)
+
+    def _open_edit_unified_view(self, item_data, index):
+        if CreateUnifiedViewDialog is None:
+            return
+        conn_data = (item_data or {}).get("conn_data") or {}
+        conn_id = conn_data.get("id")
+        schema_cache = getattr(self.manager, "_uds_schema_cache", {})
+        cached_data = schema_cache.get(conn_id) if conn_id is not None else None
+        if not cached_data:
+            cached_data = getattr(self.manager, "last_uds_schema_data", None)
+
+        view_name = item_data.get("table_name") or ""
+        schema_name = item_data.get("schema_name") or "main"
+        select_sql = item_data.get("select_sql") or ""
+        if not select_sql and conn_id:
+            for uv in db.get_unified_views_by_connection(conn_id):
+                if (
+                    str(uv.get("view_name", "")).lower() == view_name.lower()
+                    and str(uv.get("schema_name", "main")).lower() == schema_name.lower()
+                ):
+                    select_sql = uv.get("select_sql") or ""
+                    break
+
+        dlg = CreateUnifiedViewDialog(
+            conn_data=conn_data,
+            parent=self.manager,
+            initial_view_name=view_name,
+            cached_schema_data=cached_data,
+            initial_schema_name=schema_name,
+            initial_select_sql=select_sql,
+            is_edit_mode=True,
+        )
+        if dlg.exec():
+            parent_idx = index.parent()
+            if parent_idx.isValid():
+                self.manager.refresh_schema_tree_item(parent_idx, False)
+            else:
+                self.manager.refresh_schema_tree_item(index, False)

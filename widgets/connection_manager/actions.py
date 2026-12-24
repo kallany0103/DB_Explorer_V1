@@ -164,9 +164,8 @@ class ConnectionActions:
 
         self.manager.status_message_label.setText(f"Counting rows for {table_name}...")
 
-        target_tab = self.manager.tab_widget.currentWidget()
-        if not target_tab or target_tab.findChild(QStackedWidget, "results_stacked_widget") is None:
-            target_tab = self.manager.add_tab()
+        target_tab = self.manager.add_tab()
+        target_tab.table_name = table_name
 
         query_editor = target_tab.findChild(QPlainTextEdit, "query_editor")
         db_combo_box = target_tab.findChild(QComboBox, "db_combo_box")

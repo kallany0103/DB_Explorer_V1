@@ -1649,8 +1649,8 @@ class UDSEngineForm(BaseEngineForm):
             if failed:
                 return False, "Some data sources failed to mount:\n" + "\n".join(failed)
             if sources:
-                return True, f"UDS workspace verified ({len(sources)} source(s) mounted)!"
-            return True, "UDS DuckDB workspace engine verified!"
+                return True, f"Unified Data Plane (UDP) workspace connected ({len(sources)} source(s) mounted)."
+            return True, "Unified Data Plane (UDP) workspace connected successfully."
         except Exception as e:
             return False, str(e)
         finally:

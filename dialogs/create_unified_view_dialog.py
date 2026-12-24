@@ -28,6 +28,7 @@ from db.engines.unified_view_builder import (
     UnifiedViewSpec,
     build_select_sql,
     generate_table_alias,
+    parse_select_sql_to_spec,
 )
 from ui.components import PrimaryButton, SecondaryButton
 from ui.icons import get_icon
@@ -57,10 +58,16 @@ class CreateUnifiedViewDialog(QDialog):
         parent: QWidget | None = None,
         initial_view_name: str = "",
         cached_schema_data: dict[str, Any] | None = None,
+        initial_schema_name: str = _DEFAULT_UNIFIED_VIEW_SCHEMA,
+        initial_select_sql: str = "",
+        is_edit_mode: bool = False,
     ) -> None:
         super().__init__(parent)
         self.conn_data = dict(conn_data or {})
         self.cached_schema_data = cached_schema_data
+        self._is_edit_mode = bool(is_edit_mode)
+        self._original_view_name = initial_view_name.strip()
+        self._original_schema_name = (initial_schema_name or _DEFAULT_UNIFIED_VIEW_SCHEMA).strip()
         self._sql_dirty = False
         self._active_workers: list[Any] = []
         self.created_view_info: dict[str, Any] | None = None
@@ -72,7 +79,7 @@ class CreateUnifiedViewDialog(QDialog):
         self.column_filters: dict[str, str] = {}
 
         self.setObjectName("createUnifiedViewDialog")
-        self.setWindowTitle("Create Unified View")
+        self.setWindowTitle("Edit Unified View" if self._is_edit_mode else "Create Unified View")
         self.setMinimumSize(820, 540)
         target_w, target_h = 980, 640
         if parent is not None and parent.width() > 0 and parent.height() > 0:
@@ -90,8 +97,44 @@ class CreateUnifiedViewDialog(QDialog):
 
         self._load_stylesheet()
         self._build_ui(initial_view_name)
-        self._populate_cached_sources()
+        sources = self._populate_cached_sources()
+        parsed_ds_map: dict[str, dict[str, Any]] = {}
+        if initial_select_sql:
+            parsed = parse_select_sql_to_spec(initial_select_sql, sources)
+            if parsed is not None:
+                spec, parsed_ds_map = parsed
+                self.nodes = list(spec.nodes)
+                self.joins = list(spec.joins)
+                self.computed_columns = list(spec.computed_columns)
+                self.column_aliases = dict(spec.column_aliases)
+                self.column_filters = dict(spec.column_filters)
+                for node in self.nodes:
+                    node._loading_cols = bool(parsed_ds_map.get(node.node_id))
+            self._sql_dirty = True
+            self.step3_card.set_sql(initial_select_sql)
+        if self._is_edit_mode:
+            self.step1_card.set_collapsed(not bool(self.nodes))
+            self.step2_card.set_collapsed(True)
+            self.step3_card.set_collapsed(False)
+            self.step3_card.sql_mode_btn.setChecked(True)
+            self.cached_btn.setEnabled(False)
+            self.cached_btn.setToolTip("Storage mode cannot be changed while editing a virtual view.")
         self._sync_all()
+        for node in self.nodes:
+            ds_data = parsed_ds_map.get(node.node_id)
+            if ds_data:
+                worker = UnifiedViewTableColumnsWorker(
+                    node_id=node.node_id,
+                    conn_data=self.conn_data,
+                    ds_data=ds_data,
+                    source_alias=node.source_alias,
+                    schema_name=node.schema_name,
+                    table_name=node.table_name,
+                )
+                self._active_workers.append(worker)
+                worker.signals.finished.connect(self._on_table_columns_loaded)
+                worker.signals.error.connect(lambda _err, nid=node.node_id: self._apply_node_columns(nid, []))
+                QThreadPool.globalInstance().start(worker)
 
     def _load_stylesheet(self) -> None:
         qss_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "ui", "unified_view_style.qss")
@@ -212,7 +255,7 @@ class CreateUnifiedViewDialog(QDialog):
         self.validate_btn.clicked.connect(self._on_validate_clicked)
         self.cancel_btn = SecondaryButton("Cancel")
         self.cancel_btn.clicked.connect(self.reject)
-        self.create_btn = PrimaryButton("Create Unified View")
+        self.create_btn = PrimaryButton("Save Changes" if self._is_edit_mode else "Create Unified View")
         self.create_btn.clicked.connect(self._on_create_clicked)
 
         footer.addWidget(self.status_pill)
@@ -225,7 +268,7 @@ class CreateUnifiedViewDialog(QDialog):
     def _build_spec(self) -> UnifiedViewSpec:
         return UnifiedViewSpec(
             view_name=self.name_input.text().strip() or "unified_view_1",
-            schema_name=_DEFAULT_UNIFIED_VIEW_SCHEMA,
+            schema_name=self._original_schema_name if self._is_edit_mode else _DEFAULT_UNIFIED_VIEW_SCHEMA,
             is_cached=self.cached_btn.isChecked(),
             nodes=list(self.nodes),
             joins=list(self.joins),
@@ -234,9 +277,10 @@ class CreateUnifiedViewDialog(QDialog):
             column_filters=dict(self.column_filters),
         )
 
-    def _populate_cached_sources(self) -> None:
+    def _populate_cached_sources(self) -> list[dict[str, Any]]:
         sources = extract_sources_from_uds_cache(self.conn_data, self.cached_schema_data)
         self.sources_panel.set_sources(sources)
+        return sources
 
     def _rebalance_right_pane(self, _collapsed: bool = False) -> None:
         c1 = self.step1_card.is_collapsed
@@ -349,15 +393,18 @@ class CreateUnifiedViewDialog(QDialog):
         if node is None:
             return
         node._loading_cols = False
-        node.columns = list(columns or [])
+        if columns:
+            node.columns = list(columns)
         if not node.selected_columns:
             node.selected_columns = [c["name"] for c in node.columns[:6] if c.get("name")]
 
         # Backfill empty join column choices once lazy columns arrive.
         node_map = {n.node_id: n for n in self.nodes}
         for edge in self.joins:
-            if (edge.left_node_id == node_id or edge.right_node_id == node_id) and (
-                not edge.left_column or not edge.right_column
+            if (
+                edge.join_type != "CROSS JOIN"
+                and (edge.left_node_id == node_id or edge.right_node_id == node_id)
+                and (not edge.left_column or not edge.right_column)
             ):
                 ln = node_map.get(edge.left_node_id)
                 rn = node_map.get(edge.right_node_id)
@@ -387,7 +434,10 @@ class CreateUnifiedViewDialog(QDialog):
 
     def _update_status_pill(self) -> None:
         if not self.nodes:
-            self.status_lbl.setText("Add tables to start")
+            if self._is_edit_mode:
+                self.status_lbl.setText("Editing existing view · Modify SQL or click Run Preview")
+            else:
+                self.status_lbl.setText("Add tables to start")
             return
         counts: dict[str, int] = {}
         for n in self.nodes:
@@ -456,13 +506,16 @@ class CreateUnifiedViewDialog(QDialog):
             QMessageBox.warning(self, "Missing SQL", "Please add tables or write a SQL SELECT statement.")
             return
 
-        self.create_btn.start_loading("Creating...")
+        target_schema = self._original_schema_name if self._is_edit_mode else _DEFAULT_UNIFIED_VIEW_SCHEMA
+        self.create_btn.start_loading("Saving..." if self._is_edit_mode else "Creating...")
         worker = UnifiedViewSaveWorker(
             conn_data=self.conn_data,
             view_name=view_name,
-            schema_name=_DEFAULT_UNIFIED_VIEW_SCHEMA,
+            schema_name=target_schema,
             select_sql=sql,
             is_cached=self.cached_btn.isChecked(),
+            original_view_name=self._original_view_name if self._is_edit_mode else None,
+            original_schema_name=self._original_schema_name if self._is_edit_mode else None,
         )
         self._active_workers.append(worker)
         worker.signals.finished.connect(self._on_save_success)
@@ -476,4 +529,5 @@ class CreateUnifiedViewDialog(QDialog):
 
     def _on_save_error(self, err: str) -> None:
         self.create_btn.stop_loading()
-        QMessageBox.critical(self, "Create Unified View Failed", err)
+        title = "Update Unified View Failed" if self._is_edit_mode else "Create Unified View Failed"
+        QMessageBox.critical(self, title, err)

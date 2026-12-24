@@ -133,16 +133,17 @@ QPushButton#uvToolbarBtn:hover {
 }
 
 QPushButton#uvPreviewBtn {
-    background-color: #16a34a;
-    border: 1px solid #15803d;
+    background-color: #15803d;
+    border: 1px solid #166534;
     border-radius: 5px;
-    padding: 4px 12px;
+    padding: 4px 14px;
+    min-height: 20px;
     color: #ffffff;
     font-weight: 400;
 }
 
 QPushButton#uvPreviewBtn:hover {
-    background-color: #15803d;
+    background-color: #166534;
 }
 
 QPushButton#uvPreviewBtn:disabled {
@@ -152,8 +153,8 @@ QPushButton#uvPreviewBtn:disabled {
 
 QPushButton#uvPreviewBtn[loading="true"],
 QPushButton#uvPreviewBtn[loading="true"]:disabled {
-    background-color: #15803d;
-    border-color: #166534;
+    background-color: #166534;
+    border-color: #14532d;
     color: #ffffff;
 }
 

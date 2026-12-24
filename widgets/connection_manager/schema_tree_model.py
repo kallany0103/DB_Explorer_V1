@@ -373,11 +373,7 @@ def _build_unified_views_node(conn_data: dict[str, Any], unified_views: list[dic
         obj_type = (uv.get("object_type") or "VIEW").upper()
         is_virtual = bool(uv.get("is_virtual", False))
         type_label = "View" if (is_virtual or obj_type == "VIEW") else "View (Cached)"
-        qualified_name = (
-            quote_ident(v_name)
-            if v_schema.lower() == "main"
-            else f"{quote_ident(v_schema)}.{quote_ident(v_name)}"
-        )
+        qualified_name = f"{quote_ident(v_schema)}.{quote_ident(v_name)}"
         view_node = _SchemaNode(
             text=v_name,
             type_text=type_label,

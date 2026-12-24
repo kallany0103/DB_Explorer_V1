@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -13,6 +14,8 @@ from typing import Any
 import duckdb
 
 from db.connection_lock import ThreadSafeConnectionProxy
+
+logger = logging.getLogger(__name__)
 
 
 class _ServiceNowConnectionProxy:
@@ -245,6 +248,39 @@ class DuckDBManager:
         return ThreadSafeConnectionProxy(conn)
 
     @staticmethod
+    def _execute_attach_stmt(conn: duckdb.DuckDBPyConnection, stmt: str) -> None:
+        """Execute attach/extension SQL, trying LOAD before INSTALL to avoid redundant checks."""
+        subs = [s.strip() for s in stmt.split(";") if s.strip() and not s.strip().startswith("--")]
+        i = 0
+        while i < len(subs):
+            sub = subs[i]
+            m_inst = re.fullmatch(
+                r"INSTALL\s+([A-Za-z0-9_]+)(?:\s+FROM\s+[A-Za-z0-9_]+)?",
+                sub,
+                re.IGNORECASE,
+            )
+            if m_inst:
+                ext = m_inst.group(1)
+                has_next_load = (
+                    i + 1 < len(subs)
+                    and re.fullmatch(rf"LOAD\s+{re.escape(ext)}", subs[i + 1], re.IGNORECASE) is not None
+                )
+                try:
+                    conn.execute(f"LOAD {ext}")
+                    i += 2 if has_next_load else 1
+                    continue
+                except Exception:
+                    conn.execute(sub)
+                    if has_next_load:
+                        conn.execute(subs[i + 1])
+                        i += 2
+                    else:
+                        i += 1
+                    continue
+            conn.execute(sub)
+            i += 1
+
+    @staticmethod
     def create_excel_session(
         path_str: str,
         options: dict[str, Any] | None = None,
@@ -254,7 +290,7 @@ class DuckDBManager:
             raise FileNotFoundError(f"Excel path does not exist: {path_str}")
 
         conn = duckdb.connect(database=":memory:")
-        conn.execute("INSTALL excel; LOAD excel;")
+        DuckDBManager._execute_attach_stmt(conn, "INSTALL excel; LOAD excel;")
         opts = options if isinstance(options, dict) else {}
         for orig_view, resolved_path, sheet_name in _discover_excel_sheets(path_str):
             view_name, projection = DuckDBManager.resolve_flat_file_override(opts, orig_view)
@@ -652,7 +688,7 @@ class DuckDBManager:
     @staticmethod
     def _mount_excel_into_uds(conn: duckdb.DuckDBPyConnection, alias: str, source_data: dict[str, Any]) -> None:
         """Mounts Excel (.xlsx) workbook sheet(s) as views under a dedicated schema inside UDS."""
-        conn.execute("INSTALL excel; LOAD excel;")
+        DuckDBManager._execute_attach_stmt(conn, "INSTALL excel; LOAD excel;")
         conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{alias}"')
         f_path = source_data.get("file_path") or source_data.get("db_path") or ""
         opts = DuckDBManager._parse_source_options(source_data)
@@ -704,8 +740,7 @@ class DuckDBManager:
                     if ext == "oracle":
                         DuckDBManager.apply_oracle_client_env(ds)
                     for stmt in DuckDBManager.build_attach_sql(ds, mask_passwords=False, oracle_ext=ext):
-                        for sub in [s.strip() for s in stmt.split(";") if s.strip() and not s.strip().startswith("--")]:
-                            conn.execute(sub)
+                        DuckDBManager._execute_attach_stmt(conn, stmt)
                     mode_label = "Live"
             elif source_type == "SERVICENOW":
                 linked_id = ds.get("linked_connection_id") or ds.get("id") or "default"
@@ -748,13 +783,11 @@ class DuckDBManager:
                 if not db_path or not os.path.exists(db_path):
                     raise FileNotFoundError(f"SQLite file not found: {db_path}")
                 for stmt in DuckDBManager.build_attach_sql(ds, mask_passwords=False):
-                    for sub in [s.strip() for s in stmt.split(";") if s.strip() and not s.strip().startswith("--")]:
-                        conn.execute(sub)
+                    DuckDBManager._execute_attach_stmt(conn, stmt)
                 mode_label = "Local File"
             else:
                 for stmt in DuckDBManager.build_attach_sql(ds, mask_passwords=False):
-                    for sub in [s.strip() for s in stmt.split(";") if s.strip() and not s.strip().startswith("--")]:
-                        conn.execute(sub)
+                    DuckDBManager._execute_attach_stmt(conn, stmt)
                 mode_label = "Live"
 
             return {
@@ -775,6 +808,7 @@ class DuckDBManager:
     def create_uds_session(
         conn_data: dict[str, Any],
         data_sources: list[dict[str, Any]] | None = None,
+        query: str | None = None,
     ) -> tuple[duckdb.DuckDBPyConnection, dict[str, dict[str, Any]]]:
         """Opens a UDS workspace session and mounts all configured sources with per-source error isolation."""
         conn_id = conn_data.get("id")
@@ -825,35 +859,150 @@ class DuckDBManager:
             )
             statuses[alias] = DuckDBManager.mount_uds_source(conn, ds, oracle_ext=session_oracle_ext)
 
-        if conn_id and data_sources:
-            DuckDBManager._replay_virtual_views(conn, conn_id)
+        if conn_id and query:
+            DuckDBManager._replay_virtual_views(conn, conn_id, query=query)
 
         return ThreadSafeConnectionProxy(conn), statuses
 
     @staticmethod
-    def _replay_virtual_views(conn: duckdb.DuckDBPyConnection, conn_id: int | str) -> None:
-        """Recreate stored virtual Unified Views in memory with per-view error isolation."""
+    def _query_table_refs(query: str) -> list[tuple[str, str, str]]:
+        """Return normalized (catalog, schema, table) references from *query*."""
+        import sqlglot
+        from sqlglot import expressions as sg_exp
+        from db.inspection.query_context import strip_identifier_quotes
+
+        try:
+            parsed = sqlglot.parse(query, read="duckdb")
+        except Exception:
+            return []
+        refs: list[tuple[str, str, str]] = []
+        for tree in parsed or []:
+            if tree is None:
+                continue
+            cte_names = {
+                strip_identifier_quotes(cte.alias_or_name).lower()
+                for cte in tree.find_all(sg_exp.CTE)
+                if cte.alias_or_name
+            }
+            for tbl in tree.find_all(sg_exp.Table):
+                cat = strip_identifier_quotes(tbl.catalog or "").strip().lower()
+                sch = strip_identifier_quotes(tbl.db or "").strip().lower()
+                name = strip_identifier_quotes(tbl.name or "").strip().lower()
+                if not name or (not cat and not sch and name in cte_names):
+                    continue
+                refs.append((cat, sch, name))
+        return refs
+
+    @staticmethod
+    def _match_view_candidates(
+        cat: str,
+        sch: str,
+        name: str,
+        views_by_key: dict[tuple[str, str], dict[str, Any]],
+    ) -> list[tuple[str, str]]:
+        """Return candidate (schema, view_name) keys matching a table reference."""
+        if cat:
+            return [(sch or "main", name), (cat, name)]
+        if sch:
+            return [(sch, name)]
+        return [key for key in views_by_key if key[1] == name]
+
+    @staticmethod
+    def _find_referenced_unified_views(query: str, virtual_views: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return stored virtual view definitions referenced by *query*."""
+        refs = DuckDBManager._query_table_refs(query)
+        if not refs:
+            return []
+        views_by_key = {
+            (
+                str(uv.get("schema_name") or "main").strip().lower(),
+                str(uv.get("view_name") or "").strip().lower(),
+            ): uv
+            for uv in virtual_views
+            if uv.get("view_name") and uv.get("select_sql")
+        }
+        matched: dict[tuple[str, str], dict[str, Any]] = {}
+        for cat, sch, name in refs:
+            for key in DuckDBManager._match_view_candidates(cat, sch, name, views_by_key):
+                uv = views_by_key.get(key)
+                if uv is not None:
+                    matched[key] = uv
+        # Include view-on-view dependencies.
+        changed = True
+        while changed:
+            changed = False
+            for uv in list(matched.values()):
+                dep_refs = DuckDBManager._query_table_refs(uv.get("select_sql") or "")
+                for cat, sch, name in dep_refs:
+                    for key in DuckDBManager._match_view_candidates(cat, sch, name, views_by_key):
+                        dep = views_by_key.get(key)
+                        if dep is not None and key not in matched:
+                            matched[key] = dep
+                            changed = True
+        return list(matched.values())
+
+    @staticmethod
+    def _replay_virtual_views(
+        conn: duckdb.DuckDBPyConnection,
+        conn_id: int | str,
+        query: str | None = None,
+        replayed: dict[tuple[str, str], str] | None = None,
+    ) -> None:
+        """Recreate only stored virtual Unified Views needed by *query*, with error isolation."""
+        if not query:
+            return
         try:
             from db.metadata.retrieval import get_unified_views_by_connection
             virtual_views = get_unified_views_by_connection(conn_id)
         except Exception:
             return
-        for uv in virtual_views:
-            v_name = uv.get("view_name")
-            v_sql = uv.get("select_sql")
-            if not v_name or not v_sql:
-                continue
-            v_schema = uv.get("schema_name") or "main"
-            try:
-                DuckDBManager.create_or_replace_unified_view(
-                    uds_conn=conn,
-                    view_name=v_name,
-                    schema_name=v_schema,
-                    select_sql=v_sql,
-                    is_cached=False,
+        needed = DuckDBManager._find_referenced_unified_views(query, virtual_views)
+        if not needed:
+            return
+        pending = needed
+        for _ in range(len(needed) + 1):
+            if not pending:
+                break
+            next_pending: list[dict[str, Any]] = []
+            progressed = False
+            for uv in pending:
+                v_name = uv.get("view_name")
+                v_sql = uv.get("select_sql")
+                v_schema = uv.get("schema_name") or "main"
+                if not v_name or not v_sql:
+                    continue
+                cache_key = (str(v_schema).lower(), str(v_name).lower())
+                if replayed is not None and replayed.get(cache_key) == v_sql:
+                    continue
+                try:
+                    DuckDBManager.create_or_replace_unified_view(
+                        uds_conn=conn,
+                        view_name=v_name,
+                        schema_name=v_schema,
+                        select_sql=v_sql,
+                        is_cached=False,
+                    )
+                except Exception:
+                    next_pending.append(uv)
+                    continue
+                if replayed is not None:
+                    replayed[cache_key] = v_sql
+                progressed = True
+            if not next_pending:
+                break
+            if not progressed:
+                unresolved = [
+                    f"{uv.get('schema_name') or 'main'}.{uv.get('view_name')}"
+                    for uv in next_pending
+                    if uv.get("view_name")
+                ]
+                logger.warning(
+                    "Unable to replay virtual Unified View(s) for connection %s: %s",
+                    conn_id,
+                    ", ".join(unresolved),
                 )
-            except Exception:
-                continue
+                break
+            pending = next_pending
 
     @staticmethod
     def refresh_uds_oracle_cache(
