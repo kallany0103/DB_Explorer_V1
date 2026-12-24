@@ -33,6 +33,7 @@ main.py
 
 ### Naming Convention
 - **Unified Data Plane (UDP):** Always use **Unified Data Plane (UDP)** in user-facing UI labels, dialogs, menus, and docs. Its legacy internal code identifier in `hierarchy.db` (`usf_connection_types.code = 'UDS'`) and existing Python modules/symbols (`uds_dialog.py`, `UDSSchemaWorker`, etc.) remains `UDS` for backward compatibility.
+- **User-Facing Messages (UX Writing):** Write all user-facing messages (alerts, status text, tooltips, placeholders, error messages, and confirmations) following industry-standard UX guidelines—clear, concise, intuitive, and actionable. **Never** mention internal engines or implementation details (such as `DuckDB`, `postgres_scanner`, `psycopg2`, or internal table/class names) in user-facing copy; describe the outcome or next step in plain language instead.
 
 ### Dev & Build Commands
 ```powershell
@@ -135,6 +136,9 @@ If a requirement is ambiguous, ask one focused clarifying question before writin
 
 ### Backward Compatibility
 Do not rename public functions, classes, or Qt signals without migrating all call sites in the same change.
+
+### Handle Obvious Edge Cases Upfront
+When fixing an issue, implement the cleanest complete solution directly instead of shipping a partial shortcut and suggesting the better version afterward.
 
 ### Remove Superseded Code After Refactors
 When refactoring or replacing a component with a new implementation, delete the old superseded code instead of leaving dead fallbacks behind. Before removing any old code, verify multiple times (search across both source and test files, migrate any remaining callers/tests, and run the relevant test suite) that nothing still depends on it.
