@@ -388,7 +388,7 @@ class UnifiedConnectionDialog(QDialog):
 
     def _on_test_connection(self) -> None:
         form = self._get_active_form()
-        valid, msg = form.validate_inputs()
+        valid, msg = form.validate_for_test()
         if not valid:
             QMessageBox.warning(self, "Validation", msg)
             return
