@@ -38,7 +38,7 @@ def _format_source_mode(src: dict[str, Any]) -> str:
     spec = get_connector(stype)
     if spec and spec.is_file_based:
         return "Local File"
-    if (is_oracle(stype) or stype == "SERVICENOW") and (src.get("sync_mode") or "live").lower() == "cached":
+    if (is_oracle(stype) or stype in ("SERVICENOW", "SALESFORCE")) and (src.get("sync_mode") or "live").lower() == "cached":
         return "Cached"
     return "Live"
 

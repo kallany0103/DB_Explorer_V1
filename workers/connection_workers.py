@@ -607,6 +607,14 @@ def _build_uds_ds_entry(ds: dict, catalog: dict, status_info: dict) -> dict:
                 if not t["name"].startswith("_dlt_")
             ]
             schemas_map = {"main": sn_tbls}
+    elif source_type == "SALESFORCE":
+        if alias in catalog:
+            sf_tbls = [
+                {"name": t["name"], "type": "TABLE"}
+                for t in catalog[alias].get("main", [])
+                if not t["name"].startswith("_dlt_")
+            ]
+            schemas_map = {"main": sf_tbls}
     else:
         if alias in catalog:
             schemas_map = {

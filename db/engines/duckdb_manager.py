@@ -509,6 +509,11 @@ class DuckDBManager:
             sn_path = esc(DuckDBManager.get_servicenow_duckdb_path(linked_id))
             stmts.append(f"ATTACH '{sn_path}' AS \"{alias}\" (READ_ONLY);")
 
+        elif source_type == "SALESFORCE":
+            linked_id = source_data.get("linked_connection_id") or source_data.get("id") or "default"
+            sf_path = esc(DuckDBManager.get_salesforce_duckdb_path(linked_id))
+            stmts.append(f"ATTACH '{sf_path}' AS \"{alias}\" (READ_ONLY);")
+
         elif source_type in ("CSV", "FILE", "FLAT_FILE"):
             file_path = source_data.get("file_path") or source_data.get("db_path") or ""
             stmts.append(f"-- Mount CSV source '{esc(file_path)}' into schema \"{alias}\"")
@@ -789,6 +794,52 @@ class DuckDBManager:
                 if not os.path.exists(sn_path):
                     raise FileNotFoundError(f"ServiceNow cache not synced yet: {sn_path}")
                 esc_path = DuckDBManager._escape_sql_literal(sn_path)
+                conn.execute(f'ATTACH \'{esc_path}\' AS "{alias}" (READ_ONLY)')
+                mode_label = "Cached" if sync_mode == "cached" else "Live"
+            elif source_type == "SALESFORCE":
+                linked_id = ds.get("linked_connection_id") or ds.get("id") or "default"
+                sf_path = DuckDBManager.get_salesforce_duckdb_path(linked_id)
+                from db.engines.salesforce_metadata import (
+                    extract_salesforce_params,
+                    test_salesforce_connection,
+                )
+                sf_params = extract_salesforce_params(ds)
+                if sync_mode != "cached" and not (skip_sn_ping and os.path.exists(sf_path)):
+                    ok, msg = test_salesforce_connection(**sf_params)
+                    if not ok:
+                        raise ConnectionError(msg)
+                selected_tbls = [
+                    (t.get("table") or t.get("name") or t.get("table_name") or "").strip()
+                    for t in (ds.get("selected_tables") or [])
+                    if isinstance(t, dict)
+                ]
+                selected_tbls = [t for t in selected_tbls if t]
+
+                if selected_tbls:
+                    from db.engines.salesforce_dlt import get_synced_tables, sync_salesforce_table
+                    synced = (
+                        {str(t.get("name", "")).lower() for t in get_synced_tables(sf_path)}
+                        if os.path.exists(sf_path)
+                        else set()
+                    )
+                    missing = [t for t in selected_tbls if t.lower() not in synced]
+                    if missing:
+                        for tbl_name in missing:
+                            sync_salesforce_table(
+                                duckdb_path=sf_path,
+                                table_name=tbl_name,
+                                **sf_params,
+                            )
+                elif not os.path.exists(sf_path):
+                    if sync_mode == "cached":
+                        raise FileNotFoundError(f"Salesforce cache not synced yet: {sf_path}")
+                    os.makedirs(os.path.dirname(sf_path), exist_ok=True)
+                    tmp_sf = duckdb.connect(sf_path)
+                    tmp_sf.close()
+
+                if not os.path.exists(sf_path):
+                    raise FileNotFoundError(f"Salesforce cache not synced yet: {sf_path}")
+                esc_path = DuckDBManager._escape_sql_literal(sf_path)
                 conn.execute(f'ATTACH \'{esc_path}\' AS "{alias}" (READ_ONLY)')
                 mode_label = "Cached" if sync_mode == "cached" else "Live"
             elif source_type == "SQLITE":
@@ -1592,7 +1643,7 @@ class DuckDBManager:
                         )
             elif source_type in ("ORACLE", "ORACLE_DB") and sync_mode == "cached":
                 lines.append(f'CREATE SCHEMA IF NOT EXISTS "{alias}";')
-            elif source_type == "SERVICENOW":
+            elif source_type in ("SERVICENOW", "SALESFORCE"):
                 continue
             elif source_type == "SQLITE":
                 db_path = ds.get("db_path") or ds.get("file_path") or ""

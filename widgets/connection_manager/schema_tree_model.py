@@ -214,8 +214,8 @@ def _build_ds_node(conn_data: dict[str, Any], entry: dict[str, Any], collapse_ma
     elif spec and spec.is_file_based:
         fpath = ds_data.get("db_path") or ds_data.get("file_path") or ""
         tooltip = f"{ds_name} ({alias}) • Local File" + (f"\n{fpath}" if fpath else "")
-    elif source_type == "SERVICENOW":
-        inst = ds_data.get("instance_url") or ""
+    elif source_type in ("SERVICENOW", "SALESFORCE"):
+        inst = ds_data.get("instance_url") or ds_data.get("host") or ""
         tooltip = f"{ds_name} ({alias}) • Cached locally" + (f"\n{inst}" if inst else "")
     elif mode_label == "Cached":
         tooltip = f"{ds_name} ({alias}) • Cached local copy"
@@ -246,7 +246,7 @@ def _build_ds_node(conn_data: dict[str, Any], entry: dict[str, Any], collapse_ma
         collapse_main
         and len(schemas_map) == 1
         and "main" in schemas_map
-        and ((spec and spec.is_file_based) or is_oracle(source_type) or source_type == "SERVICENOW")
+        and ((spec and spec.is_file_based) or is_oracle(source_type) or source_type in ("SERVICENOW", "SALESFORCE"))
     )
 
     if schemas_map and not is_single_schema:
@@ -308,7 +308,7 @@ def _build_ds_node(conn_data: dict[str, Any], entry: dict[str, Any], collapse_ma
             qual = (
                 f"{alias}.{ft_name}"
                 if is_flat_file_src
-                or (ft_schema == "main" and (source_type in ("SQLITE", "SERVICENOW") or is_oracle(source_type)))
+                or (ft_schema == "main" and (source_type in ("SQLITE", "SERVICENOW", "SALESFORCE") or is_oracle(source_type)))
                 else f"{alias}.{ft_schema}.{ft_name}"
             )
             ds_node.add_child(

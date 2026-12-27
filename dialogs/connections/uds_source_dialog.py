@@ -51,6 +51,7 @@ from dialogs.connections.engine_forms import (
     OracleEngineForm,
     PostgresEngineForm,
     SQLiteEngineForm,
+    SalesforceEngineForm,
     ServiceNowEngineForm,
 )
 from ui.components import LoadingOverlay, PrimaryButton, SearchBox, SecondaryButton
@@ -208,7 +209,7 @@ class _SchemaTablePickerDialog(QDialog):
         self._checkbox_style.setParent(self.tree)
         self.tree.setStyle(self._checkbox_style)
         stype = (self.source_payload.get("source_type") or self.source_payload.get("db_type") or "").upper()
-        self._flat_tables_mode = stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE", "SERVICENOW")
+        self._flat_tables_mode = stype in ("CSV", "FILE", "FLAT_FILE", "EXCEL", "XLSX", "SQLITE", "SERVICENOW", "SALESFORCE")
         self.tree.setHeaderHidden(True)
         self.tree.setUniformRowHeights(True)
         self.tree.itemChanged.connect(self._on_item_changed)
@@ -499,7 +500,7 @@ class _SchemaTablePickerDialog(QDialog):
     def get_selected_tables(self) -> list[dict[str, str]]:
         """Returns [] if all tables are checked (meaning 'All'), otherwise the selected list."""
         stype = (self.source_payload.get("source_type") or self.source_payload.get("db_type") or "").upper()
-        is_sn = stype == "SERVICENOW"
+        is_sn = stype in ("SERVICENOW", "SALESFORCE")
         selected: list[dict[str, str]] = []
         seen_names: set[str] = set()
         if self._flat_tables_mode:
@@ -973,6 +974,7 @@ class UDSSourceDialog(QDialog):
         ("CSV", "CSV"),
         ("EXCEL", "Excel (.xlsx)"),
         ("SERVICENOW", "ServiceNow"),
+        ("SALESFORCE", "Salesforce"),
     ]
 
     def __init__(
@@ -1182,6 +1184,7 @@ class UDSSourceDialog(QDialog):
             "CSV": CSVEngineForm(),
             "EXCEL": ExcelEngineForm(),
             "SERVICENOW": ServiceNowEngineForm(),
+            "SALESFORCE": SalesforceEngineForm(),
         }
         self.engine_stack = QStackedWidget()
         self.engine_stack.setObjectName("configFormsStack")
@@ -1511,6 +1514,11 @@ class UDSSourceDialog(QDialog):
                 self.sync_hint_lbl.setText("Caches selected tables locally for fast queries (use Refresh to pull updates).")
             else:
                 self.sync_hint_lbl.setText("Fetches fresh records from the ServiceNow API on each query.")
+        elif stype == "SALESFORCE":
+            if mode == "cached":
+                self.sync_hint_lbl.setText("Caches selected objects locally for fast queries (use Refresh to pull updates).")
+            else:
+                self.sync_hint_lbl.setText("Fetches fresh records from Salesforce on each query.")
         elif mode == "cached":
             self.sync_hint_lbl.setText("Downloads and caches a local copy for fast queries (use Refresh to pull updates).")
         else:
@@ -1518,7 +1526,7 @@ class UDSSourceDialog(QDialog):
 
     def _refresh_scope_label(self) -> None:
         stype = self._current_source_type()
-        is_flat = stype in ("CSV", "FILE", "FLAT_FILE", "SQLITE", "SERVICENOW")
+        is_flat = stype in ("CSV", "FILE", "FLAT_FILE", "SQLITE", "SERVICENOW", "SALESFORCE")
         self.btn_select_scope.setText("Select Tables" if is_flat else "Select Schemas / Tables")
         if not self._selected_tables:
             self.scope_lbl.setText("All tables" if is_flat else "All schemas & tables")
@@ -1559,8 +1567,8 @@ class UDSSourceDialog(QDialog):
         if stype in ("SQLITE", "CSV", "FILE", "FLAT_FILE", "EXCEL"):
             path = str(src.get("db_path") or src.get("file_path") or "").strip().lower()
             return (stype, os.path.normpath(path) if path else "")
-        if stype == "SERVICENOW":
-            return (stype, str(src.get("instance_url") or src.get("service_url") or "").strip().lower().rstrip("/"))
+        if stype in ("SERVICENOW", "SALESFORCE"):
+            return (stype, str(src.get("instance_url") or src.get("service_url") or src.get("host") or "").strip().lower().rstrip("/"))
         return (
             stype,
             str(src.get("host") or "").strip().lower(),
@@ -2103,6 +2111,11 @@ class UDSSourceDialog(QDialog):
                 unchanged = all(
                     str(raw.get(k) or "") == str(linked.get(k) or "")
                     for k in ("auth_type", "client_id", "client_secret", "table_api_path")
+                )
+            if unchanged and stype == "SALESFORCE":
+                unchanged = all(
+                    str(raw.get(k) or "") == str(linked.get(k) or "")
+                    for k in ("auth_type", "client_id", "client_secret", "security_token", "domain")
                 )
             if unchanged:
                 linked_id = linked.get("id")
