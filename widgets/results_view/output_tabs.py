@@ -1,4 +1,6 @@
 from collections import Counter
+from decimal import Decimal
+import re
 from PySide6.QtCore import QObject, QSize, Qt, QRect
 from PySide6.QtGui import (
     QColor,
@@ -175,6 +177,8 @@ class FlatSelectionDelegate(QStyledItemDelegate):
     """Paints result-table selection with a soft, eye-friendly light blue."""
 
     ROW_HEIGHT: int = 28
+    _NUMERIC_RE = re.compile(r"^-?\d+(?:[.,]\d+)?$")
+    _NULL_COLOR = QColor("#94A3B8")
 
     def __init__(
         self,
@@ -192,6 +196,19 @@ class FlatSelectionDelegate(QStyledItemDelegate):
         self.hover_color = QColor(hover_color)
         self.text_color = QColor(text_color)
         self.row_height = row_height
+        self._mono_font = QFont("JetBrains Mono", 9)
+        self._mono_font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
+        self._mono_font.setStyleStrategy(QFont.StyleStrategy.PreferQuality)
+        self._null_font = QFont(self._mono_font)
+        self._null_font.setItalic(True)
+
+    @classmethod
+    def _is_numeric_value(cls, raw_value, text: str) -> bool:
+        if isinstance(raw_value, bool):
+            return False
+        if isinstance(raw_value, (int, float, Decimal)):
+            return True
+        return bool(text and cls._NUMERIC_RE.match(text))
 
     def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
         """Enforces uniform 28px row height across all cells while preserving column width calculation."""
@@ -233,9 +250,20 @@ class FlatSelectionDelegate(QStyledItemDelegate):
         paint_option.state &= ~QStyle.StateFlag.State_Selected
         paint_option.state &= ~QStyle.StateFlag.State_MouseOver
         paint_option.state &= ~QStyle.StateFlag.State_HasFocus
+        paint_option.font = self._mono_font
+
+        raw_value = index.data(Qt.ItemDataRole.EditRole)
+        display_text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        is_null = raw_value is None or display_text.strip().upper() == "NULL"
+        if is_null:
+            paint_option.font = self._null_font
+            paint_option.palette.setColor(QPalette.ColorRole.Text, self._NULL_COLOR)
+        elif self._is_numeric_value(raw_value, display_text.strip()):
+            paint_option.displayAlignment = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+
         if is_editing_cell:
             paint_option.text = ""
-        if (is_item_selected or is_item_hovered) and not is_editing_cell:
+        if (is_item_selected or is_item_hovered) and not is_editing_cell and not is_null:
             paint_option.palette.setColor(QPalette.ColorRole.Text, self.text_color)
         super().paint(painter, paint_option, index)
         painter.restore()
