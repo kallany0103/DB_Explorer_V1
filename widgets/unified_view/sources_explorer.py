@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from db.connectors import get_connector_icon_path
 from ui.icons import get_icon
+from ui.metadata_delegate import MetadataItemDelegate
 
 _BUTTON_WIDTH = 74
 _BUTTON_HEIGHT = 22
@@ -227,6 +228,7 @@ class SourcesExplorerPanel(QFrame):
             self.tree,
         )
         self._add_btn_delegate.button_clicked.connect(self.table_activated.emit)
+        self.tree.setItemDelegateForColumn(0, MetadataItemDelegate(self.tree))
         self.tree.setItemDelegateForColumn(1, self._add_btn_delegate)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self._main_layout.addWidget(self.tree, 1)
