@@ -1,54 +1,115 @@
 import pathlib
 from typing import Callable
-from PySide6.QtWidgets import (
-    QDialog,
-    QVBoxLayout,
-    QLabel,
-    QHBoxLayout,
-)
-from PySide6.QtCore import (
-    Qt,
-    QPoint,
-    QRect,
-    QTimer,
-    QPropertyAnimation,
-    QEasingCurve,
-)
-from PySide6.QtGui import (
-    QPainter,
-    QBrush,
-    QColor,
-    QPainterPath,
-    QMouseEvent,
-)
 
-from app_info import APP_COPYRIGHT, APP_NAME, APP_SUBTITLE, APP_VERSION
+from PySide6.QtCore import QEasingCurve
+from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPointF
+from PySide6.QtCore import QPropertyAnimation
+from PySide6.QtCore import QRectF
+from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QImage
+from PySide6.QtGui import QLinearGradient
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QPainter
+from PySide6.QtGui import QPainterPath
+from PySide6.QtGui import QPen
+from PySide6.QtGui import QRadialGradient
+from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QVBoxLayout
 
-_PROGRESS_BAR_H = 3
+from app_info import APP_NAME
+from app_info import APP_SUBTITLE
+from app_info import APP_VERSION
+
+_CARD_W = 600
+_CARD_H = 360
+_BAR_H = 3.0
+
+
+def _paint_dark_ide_backdrop(painter: QPainter, w: float, h: float) -> None:
+    """Paint the dark DataGrip-inspired slate backdrop and node-mesh motif."""
+    bg = QLinearGradient(0, 0, w, h)
+    bg.setColorAt(0.0, QColor("#0B1120"))
+    bg.setColorAt(0.55, QColor("#0F172A"))
+    bg.setColorAt(1.0, QColor("#111827"))
+    painter.fillRect(QRectF(0, 0, w, h), bg)
+
+    glow_left = QRadialGradient(QPointF(88, 92), 180)
+    glow_left.setColorAt(0.0, QColor(56, 189, 248, 42))
+    glow_left.setColorAt(1.0, QColor(56, 189, 248, 0))
+    painter.fillRect(QRectF(0, 0, w, h), glow_left)
+
+    glow_right = QRadialGradient(QPointF(w - 110, 150), 220)
+    glow_right.setColorAt(0.0, QColor(129, 140, 248, 52))
+    glow_right.setColorAt(0.55, QColor(52, 211, 153, 18))
+    glow_right.setColorAt(1.0, QColor(15, 23, 42, 0))
+    painter.fillRect(QRectF(0, 0, w, h), glow_right)
+
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(148, 163, 184, 24))
+    for gx in range(int(w * 0.52), int(w) - 16, 22):
+        for gy in range(28, int(h) - 28, 22):
+            painter.drawEllipse(QPointF(gx, gy), 1.2, 1.2)
+
+    nodes = (
+        (w - 180, 92, 9.0, QColor(56, 189, 248, 200)),
+        (w - 78, 118, 11.0, QColor(129, 140, 248, 210)),
+        (w - 148, 214, 10.0, QColor(52, 211, 153, 200)),
+        (w - 58, 242, 8.0, QColor(251, 113, 133, 195)),
+    )
+    edges = ((0, 1), (0, 2), (1, 2), (1, 3), (2, 3))
+    painter.setPen(QPen(QColor(56, 189, 248, 58), 1.6))
+    for a, b in edges:
+        painter.drawLine(QPointF(nodes[a][0], nodes[a][1]), QPointF(nodes[b][0], nodes[b][1]))
+
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(QColor(148, 163, 184, 24), 1.0))
+    painter.drawEllipse(QPointF(w - 122, 166), 88, 88)
+    painter.setPen(QPen(QColor(148, 163, 184, 16), 1.0))
+    painter.drawEllipse(QPointF(w - 122, 166), 126, 126)
+
+    for nx, ny, nr, color in nodes:
+        halo = QRadialGradient(QPointF(nx, ny), nr * 2.8)
+        halo.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), 85))
+        halo.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(QPointF(nx, ny), nr * 2.8, nr * 2.8)
+        painter.setBrush(color)
+        painter.drawEllipse(QPointF(nx, ny), nr, nr)
+        painter.setBrush(QColor(255, 255, 255, 210))
+        painter.drawEllipse(QPointF(nx, ny), nr * 0.34, nr * 0.34)
+
+    top_line = QLinearGradient(0, 0, w, 0)
+    top_line.setColorAt(0.0, QColor("#38BDF8"))
+    top_line.setColorAt(0.5, QColor("#818CF8"))
+    top_line.setColorAt(1.0, QColor("#34D399"))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(top_line)
+    painter.drawRect(QRectF(0, 0, w, 2.5))
 
 
 class SplashScreen(QDialog):
+    """Dark DataGrip-style startup splash card matching the Sample 2 installer."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("splashCard")
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.Tool
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-
-        self.setFixedSize(520, 320)
-        qss_path = pathlib.Path(__file__).parent.parent / "ui" / "splash.qss"
-        if qss_path.exists():
-            with open(qss_path, "r", encoding="utf-8") as f:
-                self.setStyleSheet(f.read())
+        self.setFixedSize(_CARD_W, _CARD_H)
         self._drag_offset: QPoint | None = None
 
-        # Progress values: current (animated float) and target (set by callers)
         self._current_progress: float = 0.0
         self._target_progress: float = 0.0
 
-        # Animation timer for fluid 60 FPS progress bar easing
         self._anim_timer = QTimer(self)
         self._anim_timer.setInterval(16)
         self._anim_timer.timeout.connect(self._step_animation)
@@ -56,60 +117,51 @@ class SplashScreen(QDialog):
 
         self._fade_anim: QPropertyAnimation | None = None
 
-        # Reserve bottom pixels for the hand-drawn progress bar
-        _BOTTOM_PADDING = _PROGRESS_BAR_H + 20   # breathing room above bar
+        icon_path = pathlib.Path(__file__).parent.parent / "assets" / "app_icon.png"
+        self._icon_img: QImage | None = None
+        if icon_path.exists():
+            self._icon_img = QImage(str(icon_path)).scaled(
+                62,
+                62,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
 
-        # Main layout — leave bottom padding so labels don't overlap the bar
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, _BOTTOM_PADDING)
-        main_layout.setSpacing(0)
-
-        # ── Center block (title + subtitle) 
-        center_layout = QVBoxLayout()
-        center_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(42, 138, 220, 44)
+        layout.setSpacing(0)
 
         title_label = QLabel(APP_NAME)
         title_label.setObjectName("splashTitle")
-        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_label.setStyleSheet(
+            "QLabel#splashTitle { color: #F8FAFC; font-size: 20pt; font-weight: 400; }"
+        )
+        layout.addWidget(title_label)
+        layout.addSpacing(4)
 
         subtitle_label = QLabel(APP_SUBTITLE)
         subtitle_label.setObjectName("splashSubtitle")
-        subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle_label.setStyleSheet(
+            "QLabel#splashSubtitle { color: #94A3B8; font-size: 10pt; font-weight: 400; }"
+        )
+        layout.addWidget(subtitle_label)
 
-        center_layout.addWidget(title_label)
-        center_layout.addSpacing(8)
-        center_layout.addWidget(subtitle_label)
+        layout.addStretch()
 
-        # ── Bottom info row (status / copyright / version) 
-        bottom_layout = QVBoxLayout()
-        bottom_layout.setContentsMargins(30, 0, 30, 10)
-
-        self.status_label = QLabel("Starting up")
+        self.status_label = QLabel("Starting up...")
         self.status_label.setObjectName("splashStatus")
-        self.status_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.status_label.setStyleSheet(
+            "QLabel#splashStatus { color: #CBD5E1; font-size: 9pt; font-weight: 400; }"
+        )
+        layout.addWidget(self.status_label)
+        layout.addSpacing(4)
 
-        info_row = QHBoxLayout()
-
-        copyright_label = QLabel(APP_COPYRIGHT)
-        copyright_label.setObjectName("splashCopyright")
-        copyright_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
-
-        version_label = QLabel(f"v{APP_VERSION}")
-        version_label.setObjectName("splashVersion")
-        version_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-
-        info_row.addWidget(copyright_label)
-        info_row.addWidget(version_label)
-
-        bottom_layout.addWidget(self.status_label)
-        bottom_layout.addSpacing(5)
-        bottom_layout.addLayout(info_row)
-
-        # ── Assemble 
-        main_layout.addStretch()
-        main_layout.addLayout(center_layout)
-        main_layout.addStretch()
-        main_layout.addLayout(bottom_layout)
+        footer_label = QLabel(f"v{APP_VERSION}  \u00b7  Datafluent BD")
+        footer_label.setObjectName("splashFooter")
+        footer_label.setStyleSheet(
+            "QLabel#splashFooter { color: #64748B; font-size: 8.5pt; font-weight: 400; }"
+        )
+        layout.addWidget(footer_label)
 
     # ── Animation Step 
 
@@ -125,49 +177,40 @@ class SplashScreen(QDialog):
 
     # ── Drawing 
 
-    def paintEvent(self, event):
+    def paintEvent(self, event) -> None:
+        del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-        w, h = self.width(), self.height()
-        radius = 16
-
-        # Rounded clip path — everything drawn here is clipped inside the corners
+        w, h = float(self.width()), float(self.height())
         path = QPainterPath()
-        path.addRoundedRect(0, 0, w, h, radius, radius)
+        path.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 14.0, 14.0)
         painter.setClipPath(path)
 
-        # White background
-        painter.fillPath(path, QBrush(QColor("#FFFFFF")))
+        _paint_dark_ide_backdrop(painter, w, h)
 
-        # Subtle colour blobs
+        if self._icon_img is not None:
+            painter.drawImage(42, 56, self._icon_img)
+
+        # Gradient progress bar along the bottom inside rounded clip
+        bar_y = h - _BAR_H
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(66, 133, 244, 15))    # Blue
-        painter.drawEllipse(350, -50, 300, 300)
-        painter.setBrush(QColor(52, 168, 83, 10))     # Green
-        painter.drawEllipse(450, 200, 150, 150)
-        painter.setBrush(QColor(234, 67, 53, 10))     # Red
-        painter.drawEllipse(-80, -80, 250, 250)
-        painter.setBrush(QColor(250, 187, 5, 8))      # Yellow
-        painter.drawEllipse(-50, 220, 200, 200)
+        painter.setBrush(QColor(30, 41, 59, 220))
+        painter.drawRect(QRectF(0, bar_y, w, _BAR_H))
 
-        # ── Progress bar drawn inside the clip — never escapes rounded corners ──
-        bar_h = _PROGRESS_BAR_H
-        bar_y = h - bar_h
-
-        # Track (light grey)
-        painter.setBrush(QColor("#F1F3F4"))
-        painter.drawRect(QRect(0, bar_y, w, bar_h))
-
-        # Fill (Blue) with animated progress value
-        filled_w = int(w * self._current_progress / 100.0)
+        filled_w = w * (self._current_progress / 100.0)
         if filled_w > 0:
-            painter.setBrush(QColor("#1A73E8"))
-            painter.drawRect(QRect(0, bar_y, filled_w, bar_h))
+            grad = QLinearGradient(0, bar_y, w, bar_y)
+            grad.setColorAt(0.0, QColor("#38BDF8"))
+            grad.setColorAt(0.55, QColor("#818CF8"))
+            grad.setColorAt(1.0, QColor("#34D399"))
+            painter.setBrush(grad)
+            painter.drawRect(QRectF(0, bar_y, filled_w, _BAR_H))
 
-        # Subtle border
-        painter.setPen(QColor("#DADCE0"))
+        # Crisp subtle border
         painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#334155"), 1.0))
         painter.drawPath(path)
 
     # ── Public API 
@@ -187,7 +230,7 @@ class SplashScreen(QDialog):
     def fade_close(
         self,
         on_finished: Callable[[], None] | None = None,
-        duration: int = 200
+        duration: int = 200,
     ) -> None:
         """Smoothly fades out the splash window before closing."""
         self._anim_timer.stop()
@@ -207,16 +250,16 @@ class SplashScreen(QDialog):
 
     # ── Drag support 
 
-    def mousePressEvent(self, event: QMouseEvent):
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event: QMouseEvent):
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent):
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         self._drag_offset = None
         super().mouseReleaseEvent(event)
