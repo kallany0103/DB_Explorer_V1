@@ -1090,12 +1090,6 @@ class ConnectionDialogs:
                 self._reload_and_expand_group(parent_item)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
 
-                # Automatically enable essential FDW extensions (postgres_fdw, sqlite_fdw, oracle_fdw, file_fdw)
-                try:
-                    db.ensure_host_fdw_extensions(data)
-                except Exception as ext_err:
-                    print(f"Notice: Background FDW extension initialization notice: {ext_err}")
-
             except Exception as e:
                 QMessageBox.critical(
                     self.manager,
