@@ -454,7 +454,7 @@ class SchemaLoader:
             for table_name in sorted(schema.keys()):
                 sheet_node = _SchemaNode(
                     text=table_name,
-                    type_text="Sheet",
+                    type_text="Table",
                     icon_name="msc.table",
                     icon_color="#16A34A",
                     user_data={
