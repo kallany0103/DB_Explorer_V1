@@ -136,7 +136,7 @@ QPushButton#uvPreviewBtn {
     background-color: #15803d;
     border: 1px solid #166534;
     border-radius: 5px;
-    padding: 4px 14px;
+    padding: 6px 14px;
     min-height: 20px;
     color: #ffffff;
     font-weight: 400;
