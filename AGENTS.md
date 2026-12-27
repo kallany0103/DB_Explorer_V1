@@ -89,6 +89,36 @@ Universal_SQL_Client.spec
 | **No magic numbers** | Use named constants or `Enum` members |
 | **Size limits** | Functions ≤ 30 lines · Classes ≤ 300 lines · Files ≤ 500 lines (for new files; do not split existing large files unless requested) |
 
+### Naming & Readability
+
+- **No single-letter or cryptic variable names** in loops or comprehensions — use full, descriptive names (`view_record` not `v`, `data_source` not `d`, `schema_tables` not `sch_dict`).
+- **Avoid unnecessary abbreviations** (`original_schema` not `orig_schema`, `catalog_name` not `cat_name`, `target_schema` not `sch_name`). Standard domain acronyms like `sql`, `id`, `db`, `url` are fine.
+- **Action-oriented function names** — start functions with a clear verb that describes what they return or do (e.g., `find_conflicting_view`, `get_saved_view_keys`, `raise_if_view_name_exists`).
+- **Prefer plain `for` loops over dense comprehensions** — if a comprehension spans multiple lines, builds tuples, or combines filtering with normalization, write a plain `for` loop or extract a small helper function instead.
+- **Never trade clarity for clever one-liners** — code should read naturally top-to-bottom for a human developer.
+
+```python
+# Avoid: cryptic loop variables and dense multi-line comprehension
+existing_keys = {
+    (
+        str(v.get("schema_name") or "main").strip().lower(),
+        str(v.get("view_name") or "").strip().lower(),
+    )
+    for v in db.get_unified_views_by_connection(conn_id)
+    if v.get("view_name")
+}
+
+# Prefer: descriptive names and a readable loop
+existing_view_keys: set[tuple[str, str]] = set()
+for view_record in db.get_unified_views_by_connection(connection_id):
+    view_name = view_record.get("view_name")
+    if not view_name:
+        continue
+    schema_name = str(view_record.get("schema_name") or "main").strip().lower()
+    normalized_name = str(view_name).strip().lower()
+    existing_view_keys.add((schema_name, normalized_name))
+```
+
 ---
 
 ## 5. Python Best Practices
