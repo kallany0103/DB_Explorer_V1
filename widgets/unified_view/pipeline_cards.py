@@ -883,7 +883,6 @@ class PreviewAndSqlCard(_CollapsibleCard):
         self.run_preview_btn.style().polish(self.run_preview_btn)
         self.preview_mode_btn.setChecked(True)
         self.preview_status.setText("Running cross-source preview...")
-        self.summary_lbl.setText("Running...")
 
     def _reset_preview_button(self) -> None:
         """Restore Run Preview button text and icon after execution without changing its size."""

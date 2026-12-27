@@ -11,6 +11,22 @@ _WINDOW_BORDER_COLORS: dict[str, tuple[str, str]] = {
     "Light Green": ("#7FA17F", "#C0CFC0"),
     "Grey (Default)": ("#9AA3AF", "#CBD2DA"),
 }
+_FONTS_LOADED = False
+
+
+def _load_bundled_fonts() -> None:
+    """Register bundled SIL OFL fonts (Inter, JetBrains Mono) from assets/fonts once."""
+    global _FONTS_LOADED
+    if _FONTS_LOADED:
+        return
+    fonts_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "fonts"
+    )
+    if os.path.isdir(fonts_dir):
+        for name in sorted(os.listdir(fonts_dir)):
+            if name.lower().endswith((".ttf", ".otf")):
+                QFontDatabase.addApplicationFont(os.path.join(fonts_dir, name))
+    _FONTS_LOADED = True
 
 
 def get_window_border_color(theme_name: str | None, is_active: bool) -> str:
@@ -50,9 +66,14 @@ def setup_theme(app: QApplication, theme_name=None):
     to ensure consistent rendering across Windows 10, Windows 11, and other OSes.
     """
     app.setStyle("Fusion")
-    ui_font = _resolve_font_family(("Segoe UI Variable", "Segoe UI"))
+    _load_bundled_fonts()
+    ui_font = _resolve_font_family(("Inter", "Segoe UI Variable", "Segoe UI"))
     sidebar_font = _resolve_font_family(("Inter", "Segoe UI Variable", "Segoe UI"))
-    app.setFont(QFont(ui_font, 9))
+    mono_font = _resolve_font_family(("JetBrains Mono", "Cascadia Code", "Consolas"))
+    base_font = QFont(ui_font, 9)
+    base_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    base_font.setStyleStrategy(QFont.StyleStrategy.PreferQuality)
+    app.setFont(base_font)
     
     if theme_name is None:
         theme_name = get_saved_theme()
@@ -109,6 +130,14 @@ def setup_theme(app: QApplication, theme_name=None):
             'font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;',
             f'font-family: "{ui_font}", sans-serif;',
         )
+        qss = qss.replace(
+            "font-family: Consolas, monospace;",
+            f'font-family: "{mono_font}", Consolas, monospace;',
+        )
+        qss = qss.replace(
+            "font-family: 'Consolas', monospace;",
+            f'font-family: "{mono_font}", Consolas, monospace;',
+        )
             
         if theme_name == "Light Blue":
             qss = qss.replace("#9FA6AF", "#859FB3")
@@ -119,5 +148,12 @@ def setup_theme(app: QApplication, theme_name=None):
             qss = qss.replace("#8B929B", "#839E83")
             qss = qss.replace("#8E959E", "#7EB07E")
             
+        # Resolve relative url(assets/...) paths to absolute forward-slash paths so QSS
+        # icons (chevrons, scrollbars, close, checkboxes) work regardless of working dir.
+        assets_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets"
+        ).replace("\\", "/")
+        qss = qss.replace("url(assets/", f"url({assets_dir}/")
+
         app.setStyleSheet(qss)
 

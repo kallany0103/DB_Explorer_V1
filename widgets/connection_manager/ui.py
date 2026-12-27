@@ -10,6 +10,7 @@ from PySide6.QtCore import QModelIndex, QRect, QRectF, QSize, QSortFilterProxyMo
 from db import resource_path
 from ui.components import SearchBox
 from ui.icons import get_icon, AppIcons
+from ui.metadata_delegate import MetadataItemDelegate
 
 
 class SidebarTreeView(QTreeView):
@@ -196,6 +197,9 @@ class ConnectionUI:
         self.manager.tree.setHeaderHidden(True)
         self.manager.tree.setIndentation(18)
         self.manager.tree.setUniformRowHeights(True)
+        self.manager.tree.setItemDelegateForColumn(
+            0, MetadataItemDelegate(self.manager.tree, enable_hierarchy=True)
+        )
 
         self.manager.model = QStandardItemModel()
         self.manager.model.setHorizontalHeaderLabels(['Object Explorer'])
@@ -228,6 +232,9 @@ class ConnectionUI:
             lambda _idx: QTimer.singleShot(0, self.manager.tree_helpers.update_schema_column_widths)
         )
         self.manager.schema_tree.setIndentation(26)
+        self.manager.schema_tree.setItemDelegateForColumn(
+            0, MetadataItemDelegate(self.manager.schema_tree)
+        )
 
         self.manager.schema_tree.header().resizeSection(0, 140)
 

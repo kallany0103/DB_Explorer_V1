@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -303,12 +304,30 @@ class DuckDBManager:
         return ThreadSafeConnectionProxy(conn)
 
     @staticmethod
+    def _resolve_cache_duckdb_path(filename: str) -> str:
+        """Return the local cache DB path under ``databases/cache/``, migrating legacy files when possible."""
+        from db.db_connections import user_data_path
+
+        cache_path = Path(user_data_path(f"databases/cache/{filename}"))
+        legacy_path = Path(user_data_path(f"databases/{filename}"))
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if not cache_path.exists() and legacy_path.exists():
+            try:
+                shutil.move(str(legacy_path), str(cache_path))
+                for suffix in (".wal", ".tmp"):
+                    sidecar = Path(f"{legacy_path}{suffix}")
+                    if sidecar.exists():
+                        shutil.move(str(sidecar), f"{cache_path}{suffix}")
+            except OSError:
+                return str(legacy_path.resolve())
+
+        return str(cache_path.resolve())
+
+    @staticmethod
     def get_servicenow_duckdb_path(conn_id: str | int) -> str:
         """Returns the local DuckDB database path for a ServiceNow connection."""
-        from db.db_connections import user_data_path
-        db_file = user_data_path(f"databases/servicenow_{conn_id}.duckdb")
-        Path(db_file).parent.mkdir(parents=True, exist_ok=True)
-        return str(Path(db_file).resolve())
+        return DuckDBManager._resolve_cache_duckdb_path(f"servicenow_{conn_id}.duckdb")
 
     @staticmethod
     def create_servicenow_session(
@@ -341,10 +360,7 @@ class DuckDBManager:
     @staticmethod
     def get_salesforce_duckdb_path(conn_id: str | int) -> str:
         """Returns the local DuckDB database path for a Salesforce connection."""
-        from db.db_connections import user_data_path
-        db_file = user_data_path(f"databases/salesforce_{conn_id}.duckdb")
-        Path(db_file).parent.mkdir(parents=True, exist_ok=True)
-        return str(Path(db_file).resolve())
+        return DuckDBManager._resolve_cache_duckdb_path(f"salesforce_{conn_id}.duckdb")
 
     @staticmethod
     def create_salesforce_session(conn_id: str | int) -> duckdb.DuckDBPyConnection:
@@ -369,10 +385,7 @@ class DuckDBManager:
     @staticmethod
     def get_uds_duckdb_path(conn_id: str | int) -> str:
         """Returns the local persistent workspace path for a UDS connection."""
-        from db.db_connections import user_data_path
-        db_file = user_data_path(f"databases/uds_{conn_id}.duckdb")
-        Path(db_file).parent.mkdir(parents=True, exist_ok=True)
-        return str(Path(db_file).resolve())
+        return DuckDBManager._resolve_cache_duckdb_path(f"uds_{conn_id}.duckdb")
 
     @staticmethod
     def _escape_sql_literal(value: Any) -> str:

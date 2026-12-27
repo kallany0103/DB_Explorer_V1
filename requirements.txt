@@ -20,3 +20,4 @@ orjson==3.13.0
 loguru==0.8.0
 simple-salesforce==1.12.11
 sqlparse==0.5.5
+velopack==1.2.161

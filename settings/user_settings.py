@@ -23,7 +23,7 @@ class UserSettings(BaseModel):
     confirm_tab_close: bool = True
     restore_session_on_startup: bool = True
 
-    editor_font_family: str = "Consolas"
+    editor_font_family: str = "JetBrains Mono"
     editor_font_size: int = 10
     editor_tab_size: int = 4
     editor_word_wrap: bool = False

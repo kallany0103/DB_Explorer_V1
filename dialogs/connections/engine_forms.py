@@ -4,10 +4,10 @@ import os
 import json
 import sqlite3
 from typing import Any
-from PySide6.QtCore import QSize, Qt, QSettings, QTimer, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QRect, QSize, Qt, QSettings, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter
 
-from db.connectors import get_connector_icon_path
+from db.connectors import get_connector_icon_path, get_connector_short_label, normalize_connector_code
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -27,14 +27,16 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QSizePolicy,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
 
 import db
 from db.metadata.retrieval import get_groups_by_type
-from db.engines.duckdb_manager import DuckDBManager
-from ui.components import CompactButton, PasswordBox
+from ui.components import CompactButton, ConfirmDialog, PasswordBox
 from ui.feature_flags import import_feature_symbol
 from ui.icons import get_icon
 
@@ -243,6 +245,9 @@ class BaseEngineForm(QWidget):
         if self.group_combo.currentIndex() == -1:
             return False, "Please select or create a connection group."
         return True, ""
+
+    def validate_for_test(self) -> tuple[bool, str]:
+        return self.validate_inputs()
 
     def test_connection(self) -> tuple[bool, str]:
         return True, "Success"
@@ -1517,8 +1522,109 @@ class ExcelEngineForm(BaseEngineForm):
         return ok, msg
 
 
+def _normalize_compare_key(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+class _UDPSourceItemDelegate(QStyledItemDelegate):
+    """Renders UDP source rows with clear primary/secondary visual hierarchy and right-elision."""
+
+    ROW_HEIGHT = 34
+    ICON_SIZE = 18
+    H_PAD = 8
+    GAP = 8
+
+    def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
+        base = super().sizeHint(option, index)
+        return QSize(base.width(), self.ROW_HEIGHT)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        meta = index.data(Qt.ItemDataRole.UserRole) or {}
+        name = str(meta.get("name") or index.data(Qt.ItemDataRole.DisplayRole) or "")
+        alias = str(meta.get("alias") or "")
+        type_label = str(meta.get("type_label") or "")
+        icon: QIcon | None = index.data(Qt.ItemDataRole.DecorationRole)
+
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = option.rect.adjusted(2, 1, -2, -1)
+        if selected:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#EFF6FF"))
+            painter.drawRoundedRect(rect, 4, 4)
+        elif hovered:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#F8FAFC"))
+            painter.drawRoundedRect(rect, 4, 4)
+
+        # Subtle row divider when unselected
+        if not selected:
+            painter.setPen(QColor("#F1F5F9"))
+            painter.drawLine(option.rect.left() + self.H_PAD, option.rect.bottom(), option.rect.right() - self.H_PAD, option.rect.bottom())
+
+        x = rect.left() + self.H_PAD
+        if isinstance(icon, QIcon) and not icon.isNull():
+            iy = rect.top() + (rect.height() - self.ICON_SIZE) // 2
+            icon.paint(painter, QRect(x, iy, self.ICON_SIZE, self.ICON_SIZE))
+            x += self.ICON_SIZE + self.GAP
+
+        # Right-aligned muted type label
+        base_font = QFont(option.font)
+        base_font.setWeight(QFont.Weight.Normal)
+        meta_font = QFont(base_font)
+        if base_font.pointSizeF() > 0:
+            meta_font.setPointSizeF(max(7.5, base_font.pointSizeF() - 0.5))
+
+        meta_fm = QFontMetrics(meta_font)
+        name_fm = QFontMetrics(base_font)
+
+        right_edge = rect.right() - self.H_PAD
+        type_w = meta_fm.horizontalAdvance(type_label) if type_label else 0
+        if type_label:
+            type_rect = QRect(right_edge - type_w, rect.top(), type_w, rect.height())
+            painter.setFont(meta_font)
+            painter.setPen(QColor("#3B82F6") if selected else QColor("#64748B"))
+            painter.drawText(type_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, type_label)
+            right_edge -= type_w + self.GAP * 2
+
+        avail_w = max(0, right_edge - x)
+        name_color = QColor("#1D4ED8") if selected else QColor("#111827")
+        alias_color = QColor("#60A5FA") if selected else QColor("#6B7280")
+
+        if alias and avail_w > 0:
+            sep = " · "
+            sep_w = meta_fm.horizontalAdvance(sep)
+            alias_w = meta_fm.horizontalAdvance(alias)
+            name_w = name_fm.horizontalAdvance(name)
+            if name_w + sep_w + alias_w <= avail_w:
+                painter.setFont(base_font)
+                painter.setPen(name_color)
+                painter.drawText(QRect(x, rect.top(), name_w + 1, rect.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+                x += name_w
+                painter.setFont(meta_font)
+                painter.setPen(alias_color)
+                painter.drawText(QRect(x, rect.top(), sep_w + alias_w + 1, rect.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{sep}{alias}")
+            else:
+                # Prioritize the primary name; elide cleanly with no horizontal scroll.
+                elided_name = name_fm.elidedText(name, Qt.TextElideMode.ElideRight, avail_w)
+                painter.setFont(base_font)
+                painter.setPen(name_color)
+                painter.drawText(QRect(x, rect.top(), avail_w, rect.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_name)
+        elif avail_w > 0:
+            elided_name = name_fm.elidedText(name, Qt.TextElideMode.ElideRight, avail_w)
+            painter.setFont(base_font)
+            painter.setPen(name_color)
+            painter.drawText(QRect(x, rect.top(), avail_w, rect.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_name)
+
+        painter.restore()
+
+
 class UDSEngineForm(BaseEngineForm):
-    """Configuration form for Unified Data Source (UDS) workspaces."""
+    """Configuration form for Unified Data Plane (UDP) workspaces."""
 
     code = "UDP"
     title_text = "Unified Data Plane"
@@ -1529,8 +1635,8 @@ class UDSEngineForm(BaseEngineForm):
         self._pending_sources: list[dict[str, Any]] = []
         self._short_edited = False
 
-        self.name_input.setPlaceholderText("e.g. Analytics UDS")
-        self.short_name_input.setPlaceholderText("e.g. analytics_uds")
+        self.name_input.setPlaceholderText("e.g. Analytics UDP")
+        self.short_name_input.setPlaceholderText("e.g. analytics_udp")
         self.name_input.textChanged.connect(self._on_name_changed)
         self.short_name_input.textEdited.connect(self._on_short_edited)
 
@@ -1538,32 +1644,49 @@ class UDSEngineForm(BaseEngineForm):
 
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 4)
-        btn_row.setSpacing(8)
+        btn_row.setSpacing(6)
 
-        self.add_source_btn = CompactButton("+ Add Data Source")
+        self.add_source_btn = CompactButton("Add Data Source")
+        self.add_source_btn.setIcon(get_icon("msc.add", color="#2563EB"))
+        self.add_source_btn.setIconSize(QSize(14, 14))
         self.add_source_btn.clicked.connect(self._on_add_source)
+
+        self.edit_source_btn = CompactButton("Edit")
+        self.edit_source_btn.setIcon(get_icon("msc.edit", color="#475569"))
+        self.edit_source_btn.setIconSize(QSize(14, 14))
+        self.edit_source_btn.setEnabled(False)
+        self.edit_source_btn.clicked.connect(self._on_edit_source)
+
         self.remove_source_btn = CompactButton("Remove")
+        self.remove_source_btn.setIcon(get_icon("msc.trash", color="#DC2626"))
+        self.remove_source_btn.setIconSize(QSize(14, 14))
         self.remove_source_btn.setEnabled(False)
         self.remove_source_btn.clicked.connect(self._on_remove_source)
 
-        self.sources_hint_lbl = QLabel("Optional: add sources now or later from the explorer.")
-        self.sources_hint_lbl.setObjectName("udsSourcesHint")
-        self.sources_hint_lbl.setStyleSheet("QLabel#udsSourcesHint { color: #6b7280; font-size: 8.5pt; }")
-
         btn_row.addWidget(self.add_source_btn)
+        btn_row.addWidget(self.edit_source_btn)
         btn_row.addWidget(self.remove_source_btn)
-        btn_row.addWidget(self.sources_hint_lbl, 1)
+        btn_row.addStretch(1)
         self.main_layout.addLayout(btn_row)
 
         self.sources_list = QListWidget()
         self.sources_list.setObjectName("udsFormSourcesList")
         self.sources_list.setIconSize(QSize(18, 18))
-        self.sources_list.setMinimumHeight(130)
-        self.sources_list.setMaximumHeight(200)
-        self.sources_list.currentRowChanged.connect(
-            lambda row: self.remove_source_btn.setEnabled(0 <= row < len(self._pending_sources))
-        )
+        self.sources_list.setUniformItemSizes(True)
+        self.sources_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sources_list.setMouseTracking(True)
+        self.sources_list.setItemDelegate(_UDPSourceItemDelegate(self.sources_list))
+        self.sources_list.setMinimumHeight(110)
+        self.sources_list.setMaximumHeight(160)
+        self.sources_list.currentRowChanged.connect(lambda _row: self._update_source_actions())
+        self.sources_list.itemDoubleClicked.connect(lambda _item: self._on_edit_source())
         self.main_layout.addWidget(self.sources_list)
+
+        self.sources_hint_lbl = QLabel()
+        self.sources_hint_lbl.setObjectName("udsSourcesHint")
+        self.sources_hint_lbl.setStyleSheet("QLabel#udsSourcesHint { color: #6b7280; font-size: 8.5pt; }")
+        self.main_layout.addWidget(self.sources_hint_lbl)
+        self._update_sources_hint()
 
     def _on_name_changed(self, text: str) -> None:
         if not self._short_edited:
@@ -1572,20 +1695,63 @@ class UDSEngineForm(BaseEngineForm):
     def _on_short_edited(self, _text: str) -> None:
         self._short_edited = bool(self.short_name_input.text().strip())
 
+    def _update_source_actions(self) -> None:
+        has_selection = 0 <= self.sources_list.currentRow() < len(self._pending_sources)
+        self.edit_source_btn.setEnabled(has_selection)
+        self.remove_source_btn.setEnabled(has_selection)
+
+    def _update_sources_hint(self) -> None:
+        count = len(self._pending_sources)
+        if count == 0:
+            self.sources_hint_lbl.setText("Optional: add sources now or later from the explorer.")
+        elif count == 1:
+            self.sources_hint_lbl.setText("1 data source added. Double-click to edit.")
+        else:
+            self.sources_hint_lbl.setText(f"{count} data sources added. Double-click to edit.")
+
+    def _extract_source_meta(self, src: dict[str, Any]) -> tuple[str, str, str, str]:
+        stype = normalize_connector_code(src.get("source_type") or "POSTGRES")
+        type_label = get_connector_short_label(stype)
+        dname = src.get("display_name") or src.get("name") or src.get("alias") or type_label
+        raw_alias = (src.get("alias") or src.get("source_name") or "").strip()
+        show_alias = (
+            raw_alias
+            if raw_alias and _normalize_compare_key(raw_alias) != _normalize_compare_key(dname)
+            else ""
+        )
+        return stype, dname, show_alias, type_label
+
+    def _format_source_label(self, src: dict[str, Any]) -> str:
+        _stype, dname, show_alias, type_label = self._extract_source_meta(src)
+        if show_alias:
+            return f"{dname} ({type_label} · {show_alias})"
+        return f"{dname} ({type_label})"
+
     def _refresh_sources_list(self) -> None:
         self.sources_list.clear()
         for src in self._pending_sources:
-            stype = (src.get("source_type") or "POSTGRES").upper()
-            dname = src.get("display_name") or src.get("name") or src.get("alias") or stype
-            alias = src.get("alias") or src.get("source_name") or ""
-            label = f"{dname}  ({stype}" + (f" · {alias})" if alias else ")")
-            item = QListWidgetItem(label)
+            stype, dname, show_alias, type_label = self._extract_source_meta(src)
+            item = QListWidgetItem(dname)
+            item.setData(
+                Qt.ItemDataRole.UserRole,
+                {
+                    "name": dname,
+                    "alias": show_alias,
+                    "type_label": type_label,
+                },
+            )
+            full_alias = (src.get("alias") or src.get("source_name") or "").strip()
+            tooltip_lines = [f"Name: {dname}", f"Type: {type_label}"]
+            if full_alias:
+                tooltip_lines.append(f"SQL Alias: {full_alias}")
+            item.setToolTip("\n".join(tooltip_lines))
             icon_rel = get_connector_icon_path(stype) or "assets/unified_data_source.svg"
             icon_path = db.resource_path(icon_rel)
             if os.path.exists(icon_path):
                 item.setIcon(QIcon(icon_path))
             self.sources_list.addItem(item)
-        self.remove_source_btn.setEnabled(0 <= self.sources_list.currentRow() < len(self._pending_sources))
+        self._update_source_actions()
+        self._update_sources_hint()
 
     def _on_add_source(self) -> None:
         uds_source_dlg_cls = import_feature_symbol(
@@ -1602,11 +1768,58 @@ class UDSEngineForm(BaseEngineForm):
             self._refresh_sources_list()
             self.sources_list.setCurrentRow(len(self._pending_sources) - 1)
 
+    def _on_edit_source(self) -> None:
+        row = self.sources_list.currentRow()
+        if not (0 <= row < len(self._pending_sources)):
+            return
+        uds_source_dlg_cls = import_feature_symbol(
+            "unified_data_source",
+            "dialogs.connections.uds_source_dialog",
+            "UDSSourceDialog",
+        )
+        if uds_source_dlg_cls is None:
+            QMessageBox.warning(self, "Unavailable", "UDP support is disabled.")
+            return
+        others = [s for idx, s in enumerate(self._pending_sources) if idx != row]
+        dialog = uds_source_dlg_cls(
+            self,
+            conn_data=self._pending_sources[row],
+            is_editing=True,
+            existing_sources=others,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._pending_sources[row] = dialog.getData()
+            self._refresh_sources_list()
+            self.sources_list.setCurrentRow(row)
+
     def _on_remove_source(self) -> None:
         row = self.sources_list.currentRow()
-        if 0 <= row < len(self._pending_sources):
-            self._pending_sources.pop(row)
-            self._refresh_sources_list()
+        if not (0 <= row < len(self._pending_sources)):
+            return
+        src = self._pending_sources[row]
+        dname = src.get("display_name") or src.get("name") or src.get("alias") or "this data source"
+        confirm = ConfirmDialog(
+            title="Remove Data Source",
+            message=(
+                f"Remove '{dname}' from this Unified Data Plane (UDP) workspace?\n\n"
+                "Your original connection will not be deleted."
+            ),
+            confirm_text="Remove",
+            cancel_text="Cancel",
+            kind="danger",
+            parent=self,
+        )
+        if confirm.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._pending_sources.pop(row)
+        self._refresh_sources_list()
+        if self._pending_sources:
+            self.sources_list.setCurrentRow(min(row, len(self._pending_sources) - 1))
+
+    def validate_for_test(self) -> tuple[bool, str]:
+        if not self._pending_sources:
+            return False, "Add at least one data source to test the connection."
+        return True, ""
 
     def get_data(self) -> dict[str, Any]:
         data = super().get_data()
@@ -1636,26 +1849,30 @@ class UDSEngineForm(BaseEngineForm):
         self._refresh_sources_list()
 
     def test_connection(self) -> tuple[bool, str]:
-        data = self.get_data()
-        sources = data.get("pending_sources") or []
-        conn = None
-        try:
-            conn, statuses = DuckDBManager.create_uds_session(data, data_sources=sources)
-            failed = [
-                f"{alias}: {st.get('error')}"
-                for alias, st in (statuses or {}).items()
-                if not st.get("ok", True) and st.get("error")
-            ]
-            if failed:
-                return False, "Some data sources failed to mount:\n" + "\n".join(failed)
-            if sources:
-                return True, f"Unified Data Plane (UDP) workspace connected ({len(sources)} source(s) mounted)."
-            return True, "Unified Data Plane (UDP) workspace connected successfully."
-        except Exception as e:
-            return False, str(e)
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+        sources = list(self._pending_sources)
+        if not sources:
+            return False, "Add at least one data source to test the connection."
+
+        results: list[str] = []
+        passed = 0
+        for src in sources:
+            label = self._format_source_label(src)
+            try:
+                ok, msg, elapsed_ms = db.test_data_source_connection(src)
+            except Exception as exc:
+                ok, msg, elapsed_ms = False, str(exc), 0.0
+
+            if ok:
+                passed += 1
+                latency = f" ({elapsed_ms:.0f} ms)" if elapsed_ms else ""
+                results.append(f"OK — {label}{latency}")
+            else:
+                detail = (msg or "Connection failed.").strip()
+                results.append(f"Failed — {label}: {detail}")
+
+        total = len(sources)
+        if passed == total:
+            header = f"All {total} data source(s) connected successfully."
+            return True, f"{header}\n\n" + "\n".join(results)
+        header = f"{passed} of {total} data source(s) connected."
+        return False, f"{header}\n\n" + "\n".join(results)

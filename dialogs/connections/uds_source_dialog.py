@@ -6,10 +6,10 @@ from __future__ import annotations
 import json
 import os
 from typing import Any
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen
 
-from db.connectors import get_connector_icon_path
+from db.connectors import get_connector_icon_path, get_connector_short_label
 from db.inspection.introspection import fetch_source_schema_objects as _fetch_source_schema_objects
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -32,6 +32,8 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
@@ -562,14 +564,6 @@ class SchemaOverrideDialog(QDialog):
         self._active_key: str | None = None
         self._active_cols: list[dict[str, str]] = []
         self._worker: Any = None
-        self._schema_map: dict[str, list[str]] = {}
-        self._selected_by_schema: dict[str, set[str]] = {}
-        self._loaded_schemas: set[str] = set()
-        self._total_tables: int = 0
-        self._filter_timer = QTimer(self)
-        self._filter_timer.setSingleShot(True)
-        self._filter_timer.setInterval(180)
-        self._filter_timer.timeout.connect(self._apply_filter_tree)
 
         self.setWindowTitle("Customize Table and Columns")
         self.resize(720, 360)
@@ -861,6 +855,111 @@ class SchemaOverrideDialog(QDialog):
         super().reject()
 
 
+class _SavedConnItemDelegate(QStyledItemDelegate):
+    """Two-line row delegate showing connection name, group badge, and muted type/detail."""
+
+    ROW_HEIGHT = 48
+    ICON_SIZE = 20
+    H_PAD = 10
+    GAP = 10
+
+    def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
+        base = super().sizeHint(option, index)
+        return QSize(base.width(), self.ROW_HEIGHT)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        meta = index.data(Qt.ItemDataRole.UserRole + 1) or {}
+        name = str(meta.get("name") or index.data(Qt.ItemDataRole.DisplayRole) or "")
+        group = str(meta.get("group") or "")
+        subtext = str(meta.get("subtext") or "")
+        icon: QIcon | None = index.data(Qt.ItemDataRole.DecorationRole)
+
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = option.rect.adjusted(2, 1, -2, -1)
+        if selected:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#EFF6FF"))
+            painter.drawRoundedRect(rect, 4, 4)
+        elif hovered:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#F8FAFC"))
+            painter.drawRoundedRect(rect, 4, 4)
+
+        if not selected:
+            painter.setPen(QColor("#F1F5F9"))
+            painter.drawLine(
+                option.rect.left() + self.H_PAD,
+                option.rect.bottom(),
+                option.rect.right() - self.H_PAD,
+                option.rect.bottom(),
+            )
+
+        x = rect.left() + self.H_PAD
+        if isinstance(icon, QIcon) and not icon.isNull():
+            iy = rect.top() + (rect.height() - self.ICON_SIZE) // 2
+            icon.paint(painter, QRect(x, iy, self.ICON_SIZE, self.ICON_SIZE))
+            x += self.ICON_SIZE + self.GAP
+
+        name_font = QFont(option.font)
+        name_font.setWeight(QFont.Weight.Normal)
+        meta_font = QFont(name_font)
+        if name_font.pointSizeF() > 0:
+            meta_font.setPointSizeF(max(7.5, name_font.pointSizeF() - 0.5))
+
+        name_fm = QFontMetrics(name_font)
+        meta_fm = QFontMetrics(meta_font)
+
+        top_h = name_fm.height()
+        bot_h = meta_fm.height() if subtext else 0
+        block_h = top_h + (2 + bot_h if subtext else 0)
+        y_top = rect.top() + (rect.height() - block_h) // 2
+        right_edge = rect.right() - self.H_PAD
+
+        # Right-aligned muted group tag on line 1
+        line1_right = right_edge
+        if group:
+            max_grp_w = max(60, (right_edge - x) // 2)
+            grp_text = meta_fm.elidedText(group, Qt.TextElideMode.ElideRight, max_grp_w)
+            grp_w = meta_fm.horizontalAdvance(grp_text)
+            grp_rect = QRect(right_edge - grp_w, y_top, grp_w, top_h)
+            painter.setFont(meta_font)
+            painter.setPen(QColor("#2563EB") if selected else QColor("#64748B"))
+            painter.drawText(grp_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, grp_text)
+            line1_right = right_edge - grp_w - self.GAP
+
+        # Line 1: primary connection name
+        name_avail = max(0, line1_right - x)
+        if name_avail > 0:
+            elided_name = name_fm.elidedText(name, Qt.TextElideMode.ElideRight, name_avail)
+            painter.setFont(name_font)
+            painter.setPen(QColor("#1D4ED8") if selected else QColor("#111827"))
+            painter.drawText(
+                QRect(x, y_top, name_avail, top_h),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                elided_name,
+            )
+
+        # Line 2: muted engine + host/path
+        if subtext:
+            sub_avail = max(0, right_edge - x)
+            if sub_avail > 0:
+                elided_sub = meta_fm.elidedText(subtext, Qt.TextElideMode.ElideRight, sub_avail)
+                painter.setFont(meta_font)
+                painter.setPen(QColor("#60A5FA") if selected else QColor("#6B7280"))
+                painter.drawText(
+                    QRect(x, y_top + top_h + 2, sub_avail, bot_h),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    elided_sub,
+                )
+
+        painter.restore()
+
+
 class UDSSourceDialog(QDialog):
     """Modal or embedded panel for attaching an existing saved connection or configuring a new data source for UDS."""
 
@@ -939,17 +1038,21 @@ class UDSSourceDialog(QDialog):
                 border-radius: 8px;
             }
             QPushButton#modeTabBtn {
-                background-color: #e5e7eb;
-                color: #374151;
-                border: 1px solid #d1d5db;
+                background-color: #f1f5f9;
+                color: #64748b;
+                border: 1px solid transparent;
                 border-radius: 6px;
-                padding: 6px 14px;
+                padding: 4px 12px;
                 font-size: 9pt;
             }
+            QPushButton#modeTabBtn:hover {
+                color: #334155;
+                background-color: #e2e8f0;
+            }
             QPushButton#modeTabBtn:checked {
-                background-color: #0078d4;
-                color: #ffffff;
-                border-color: #0078d4;
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
             }
             QLineEdit, QComboBox {
                 min-height: 24px;
@@ -1009,12 +1112,14 @@ class UDSSourceDialog(QDialog):
         mode_bar.setSpacing(8)
         self.btn_mode_link = QPushButton("Link Existing Connection")
         self.btn_mode_link.setObjectName("modeTabBtn")
+        self.btn_mode_link.setFixedHeight(30)
         self.btn_mode_link.setCheckable(True)
         self.btn_mode_link.setChecked(True)
         self.btn_mode_link.clicked.connect(lambda: self._switch_source_mode(0))
 
         self.btn_mode_new = QPushButton("New Connection")
         self.btn_mode_new.setObjectName("modeTabBtn")
+        self.btn_mode_new.setFixedHeight(30)
         self.btn_mode_new.setCheckable(True)
         self.btn_mode_new.clicked.connect(lambda: self._switch_source_mode(1))
 
@@ -1042,11 +1147,15 @@ class UDSSourceDialog(QDialog):
         link_layout.setSpacing(8)
 
         self.saved_search = SearchBox()
-        self.saved_search.setPlaceholderText("Search saved connections (name, host, engine)...")
+        self.saved_search.setPlaceholderText("Search saved connections (name, group, host, engine)...")
         self.saved_search.textChanged.connect(self._filter_saved_list)
         link_layout.addWidget(self.saved_search)
 
         self.saved_list = QListWidget()
+        self.saved_list.setUniformItemSizes(True)
+        self.saved_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.saved_list.setMouseTracking(True)
+        self.saved_list.setItemDelegate(_SavedConnItemDelegate(self.saved_list))
         self.saved_list.currentItemChanged.connect(self._on_saved_item_selected)
         link_layout.addWidget(self.saved_list, 1)
 
@@ -1161,7 +1270,7 @@ class UDSSourceDialog(QDialog):
         self.sync_mode_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.sync_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.sync_mode_combo.setMinimumContentsLength(18)
-        self.sync_mode_combo.addItem("Live (No local cache)", "live")
+        self.sync_mode_combo.addItem("Live", "live")
         self.sync_mode_combo.addItem("Cached (Local copy)", "cached")
         self.sync_mode_combo.currentIndexChanged.connect(self._update_sync_hint)
 
@@ -1196,9 +1305,10 @@ class UDSSourceDialog(QDialog):
         self.hide_system_chk = QCheckBox("Hide system schemas")
         self.hide_system_chk.setChecked(True)
         self.csv_all_varchar_chk = QCheckBox("Read all CSV columns as text (fallback)")
-        self.sn_raw_values_chk = QCheckBox("Use ServiceNow raw values instead of display values")
+        self.sn_raw_values_chk = QCheckBox("Use raw values")
+        self.sn_raw_values_chk.setToolTip("Return ServiceNow raw values instead of display values.")
 
-        self.local_mode_lbl = QLabel("Local File (reads directly from disk)")
+        self.local_mode_lbl = QLabel("Local File")
         self.local_mode_lbl.setStyleSheet("color: #374151; font-size: 9pt;")
         self.local_mode_lbl.setVisible(False)
 
@@ -1214,7 +1324,7 @@ class UDSSourceDialog(QDialog):
 
         right_layout.addLayout(mount_form)
 
-        alias_note = QLabel("All UDS sources are Read-Only. Query using:  alias.schema.table")
+        alias_note = QLabel("All UDP sources are read-only. Query using: alias.schema.table")
         alias_note.setWordWrap(True)
         alias_note.setMinimumWidth(0)
         alias_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1353,6 +1463,7 @@ class UDSSourceDialog(QDialog):
             root.addWidget(splitter, 1)
 
         self.cancel_btn = SecondaryButton("Cancel")
+        self.cancel_btn.setFixedHeight(30)
         self.cancel_btn.clicked.connect(self.reject)
         save_label = (
             ("Apply Source" if self.is_editing else "Add Source")
@@ -1360,13 +1471,14 @@ class UDSSourceDialog(QDialog):
             else ("Save Changes" if self.is_editing else "Add to Workspace")
         )
         self.save_btn = PrimaryButton(save_label)
+        self.save_btn.setFixedHeight(30)
         self.save_btn.clicked.connect(self._on_save_clicked)
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 2 if self._embedded else 0, 0, 0)
         self.test_btn = SecondaryButton("Test Connection")
+        self.test_btn.setFixedHeight(26 if self._embedded else 30)
         if self._embedded:
-            self.test_btn.setFixedHeight(26)
             self.test_btn.setStyleSheet(
                 "QPushButton { background-color: #ffffff; color: #374151; border: 1px solid #d1d5db; "
                 "border-radius: 5px; padding: 2px 10px; font-size: 8.5pt; }"
@@ -1472,6 +1584,10 @@ class UDSSourceDialog(QDialog):
                 return True
         return False
 
+    @staticmethod
+    def _friendly_engine_label(tcode: str) -> str:
+        return get_connector_short_label(tcode)
+
     def _populate_saved_list(self, filter_text: str = "") -> None:
         self.saved_list.clear()
         needle = filter_text.strip().lower()
@@ -1480,17 +1596,32 @@ class UDSSourceDialog(QDialog):
                 continue
             name = c.get("name") or "Unnamed"
             tcode = c.get("type_code") or ""
+            engine_label = self._friendly_engine_label(tcode)
+            group_name = (c.get("group_name") or "").strip()
             detail = c.get("host") or c.get("db_path") or c.get("instance_url") or c.get("database") or ""
-            hay = f"{name} {tcode} {detail}".lower()
+            hay = f"{name} {group_name} {tcode} {engine_label} {detail}".lower()
             if needle and needle not in hay:
                 continue
-            item = QListWidgetItem(f"{name}  ({tcode})\n{detail}")
+            subtext = f"{engine_label} · {detail}" if (engine_label and detail) else (engine_label or detail)
+            item = QListWidgetItem(name)
             icon_rel = get_connector_icon_path(tcode)
             if icon_rel:
                 icon_path = db.resource_path(icon_rel)
                 if os.path.exists(icon_path):
                     item.setIcon(QIcon(icon_path))
             item.setData(Qt.ItemDataRole.UserRole, c)
+            item.setData(
+                Qt.ItemDataRole.UserRole + 1,
+                {"name": name, "group": group_name, "subtext": subtext},
+            )
+            tip_lines = [f"Name: {name}"]
+            if group_name:
+                tip_lines.append(f"Group: {group_name}")
+            if engine_label:
+                tip_lines.append(f"Type: {engine_label}")
+            if detail:
+                tip_lines.append(f"Location: {detail}")
+            item.setToolTip("\n".join(tip_lines))
             self.saved_list.addItem(item)
 
     def _filter_saved_list(self, text: str) -> None:
@@ -1537,9 +1668,9 @@ class UDSSourceDialog(QDialog):
         has_mode_choice = not is_local_file and not is_pg
 
         if is_local_file:
-            self.local_mode_lbl.setText("Local File (reads directly from disk)")
+            self.local_mode_lbl.setText("Local File")
         elif is_pg:
-            self.local_mode_lbl.setText("Live (No local cache)")
+            self.local_mode_lbl.setText("Live")
             idx_live = self.sync_mode_combo.findData("live")
             if idx_live >= 0:
                 self.sync_mode_combo.setCurrentIndex(idx_live)

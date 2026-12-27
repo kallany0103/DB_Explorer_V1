@@ -1,7 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 import ast
 import pathlib
+import sys
 from PyInstaller.utils.hooks import collect_all
+
+_SPEC_DIR = str(pathlib.Path(SPECPATH).resolve())
+if _SPEC_DIR not in sys.path:
+    sys.path.insert(0, _SPEC_DIR)
 
 from features import ENABLED_FEATURES
 
@@ -23,7 +28,9 @@ def _is_enabled(feature_key: str) -> bool:
 
 def collect_enabled_packages(enabled_features: dict[str, bool]) -> tuple[list, list, list]:
     """Collect datas, binaries, and hiddenimports only for compiled-in features."""
-    pkg_names = ['PySide6', 'qtawesome']
+    # Do not call collect_all('PySide6'): it bundles unused Qt3D/Charts/Multimedia/
+    # Bluetooth/QML stacks. PyInstaller's standard hooks collect the Qt modules used.
+    pkg_names = ['qtawesome', 'velopack']
     if _is_enabled('connector_oracle'):
         # oracledb thin mode requires the full cryptography package (x509,
         # hazmat bindings, _rust extension).
@@ -150,6 +157,16 @@ _pkg_datas, _pkg_binaries, _pkg_hidden = collect_enabled_packages(ENABLED_FEATUR
 datas += _pkg_datas
 binaries += _pkg_binaries
 hiddenimports += _pkg_hidden
+
+# PyInstaller's collect_all('velopack') omits the native velopack.pyd extension.
+# Explicitly bundle it so --veloapp-install / --veloapp-uninstall hooks always run.
+try:
+    import velopack as _velopack_pkg
+    _velopack_pyd = pathlib.Path(_velopack_pkg.__file__).parent / 'velopack.pyd'
+    if _velopack_pyd.exists():
+        binaries.append((str(_velopack_pyd), 'velopack'))
+except ImportError:
+    pass
 excludes = excluded_modules_for_disabled_features(ENABLED_FEATURES)
 excludes.extend(['pandas', 'openpyxl'])
 

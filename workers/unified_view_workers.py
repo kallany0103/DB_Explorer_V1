@@ -350,6 +350,53 @@ class UnifiedViewSaveWorker(QRunnable):
         self.original_schema_name = (original_schema_name or "").strip() or None
         self.signals = UnifiedViewWorkerSignals()
 
+    def _check_name_conflict(
+        self,
+        conn_id: int | str | None,
+        uds_conn: Any | None = None,
+        raw_sources: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Raise ValueError if another unified view with the same name exists in this UDP connection."""
+        if not conn_id:
+            return
+        target_name = self.view_name.strip()
+        target_schema = (self.schema_name or "main").strip()
+        target_key = (target_schema.lower(), target_name.lower())
+
+        if self.original_view_name:
+            orig_schema = (self.original_schema_name or target_schema).strip()
+            if (orig_schema.lower(), self.original_view_name.lower()) == target_key:
+                return
+
+        existing_keys: set[tuple[str, str]] = {
+            (
+                str(v.get("schema_name") or "main").strip().lower(),
+                str(v.get("view_name") or "").strip().lower(),
+            )
+            for v in db.get_unified_views_by_connection(conn_id)
+            if v.get("view_name")
+        }
+
+        if uds_conn is not None:
+            attached_aliases = {
+                DuckDBManager.sanitize_alias(
+                    d.get("alias") or d.get("short_name") or d.get("source_name") or d.get("name") or "source"
+                )
+                for d in (raw_sources or [])
+            }
+            catalog = DuckDBManager.list_uds_catalog(uds_conn, hide_system=False)
+            for cat_name, sch_dict in catalog.items():
+                if cat_name not in attached_aliases:
+                    for sch_name in ("main", "uds_views"):
+                        for obj in sch_dict.get(sch_name, []):
+                            existing_keys.add((str(sch_name).lower(), str(obj["name"]).lower()))
+
+        if target_key in existing_keys:
+            raise ValueError(
+                f"A unified view named '{target_name}' already exists in this UDP connection. "
+                "Please choose a different name."
+            )
+
     def run(self) -> None:
         uds_conn = None
         try:
@@ -359,10 +406,12 @@ class UnifiedViewSaveWorker(QRunnable):
             session_cfg = dict(self.conn_data)
 
             if self.is_cached:
+                self._check_name_conflict(conn_id)
                 if conn_id:
                     invalidate_uds_pool(conn_id)
                     session_cfg["storage_mode"] = "persistent"
                 uds_conn, _ = DuckDBManager.create_uds_session(session_cfg, data_sources=sources_to_mount)
+                self._check_name_conflict(conn_id, uds_conn=uds_conn, raw_sources=raw_sources)
                 ddl = DuckDBManager.create_or_replace_unified_view(
                     uds_conn=uds_conn,
                     view_name=self.view_name,
@@ -370,15 +419,19 @@ class UnifiedViewSaveWorker(QRunnable):
                     select_sql=self.select_sql,
                     is_cached=True,
                 )
+                if conn_id and self.original_view_name:
+                    old_schema = self.original_schema_name or self.schema_name
+                    db.delete_unified_view(conn_id, self.original_view_name, old_schema)
             else:
+                if not conn_id:
+                    raise ValueError("Cannot save virtual Unified View without a connection ID.")
+                self._check_name_conflict(conn_id)
                 uds_conn = db.create_uds_connection(
                     session_cfg,
                     data_sources=sources_to_mount or raw_sources,
                     query=self.select_sql,
                 )
                 DuckDBManager.validate_unified_view_sql(uds_conn, self.select_sql)
-                if not conn_id:
-                    raise ValueError("Cannot save virtual Unified View without a connection ID.")
                 db.upsert_unified_view(
                     connection_id=conn_id,
                     view_name=self.view_name,

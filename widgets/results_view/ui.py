@@ -1,7 +1,7 @@
 import os
 
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QFont, QIcon, QMovie
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -17,6 +17,7 @@ from widgets.results_view.messages import create_message_view
 from widgets.results_view.notifications import create_notification_view
 from widgets.results_view.output_tabs import create_output_tabs_view
 from widgets.results_view.processes import create_processes_view
+from ui.components import DotRingSpinner
 from ui.icons import get_icon
 from ui.toolbars import NavigationHeader, ResultsInfoToolbar, ProcessFilterBar
 
@@ -86,22 +87,16 @@ def create_results_ui(manager, tab_content):
     spinner_overlay_widget = QWidget()
     spinner_layout = QHBoxLayout(spinner_overlay_widget)
     spinner_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    spinner_movie = QMovie("assets/spinner.gif")
-    spinner_label = QLabel()
-    spinner_label.setObjectName("spinner_label")
-
-    if not spinner_movie.isValid():
-        spinner_label.setText("Loading...")
-    else:
-        spinner_label.setMovie(spinner_movie)
-        spinner_movie.setScaledSize(QSize(32, 32))
+    spinner_layout.setSpacing(10)
+    spinner_widget = DotRingSpinner(size=28, dot_count=8, color="#FF727D", parent=spinner_overlay_widget)
+    spinner_widget.setObjectName("spinner_label")
 
     loading_text_label = QLabel("Waiting for query to complete")
     font = QFont()
     font.setPointSize(10)
     loading_text_label.setFont(font)
     loading_text_label.setStyleSheet("color: #555;")
-    spinner_layout.addWidget(spinner_label)
+    spinner_layout.addWidget(spinner_widget)
     spinner_layout.addWidget(loading_text_label)
     results_stack.addWidget(spinner_overlay_widget)
 

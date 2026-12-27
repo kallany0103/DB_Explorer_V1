@@ -90,7 +90,7 @@ class MainWindow(QMainWindow):
             app.aboutToQuit.connect(self.file_watcher.stop)
 
         self.setWindowTitle(APP_NAME)
-        self.setWindowIcon(QIcon(db.resource_path("assets/sql_icon.png")))
+        self.setWindowIcon(QIcon(db.resource_path("assets/app_icon.png")))
         # VS Code standard: minimum 400×270; default first-launch 1200×800 centered.
         self.setMinimumSize(400, 270)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)

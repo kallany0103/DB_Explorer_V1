@@ -113,7 +113,7 @@ class TitleBarWidget(QWidget):
         self._icon_label.setFixedSize(22, 22)
         self._icon_label.setScaledContents(False)
         self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._icon_label.setPixmap(QIcon(resource_path("assets/sql_icon.svg")).pixmap(QSize(16, 16)))
+        self._icon_label.setPixmap(QIcon(resource_path("assets/app_icon.png")).pixmap(QSize(16, 16)))
         self._icon_label.setCursor(Qt.CursorShape.ArrowCursor)
         layout.addWidget(self._icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addSpacing(6)
