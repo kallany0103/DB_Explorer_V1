@@ -2,7 +2,7 @@
 """Modern searchable Settings dialog with card-based rows and live Apply support."""
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QKeySequence, QShortcut
 
 from settings.ai_providers import AI_PROVIDERS, get_ai_provider
 from settings.user_settings import UserSettings
@@ -400,6 +400,17 @@ class PreferencesDialog(QDialog):
         self.category_list.currentRowChanged.connect(self._on_category_changed)
         self.category_list.setCurrentRow(0)
 
+        self._search_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
+        self._search_shortcut.activated.connect(self._focus_search)
+
+    def _focus_search(self) -> None:
+        self.search_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search_edit.selectAll()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, lambda: self.search_edit.setFocus(Qt.FocusReason.OtherFocusReason))
+
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
         sidebar.setObjectName("settingsSidebar")
@@ -575,7 +586,7 @@ class PreferencesDialog(QDialog):
         row_widget = QWidget()
         row_widget.setObjectName("settingsRow")
         row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(14, 10, 14, 10)
+        row_layout.setContentsMargins(4, 10, 4, 10)
         row_layout.setSpacing(14)
 
         text_box = QWidget()
@@ -856,7 +867,9 @@ class PreferencesDialog(QDialog):
         self.editor_font_combo.setItemDelegate(FontPreviewDelegate(self.editor_font_combo))
         self.editor_font_combo.setMaxVisibleItems(15)
         self.editor_font_combo.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
-        self.editor_font_combo.setCurrentFont(QFont(getattr(self.main_window, "editor_font_family", "Consolas")))
+        self.editor_font_combo.setCurrentFont(
+            QFont(getattr(self.main_window, "editor_font_family", "JetBrains Mono"))
+        )
         self._add_row(typo, "Font Family", "Monospaced typeface used in SQL query editors.", self.editor_font_combo)
 
         self.editor_font_size_spin = QSpinBox()

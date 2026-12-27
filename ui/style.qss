@@ -2137,13 +2137,14 @@ QDialog#preferencesDialog QLabel#settingsCardTitle {
     font-size: 12px;
     font-weight: 600;
     color: #475569;
-    padding: 6px 2px 2px 2px;
+    padding: 8px 4px 4px 4px;
 }
 
 QDialog#preferencesDialog QFrame#settingsCard {
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-radius: 8px;
+    background-color: transparent;
+    border: none;
+    border-top: 1px solid #E2E8F0;
+    border-radius: 0px;
 }
 
 QDialog#preferencesDialog QFrame#settingsRowDivider {
