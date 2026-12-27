@@ -13,7 +13,7 @@ QMenu {
     border-radius: 8px;
     padding: 6px 4px;
     font-size: 9pt;
-    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", sans-serif;
     color: #1f2937;
 }
 QMenu::item {

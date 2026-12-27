@@ -108,10 +108,10 @@ class PygmentsSqlHighlighter(QSyntaxHighlighter):
         super().__init__(document)
         self._lexer = get_pygments_lexer(dialect or "sql")
         self._formats: list[tuple[Any, QTextCharFormat]] = [
-            (Keyword, _make_format("#0B63C7", bold=True)),
-            (Name.Builtin, _make_format("#0369A1", bold=True)),
+            (Keyword, _make_format("#0B63C7", weight=QFont.Weight.Medium)),
+            (Name.Builtin, _make_format("#0369A1", weight=QFont.Weight.Medium)),
             (Name.Function, _make_format("#6D28D9")),
-            (Operator.Word, _make_format("#0B63C7", bold=True)),
+            (Operator.Word, _make_format("#0B63C7", weight=QFont.Weight.Medium)),
             (Operator, _make_format("#475569")),
             (String, _make_format("#B05500")),
             (Number, _make_format("#7D3AC1")),

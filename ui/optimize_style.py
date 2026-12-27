@@ -99,7 +99,7 @@ QTextEdit#originalSqlEditor, QTextEdit#optimizedSqlEditor, QTextEdit#selectedVar
     color: #0F172A;
     border: 1px solid #CBD5E1;
     border-radius: 3px;
-    font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    font-family: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
     font-size: 9pt;
     padding: 6px;
 }
@@ -148,7 +148,7 @@ QTextEdit#originalSqlEditor:focus, QTextEdit#optimizedSqlEditor:focus, QTextEdit
     background-color: #F8FAFC;
     border: 1px solid #CBD5E1;
     border-radius: 3px;
-    font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    font-family: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
     font-size: 8pt;
     padding: 4px;
     color: #1E293B;
