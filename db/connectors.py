@@ -24,6 +24,7 @@ class ConnectorSpec:
 
     code: str
     display_name: str
+    short_label: str
     category: str
     sort_order: int
     icon_path: str
@@ -46,6 +47,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="POSTGRES",
         display_name="PostgreSQL Databases",
+        short_label="PostgreSQL",
         category=CATEGORY_CONNECTOR,
         sort_order=0,
         icon_path="assets/postgresql.svg",
@@ -64,6 +66,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="ORACLE_DB",
         display_name="Oracle Databases",
+        short_label="Oracle",
         category=CATEGORY_CONNECTOR,
         sort_order=1,
         icon_path="assets/oracle.svg",
@@ -81,6 +84,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="ORACLE_FA",
         display_name="Oracle Fusion Cloud Applications PODs",
+        short_label="Oracle Fusion",
         category=CATEGORY_CONNECTOR,
         sort_order=2,
         icon_path="assets/oracle_fusion.svg",
@@ -91,6 +95,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="SQLITE",
         display_name="SQLite Databases",
+        short_label="SQLite",
         category=CATEGORY_CONNECTOR,
         sort_order=3,
         icon_path="assets/sqlite.svg",
@@ -104,6 +109,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="SERVICENOW",
         display_name="ServiceNow PODs",
+        short_label="ServiceNow",
         category=CATEGORY_CONNECTOR,
         sort_order=4,
         icon_path="assets/servicenow.svg",
@@ -112,6 +118,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="SALESFORCE",
         display_name="Salesforce PODs",
+        short_label="Salesforce",
         category=CATEGORY_CONNECTOR,
         sort_order=5,
         icon_path="assets/salesforce.svg",
@@ -120,6 +127,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="EXCEL",
         display_name="Excel DataStores",
+        short_label="Excel",
         category=CATEGORY_CONNECTOR,
         sort_order=6,
         icon_path="assets/excel.svg",
@@ -130,6 +138,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="CSV",
         display_name="CSV DataStores",
+        short_label="CSV",
         category=CATEGORY_CONNECTOR,
         sort_order=7,
         icon_path="assets/csv.svg",
@@ -140,6 +149,7 @@ CONNECTOR_REGISTRY: tuple[ConnectorSpec, ...] = (
     ConnectorSpec(
         code="UDP",
         display_name="Unified Data Plane",
+        short_label="UDP",
         category=CATEGORY_PLANE,
         sort_order=8,
         icon_path="assets/unified_data_source.svg",
@@ -174,6 +184,15 @@ def get_connector_icon_path(code: str | None) -> str | None:
     """Return the relative SVG asset path for a connector code or alias."""
     spec = get_connector(code)
     return spec.icon_path if spec is not None else None
+
+
+def get_connector_short_label(code: str | None) -> str:
+    """Return a concise UI label for a connector code or alias."""
+    spec = get_connector(code)
+    if spec is not None:
+        return spec.short_label
+    raw = str(code or "").strip()
+    return raw.replace("_", " ").title() if raw else ""
 
 
 def get_connector_sort_key(code: str | None, name: str = "") -> tuple[int, str]:
