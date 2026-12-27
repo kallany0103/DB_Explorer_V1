@@ -1015,6 +1015,15 @@ def test_data_source_connection(ds_data: dict, host_conn_data: dict = None) -> t
         elapsed_ms = round((time.time() - start_time) * 1000, 1)
         return ok, msg, elapsed_ms
 
+    elif source_type == "SALESFORCE":
+        from db.engines.salesforce_metadata import (
+            extract_salesforce_params,
+            test_salesforce_connection,
+        )
+        ok, msg = test_salesforce_connection(**extract_salesforce_params(ds_data))
+        elapsed_ms = round((time.time() - start_time) * 1000, 1)
+        return ok, msg, elapsed_ms
+
     elapsed_ms = round((time.time() - start_time) * 1000, 1)
     return True, "Data Source registered.", elapsed_ms
 

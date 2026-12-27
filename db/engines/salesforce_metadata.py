@@ -2,10 +2,37 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Dict, List, Tuple
 
 logger = logging.getLogger(__name__)
+
+
+def extract_salesforce_params(data: Dict[str, Any]) -> Dict[str, str]:
+    """Extract normalized Salesforce connection kwargs from a connection or UDP source dict."""
+    merged: Dict[str, Any] = {}
+    for key in ("options", "options_json", "config_json", "additional_params"):
+        raw = data.get(key)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    merged.update(parsed)
+            except Exception:
+                pass
+        elif isinstance(raw, dict):
+            merged.update(raw)
+    merged.update({k: v for k, v in data.items() if v is not None and v != ""})
+    return {
+        "instance_url": str(merged.get("instance_url") or merged.get("host") or ""),
+        "username": str(merged.get("username") or merged.get("user") or ""),
+        "password": str(merged.get("password") or ""),
+        "security_token": str(merged.get("security_token") or ""),
+        "domain": str(merged.get("domain") or "login"),
+        "client_id": str(merged.get("client_id") or ""),
+        "client_secret": str(merged.get("client_secret") or ""),
+    }
 
 
 def _normalize_domain(instance_url: str, domain: str = "login") -> str:

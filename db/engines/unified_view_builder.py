@@ -61,6 +61,7 @@ class SourceTableNode:
         is_two_part_main = (self.schema_name or "main") == "main" and stype in (
             "SQLITE",
             "SERVICENOW",
+            "SALESFORCE",
             "ORACLE_DB",
         )
         if is_flat or is_two_part_main or not self.schema_name:

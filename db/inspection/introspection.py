@@ -258,6 +258,38 @@ def fetch_source_schema_objects(source_payload: dict[str, Any]) -> dict[str, lis
                 {"name": name, "type": "TABLE"}
                 for name in sorted(set(sn_tables), key=str.lower)
             ]
+    elif stype == "SALESFORCE":
+        sf_tables: list[str] = []
+        from db.engines.salesforce_metadata import extract_salesforce_params, fetch_salesforce_tables
+
+        sf_params = extract_salesforce_params(source_payload)
+        if sf_params.get("instance_url") or sf_params.get("username") or sf_params.get("client_id"):
+            raw_tables = fetch_salesforce_tables(**sf_params)
+            sf_tables = [t["name"] for t in raw_tables if isinstance(t, dict) and t.get("name")]
+        else:
+            sf_id = source_payload.get("linked_connection_id") or source_payload.get("id")
+            if sf_id:
+                sf_path = DuckDBManager.get_salesforce_duckdb_path(sf_id)
+                if os.path.exists(sf_path):
+                    sf_conn = DuckDBManager.create_salesforce_session(sf_id)
+                    try:
+                        rows = sf_conn.execute(
+                            "SELECT table_name FROM information_schema.tables "
+                            "WHERE table_schema = 'main' AND table_name NOT LIKE '_dlt_%' "
+                            "ORDER BY table_name"
+                        ).fetchall()
+                        sf_tables = [r[0] for r in rows]
+                    finally:
+                        try:
+                            sf_conn.close()
+                        except Exception:
+                            pass
+
+        if sf_tables:
+            result["main"] = [
+                {"name": name, "type": "TABLE"}
+                for name in sorted(set(sf_tables), key=str.lower)
+            ]
 
     return result
 

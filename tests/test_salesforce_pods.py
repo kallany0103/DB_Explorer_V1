@@ -106,3 +106,67 @@ def test_create_salesforce_connection(tmp_path, monkeypatch):
     conn = create_salesforce_connection({"id": "sf1"})
     assert conn is not None
     conn.close()
+
+
+def test_salesforce_udp_integration(tmp_path, monkeypatch):
+    from db.engines.duckdb_manager import DuckDBManager
+    from db.engines.salesforce_metadata import extract_salesforce_params
+    from db.engines.unified_view_builder import SourceTableNode
+    from db.inspection.introspection import fetch_source_schema_objects
+
+    sf_db_path = str(tmp_path / "salesforce_42.duckdb")
+    monkeypatch.setattr(
+        "db.engines.duckdb_manager.DuckDBManager.get_salesforce_duckdb_path",
+        lambda conn_id: sf_db_path,
+    )
+
+    stmts = DuckDBManager.build_attach_sql({
+        "source_type": "SALESFORCE",
+        "alias": "sf_crm",
+        "linked_connection_id": 42,
+    })
+    assert len(stmts) == 1
+    assert 'AS "sf_crm" (READ_ONLY)' in stmts[0]
+
+    node = SourceTableNode(
+        node_id="n1",
+        source_alias="sf_crm",
+        source_type="SALESFORCE",
+        sync_mode="Live",
+        schema_name="main",
+        table_name="Account",
+        table_alias="a",
+    )
+    assert node.qualified_name() == 'sf_crm."Account"'
+
+    params = extract_salesforce_params({
+        "host": "myorg.my.salesforce.com",
+        "user": "admin@example.com",
+        "options": {"security_token": "tok123", "domain": "test"},
+    })
+    assert params["instance_url"] == "myorg.my.salesforce.com"
+    assert params["username"] == "admin@example.com"
+    assert params["security_token"] == "tok123"
+    assert params["domain"] == "test"
+
+    mock_sf = MagicMock()
+    mock_sf.describe.return_value = {
+        "sobjects": [
+            {"name": "Account", "label": "Account", "queryable": True, "custom": False},
+            {"name": "Contact", "label": "Contact", "queryable": True, "custom": False},
+        ]
+    }
+    _install_mock_simple_salesforce(monkeypatch, mock_sf)
+
+    objs = fetch_source_schema_objects({
+        "source_type": "SALESFORCE",
+        "instance_url": "myorg.my.salesforce.com",
+        "username": "u",
+        "password": "p",
+    })
+    assert objs == {
+        "main": [
+            {"name": "Account", "type": "TABLE"},
+            {"name": "Contact", "type": "TABLE"},
+        ]
+    }

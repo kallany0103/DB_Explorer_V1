@@ -31,7 +31,7 @@ def _format_sync_mode(ds: dict[str, Any]) -> str:
     spec = get_connector(stype)
     if spec and spec.is_file_based:
         return "File"
-    if (is_oracle(stype) or stype == "SERVICENOW") and (ds.get("sync_mode") or "live").lower() == "cached":
+    if (is_oracle(stype) or stype in ("SERVICENOW", "SALESFORCE")) and (ds.get("sync_mode") or "live").lower() == "cached":
         return "Cached"
     return "Live"
 
@@ -200,6 +200,21 @@ class UnifiedViewTableColumnsWorker(QRunnable):
                 sn_cols = fetch_servicenow_columns(self.ds_data, self.table_name)
                 if sn_cols:
                     return [{"name": str(c["name"]), "type": str(c.get("type", "VARCHAR"))} for c in sn_cols]
+            except Exception:
+                pass
+
+        if stype == "SALESFORCE":
+            try:
+                from db.engines.salesforce_metadata import (
+                    extract_salesforce_params,
+                    fetch_salesforce_columns,
+                )
+                sf_cols = fetch_salesforce_columns(
+                    table_name=self.table_name,
+                    **extract_salesforce_params(self.ds_data),
+                )
+                if sf_cols:
+                    return [{"name": str(c["name"]), "type": str(c.get("type", "VARCHAR"))} for c in sf_cols]
             except Exception:
                 pass
 

@@ -1527,6 +1527,23 @@ class TableDetailsLoader:
                             return [(c["name"], c.get("type", ""), bool(c.get("pk", False)), False) for c in sn_cols]
                     except Exception:
                         pass
+                elif stype == "SALESFORCE":
+                    try:
+                        from db.engines.salesforce_metadata import (
+                            extract_salesforce_params,
+                            fetch_salesforce_columns,
+                        )
+                        sf_cols = fetch_salesforce_columns(
+                            table_name=table_name,
+                            **extract_salesforce_params(ds_data),
+                        )
+                        if sf_cols:
+                            return [
+                                (c["name"], c.get("type", ""), str(c["name"]).lower() == "id", False)
+                                for c in sf_cols
+                            ]
+                    except Exception:
+                        pass
                 elif is_oracle(stype) and sync_mode != "cached":
                     try:
                         ora_rows = DuckDBManager.describe_uds_oracle_table(ds_data, schema_name, table_name)
