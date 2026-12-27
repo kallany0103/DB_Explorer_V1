@@ -8,6 +8,7 @@ from PySide6.QtGui import (
     QIcon, QAction, QActionGroup, QPainter, QColor, QPainterPath, QFont, QFontMetrics, QPixmap, QPen, QGuiApplication
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRectF, QSize, QEvent
+import math
 from typing import Optional
 import qtawesome as qta
 import qtawesome.iconic_font
@@ -41,6 +42,140 @@ def _safe_combobox_wheel_event(self, event):
 
 
 QComboBox.wheelEvent = _safe_combobox_wheel_event
+
+
+class SmoothSpinner(QWidget):
+    """Crisp HiDPI vector arc spinner with automatic show/hide animation."""
+
+    def __init__(
+        self,
+        size: int = 24,
+        line_width: float = 2.6,
+        color: str = "#0284C7",
+        track_color: str = "#E2E8F0",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._size = size
+        self._line_width = line_width
+        self._color = QColor(color)
+        self._track_color = QColor(track_color)
+        self._angle = 0.0
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._advance)
+
+    def _advance(self) -> None:
+        self._angle = (self._angle + 5.0) % 360.0
+        self.update()
+
+    def start(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.start()
+
+    def hideEvent(self, event) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        margin = self._line_width / 2.0 + 1.0
+        rect = QRectF(
+            margin,
+            margin,
+            self.width() - 2.0 * margin,
+            self.height() - 2.0 * margin,
+        )
+
+        track_pen = QPen(self._track_color, self._line_width)
+        track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(track_pen)
+        painter.drawEllipse(rect)
+
+        arc_pen = QPen(self._color, self._line_width)
+        arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(arc_pen)
+        start_angle = int(-self._angle * 16)
+        span_angle = int(-100 * 16)
+        painter.drawArc(rect, start_angle, span_angle)
+        painter.end()
+
+
+class DotRingSpinner(QWidget):
+    """Crisp HiDPI vector ring of fading circular dots matching assets/spinner.gif."""
+
+    def __init__(
+        self,
+        size: int = 28,
+        dot_count: int = 8,
+        color: str = "#FF727D",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._size = size
+        self._dot_count = max(3, dot_count)
+        self._color = QColor(color)
+        self._angle = 0.0
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._advance)
+
+    def _advance(self) -> None:
+        self._angle = (self._angle + 4.5) % 360.0
+        self.update()
+
+    def start(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.start()
+
+    def hideEvent(self, event) -> None:
+        self.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        dot_radius = min(self.width(), self.height()) * 0.11
+        ring_radius = min(self.width(), self.height()) / 2.0 - dot_radius - 1.0
+
+        for i in range(self._dot_count):
+            # Step trailing dots smoothly from 100% down to ~8% opacity.
+            t = i / self._dot_count
+            alpha = max(0.08, (1.0 - t) ** 1.35)
+            dot_color = QColor(self._color)
+            dot_color.setAlphaF(alpha)
+            painter.setBrush(dot_color)
+
+            deg = self._angle - (i * 360.0 / self._dot_count)
+            rad = math.radians(deg)
+            x = cx + ring_radius * math.cos(rad)
+            y = cy + ring_radius * math.sin(rad)
+            painter.drawEllipse(QRectF(x - dot_radius, y - dot_radius, dot_radius * 2.0, dot_radius * 2.0))
+
+        painter.end()
 
 
 class LoadingOverlay(QWidget):
@@ -928,7 +1063,7 @@ class ToastNotification(QWidget):
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         msg_lbl = QLabel(message)
-        msg_font = QFont("Segoe UI Variable", 10)
+        msg_font = QFont("Inter", 10)
         msg_lbl.setFont(msg_font)
         msg_lbl.setStyleSheet("color: #1f2937; background: transparent;")
         msg_lbl.setWordWrap(True)
@@ -1157,12 +1292,12 @@ class ConfirmDialog(QDialog):
         text_layout.setSpacing(5)
 
         title_lbl = QLabel(title)
-        title_lbl.setFont(QFont("Segoe UI Variable", 11, QFont.Weight.DemiBold))
+        title_lbl.setFont(QFont("Inter", 11, QFont.Weight.DemiBold))
         title_lbl.setStyleSheet("color: #111827; background: transparent;")
         text_layout.addWidget(title_lbl)
 
         msg_lbl = QLabel(message)
-        msg_lbl.setFont(QFont("Segoe UI", 9))
+        msg_lbl.setFont(QFont("Inter", 9))
         msg_lbl.setStyleSheet("color: #4b5563; background: transparent; line-height: 1.4;")
         msg_lbl.setWordWrap(True)
         text_layout.addWidget(msg_lbl)
