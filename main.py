@@ -5,17 +5,10 @@ import os
 import pathlib
 import traceback
 import multiprocessing
-from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtCore import Qt, QThread, Signal, QEventLoop
-from PySide6.QtGui import QIcon
-from widgets.splash_screen import SplashScreen
-from db.metadata.bootstrap import ensure_hierarchy_db
-from ui.theme import setup_theme
-from app_info import APP_MUTEX_NAME
-from main_window import MainWindow
-from utils.logging_setup import setup_logging
+from utils.installer_hooks import is_first_run
+from utils.installer_hooks import run_velopack_app
 
-os.environ["QT_QPA_PLATFORM"] = "windows:darkmode=0"
+os.environ["QT_QPA_PLATFORM"] = "windows:darkmode=0:fontengine=freetype"
 # Suppress harmless Qt font warnings (legacy bitmap fonts and OpenType script fallbacks for Segoe UI Variable)
 _FONT_LOGGING_RULES = "qt.qpa.fonts.warning=false;qt.text.font.db=false;qt.text.font.db.warning=false"
 if "QT_LOGGING_RULES" in os.environ:
@@ -23,21 +16,60 @@ if "QT_LOGGING_RULES" in os.environ:
 else:
     os.environ["QT_LOGGING_RULES"] = _FONT_LOGGING_RULES
 
+# Fast-path Velopack lifecycle hooks BEFORE importing Qt/UI/DB modules so
+# --veloapp-install / --veloapp-uninstall complete instantly and never open a window.
+if __name__ == "__main__":
+    multiprocessing.freeze_support()  # required for ProcessPoolExecutor in PyInstaller executable
+    run_velopack_app()
+
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtCore import Qt, QThread, Signal, QEventLoop  # noqa: E402
+from PySide6.QtGui import QIcon  # noqa: E402
+from widgets.splash_screen import SplashScreen  # noqa: E402
+from db.metadata.bootstrap import ensure_hierarchy_db  # noqa: E402
+from ui.theme import setup_theme  # noqa: E402
+from app_info import APP_MUTEX_NAME, APP_NAME  # noqa: E402
+from main_window import MainWindow  # noqa: E402
+from utils.logging_setup import setup_logging  # noqa: E402
+
 # The AppMutex name must match the AppMutex directive in Universal_SQL_Client.iss.
 # Holding this mutex lets the installer/uninstaller detect a running instance.
 _APP_MUTEX_NAME = APP_MUTEX_NAME
 _app_mutex_handle = None
 
 
-def _acquire_app_mutex() -> None:
-    global _app_mutex_handle
+_ERROR_ALREADY_EXISTS = 183
+
+
+def _focus_existing_instance() -> None:
+    """Bring an already-running app window to the foreground on Windows."""
     if sys.platform != "win32":
         return
     try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, APP_NAME)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def _acquire_app_mutex() -> bool:
+    """Acquire the single-instance mutex. Returns False if another instance is running."""
+    global _app_mutex_handle
+    if sys.platform != "win32":
+        return True
+    try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ctypes.set_last_error(0)
         _app_mutex_handle = kernel32.CreateMutexW(None, 0, _APP_MUTEX_NAME)
+        if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+            return False
+        return True
     except Exception:
         _app_mutex_handle = None
+        return True
 
 
 class _StartupWorker(QThread):
@@ -78,19 +110,22 @@ def _bring_to_front(window) -> None:
 
 if __name__ == "__main__":
 
-    multiprocessing.freeze_support()  # required for ProcessPoolExecutor in PyInstaller executable
     setup_logging()
 
-    _acquire_app_mutex()
+    if not _acquire_app_mutex():
+        _focus_existing_instance()
+        sys.exit(0)
 
     app = QApplication(sys.argv)
 
-    _icon_path = pathlib.Path(__file__).parent / "assets" / "sql_icon.png"
+    _icon_path = pathlib.Path(__file__).parent / "assets" / "app_icon.png"
     app.setWindowIcon(QIcon(str(_icon_path)))
 
+    skip_splash = is_first_run()
     splash = SplashScreen()
-    splash.show()
-    app.processEvents()
+    if not skip_splash:
+        splash.show()
+        app.processEvents()
 
     # Run blocking I/O on a worker thread so the main thread stays free
     # to dispatch events — keeping the splash screen fully interactive/draggable.
@@ -128,10 +163,13 @@ if __name__ == "__main__":
         splash.advance("Ready", 100)
         app.processEvents()
         _bring_to_front(window)
-        splash.fade_close(
-            on_finished=lambda: _bring_to_front(window),
-            duration=250,
-        )
+        if skip_splash:
+            splash.close()
+        else:
+            splash.fade_close(
+                on_finished=lambda: _bring_to_front(window),
+                duration=250,
+            )
         sys.exit(app.exec())
     except Exception:
         if splash.isVisible():
