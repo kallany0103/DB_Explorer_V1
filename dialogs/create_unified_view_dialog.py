@@ -117,8 +117,6 @@ class CreateUnifiedViewDialog(QDialog):
             self.step2_card.set_collapsed(True)
             self.step3_card.set_collapsed(False)
             self.step3_card.sql_mode_btn.setChecked(True)
-            self.cached_btn.setEnabled(False)
-            self.cached_btn.setToolTip("Storage mode cannot be changed while editing a virtual view.")
         self._sync_all()
         for node in self.nodes:
             ds_data = parsed_ds_map.get(node.node_id)
