@@ -706,9 +706,9 @@ class ResultsManager(QObject):
         results_info_bar = target_tab.findChild(QWidget, "resultsInfoBar")
         process_filter_bar = target_tab.findChild(QWidget, "processFilterBar")
         if stacked_widget:
-            spinner_label = stacked_widget.findChild(QLabel, "spinner_label")
-            if spinner_label and spinner_label.movie():
-                spinner_label.movie().stop()
+            spinner_widget = stacked_widget.findChild(QWidget, "spinner_label")
+            if spinner_widget is not None and hasattr(spinner_widget, "stop"):
+                spinner_widget.stop()
             header = target_tab.findChild(QWidget, "resultsHeader")
             if success:
                 stacked_widget.setCurrentIndex(target_index)
