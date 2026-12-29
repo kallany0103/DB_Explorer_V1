@@ -113,8 +113,8 @@ class LauncherWidget(QWidget):
     cancelled = Signal()
 
     ENGINE_DEFS = [
-        ("CSV", "CSV DataStores", "A local directory of CSV files", "assets/csv.svg"),
-        ("EXCEL", "Excel DataStores", "Query .xlsx workbooks or directories", "assets/excel.svg"),
+        ("CSV", "CSV DataStores", "A local Directory consists of CSV files", "assets/csv.svg"),
+        ("EXCEL", "Excel DataStores", "A local .xlsx Worksheets and/or Directory consists of Excel Files", "assets/excel.svg"),
         ("SERVICENOW", "ServiceNow PODs", "Instance URL and API credentials", "assets/servicenow.svg"),
         ("SALESFORCE", "Salesforce PODs", "SObjects via REST / Bulk API", "assets/salesforce.svg"),
         ("ORACLE", "Oracle Databases", "Service name, SID, TNS, or wallet", "assets/oracle.svg"),
@@ -166,7 +166,7 @@ class LauncherWidget(QWidget):
         header_layout.setContentsMargins(0, 2, 0, 2)
         header_layout.setSpacing(10)
 
-        db_header = QLabel("DATABASES")
+        db_header = QLabel("Data Sources")
         db_header.setObjectName("launcherSectionHeader")
         header_layout.addWidget(db_header)
 

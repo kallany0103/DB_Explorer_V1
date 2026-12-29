@@ -123,9 +123,15 @@ class SchemaMenuBuilder:
         is_trigger_function = table_type == "TRIGGER FUNCTION"
         is_language         = table_type == "LANGUAGE" or node_type == "language"
         is_extension        = table_type == "EXTENSION" or node_type == "extension"
+        is_detail_node      = node_type in (
+            "column", "columns_group",
+            "index", "indexes_group",
+            "constraint", "constraints_group",
+            "policy", "policies_group",
+        )
         is_programmable     = is_trigger or is_triggers_group or is_sequence or is_function or is_trigger_function or is_language or is_extension
-        is_table_or_view    = table_name is not None and not is_programmable
-        is_schema           = schema_name is not None and not is_table_or_view and not is_programmable
+        is_table_or_view    = table_name is not None and not is_programmable and not is_detail_node
+        is_schema           = schema_name is not None and not is_table_or_view and not is_programmable and not is_detail_node
 
         if node_type == "data_source":
             self._data_source_menu(menu, item, item_data, index)
@@ -225,8 +231,19 @@ class SchemaMenuBuilder:
         )
         menu.addAction(act)
 
+    def _is_expandable_index(self, index) -> bool:
+        """Return True if *index* can be expanded/collapsed in the schema tree."""
+        if index is None or not index.isValid():
+            return False
+        model = index.model()
+        if model is None:
+            return False
+        return bool(model.hasChildren(index) or model.rowCount(index) > 0)
+
     def _add_refresh_actions(self, menu, index):
-        """Append a separator then Refresh / Reset Tree to *menu*."""
+        """Append a separator then Refresh / Reset Tree to *menu* when *index* is expandable."""
+        if not self._is_expandable_index(index):
+            return
         menu.addSeparator()
         act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
         act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, False))
@@ -509,11 +526,13 @@ class SchemaMenuBuilder:
             backup_act = restore_act = security_sub = None
             truncate_act = truncate_cascade_act = drop_act = drop_cascade_act = None
 
-        refresh_act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
-        if index is not None:
+        can_expand = self._is_expandable_index(index)
+        refresh_act = None
+        reset_act = None
+        if can_expand:
+            refresh_act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
             refresh_act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, False))
-        reset_act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
-        if index is not None:
+            reset_act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
             reset_act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, True))
 
         # ServiceNow / Salesforce specific actions
@@ -631,9 +650,12 @@ class SchemaMenuBuilder:
                 full_actions.append(drop_act)
             if drop_cascade_act:
                 full_actions.append(drop_cascade_act)
-            full_actions.append(None)
-            full_actions.append(refresh_act)
-            full_actions.append(reset_act)
+            if refresh_act or reset_act:
+                full_actions.append(None)
+                if refresh_act:
+                    full_actions.append(refresh_act)
+                if reset_act:
+                    full_actions.append(reset_act)
 
             footer_sep = None
             if position is not None:
@@ -695,8 +717,9 @@ class SchemaMenuBuilder:
                 menu.addAction(scripts_sub.menuAction())
             if erd_act:
                 menu.addAction(erd_act)
-            menu.addSeparator()
-            menu.addAction(refresh_act)
+            if refresh_act:
+                menu.addSeparator()
+                menu.addAction(refresh_act)
 
             if position is not None:
                 menu.addSeparator()
