@@ -231,29 +231,35 @@ class WorksheetToolbar(QWidget):
         def _update_limit_style():
             self.rows_limit_combo.setStyleSheet("""
                 QToolButton {
-                    border: 1px solid #E5E5E5;
+                    border: 1px solid #CBD5E1;
                     border-radius: 6px;
                     background-color: #ffffff;
-                    color: #333333;
+                    color: #334155;
                     padding: 0px 16px 0px 4px;
                     font-size: 8.5pt;
                 }
                 QToolButton:hover {
-                    background-color: #e8e8e8;
-                    border-color: #9c9c9c;
+                    background-color: #EEF2F6;
+                    border-color: #94A3B8;
+                    color: #0F172A;
                 }
                 QToolButton:pressed {
-                    background-color: #dcdcdc;
+                    background-color: #E2E8F0;
+                    border-color: #64748B;
                 }
                 QToolButton::menu-button {
-                    subcontrol-origin: padding;
+                    subcontrol-origin: border;
                     subcontrol-position: right center;
                     width: 14px;
-                    border: none;
+                    border: 1px solid transparent;
+                    border-top-right-radius: 6px;
+                    border-bottom-right-radius: 6px;
+                    background-color: transparent;
                 }
                 QToolButton::menu-button:hover, QToolButton::menu-button:open {
-                    background-color: #dcdcdc;
-                    border-radius: 3px;
+                    background-color: #E2E8F0;
+                    border: 1px solid #94A3B8;
+                    border-left: 1px solid #CBD5E1;
                 }
                 QToolButton::menu-arrow {
                     image: url(assets/toolbar-chevron-down.svg);
@@ -303,10 +309,10 @@ class WorksheetToolbar(QWidget):
         self.apply_feature_flags()
 
     def _add_separator(self, layout: QHBoxLayout) -> QFrame:
-        """Add a 20px vertical separator with 10px horizontal clearance on each side."""
+        """Add a 16px vertical separator with 10px horizontal clearance on each side."""
         layout.addSpacing(6)
         sep = self.manager.create_vertical_separator()
-        sep.setFixedHeight(20)
+        sep.setFixedHeight(16)
         layout.addWidget(sep)
         layout.addSpacing(6)
         return sep

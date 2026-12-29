@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+
+
 from db.constants import DEFAULT_QUERY_TIMEOUT_SEC
 
 DEFAULT_QUERY_TIMEOUT_MS = DEFAULT_QUERY_TIMEOUT_SEC * 1000
