@@ -28,8 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from ui.components import CompactButton
+from utils.app_paths import get_history_dir
 from widgets.psql_tool.constants import (
-    _APP_DATA_DIR,
     _PTY_DRAIN_SLEEP_S,
     _PTY_DRAIN_TIMEOUT_S,
     _STYLE,
@@ -43,7 +43,7 @@ except ImportError:
     PTY = None
 
 _RESIZE_DEBOUNCE_MS = 350
-_SQLPLUS_HISTORY_FILE = _APP_DATA_DIR / "sqlplus_tool_history.json"
+_SQLPLUS_HISTORY_FILE = get_history_dir() / "sqlplus_tool_history.json"
 _READY_DELIMITER = "__USQL_SQLPLUS_READY__"
 
 # Keep the hidden console's buffer wider than any plausible formatted row.

@@ -267,6 +267,17 @@ class LoadingOverlay(QWidget):
 
 class LoadingButton:
 
+    def reserve_loading_width(self, loading_text: str) -> None:
+        """Ensure button minimum width fits both idle text and loading text with ellipsis."""
+        base = loading_text.rstrip(".")
+        fm = self.fontMetrics()
+        needed_w = max(
+            self.sizeHint().width(),
+            fm.horizontalAdvance(f"{base}...") + 26,
+        )
+        if self.minimumWidth() < needed_w:
+            self.setMinimumWidth(needed_w)
+
     def start_loading(self, text=None):
         self._original_text = self.text()
         self._original_icon = self.icon()
@@ -274,13 +285,18 @@ class LoadingButton:
         if text is None:
             text = "Testing" if self._original_text else ""
 
+        # Measure full loading width (including max ellipsis dots) so text is never clipped
+        base = text.rstrip(".")
+        needed_w = self.fontMetrics().horizontalAdvance(f"{base}...") + 26 if base else 0
+
         # Lock width during loading so button never jumps or shifts position in layout
         self._had_fixed_width = (self.minimumWidth() == self.maximumWidth() and self.minimumWidth() > 0)
         self._orig_min_width = self.minimumWidth()
         self._orig_max_width = self.maximumWidth()
-        if not self._had_fixed_width:
-            current_w = max(self.width(), self.sizeHint().width())
-            self.setFixedWidth(current_w)
+        current_w = max(self.width(), self.sizeHint().width(), self.minimumWidth())
+        target_w = max(current_w, needed_w)
+        if not self._had_fixed_width or target_w > current_w:
+            self.setFixedWidth(target_w)
 
         self._loading_base_text = text
         self.setText(text)
@@ -372,17 +388,56 @@ class LoadingButton:
         self.style().unpolish(self)
         self.style().polish(self)
 
-        # Restore original width constraint if button wasn't explicitly fixed-width
-        if not getattr(self, '_had_fixed_width', False):
-            self.setMinimumWidth(getattr(self, '_orig_min_width', 0))
-            self.setMaximumWidth(getattr(self, '_orig_max_width', 16777215))
+        # Restore original width constraint
+        self.setMinimumWidth(getattr(self, '_orig_min_width', 0))
+        self.setMaximumWidth(getattr(self, '_orig_max_width', 16777215))
 
     def _remove_progress_bar(self):
-        pb = getattr(self, '_progress_bar', None)
-        if pb:
-            pb.hide()
-            pb.deleteLater()
-            self._progress_bar = None
+        try:
+            pb = getattr(self, '_progress_bar', None)
+            if pb:
+                pb.hide()
+                pb.deleteLater()
+                self._progress_bar = None
+        except RuntimeError:
+            pass
+
+
+def accept_with_loading(
+    dialog: QDialog,
+    button: LoadingButton,
+    text: str = "Saving",
+    delay_ms: int = 320,
+    on_complete=None,
+    disable_widgets: Optional[list[QWidget]] = None,
+) -> None:
+    """Show LoadingButton progress bar briefly, then complete/accept the dialog.
+
+    Guarantees users get clear visual feedback on fast synchronous saves without
+    double-submission or layout shift.
+    """
+    if getattr(dialog, "_loading_accept_in_progress", False):
+        return
+    dialog._loading_accept_in_progress = True
+
+    for widget in (disable_widgets or []):
+        if widget is not None:
+            widget.setEnabled(False)
+
+    button.start_loading(text)
+
+    def _finish() -> None:
+        try:
+            dialog._loading_accept_in_progress = False
+            button.stop_loading()
+            if on_complete is not None:
+                on_complete()
+            else:
+                dialog.accept()
+        except RuntimeError:
+            pass
+
+    QTimer.singleShot(delay_ms, _finish)
 
 
 class SecondaryButton(QPushButton, LoadingButton):
@@ -398,8 +453,8 @@ class SecondaryButton(QPushButton, LoadingButton):
             
         self.setStyleSheet("""
             QPushButton {
-                min-height: 26px;
-                padding: 4px 12px;
+                min-height: 22px;
+                padding: 3px 12px;
                 border: 1px solid #c4c9d4;
                 border-radius: 4px;
                 background-color: #ffffff;
@@ -420,9 +475,9 @@ class SecondaryButton(QPushButton, LoadingButton):
             }
             QPushButton[loading="true"],
             QPushButton[loading="true"]:disabled {
-                background-color: #f0f7ff;
-                color: #0284c7;
-                border-color: #93c5fd;
+                background-color: #e0f2fe;
+                color: #0369a1;
+                border-color: #7dd3fc;
             }
         """)
 
@@ -466,6 +521,16 @@ class CompactButton(SecondaryButton):
         """)
 
 
+_AUTO_LOADING_LABELS: dict[str, str] = {
+    "save": "Saving",
+    "update": "Updating",
+    "create": "Creating",
+    "rename": "Renaming",
+    "apply": "Applying",
+    "add": "Adding",
+}
+
+
 class PrimaryButton(QPushButton, LoadingButton):
     """
     A primary action button, typically blue, used for main actions like 'Save', 'Execute', etc.
@@ -478,13 +543,13 @@ class PrimaryButton(QPushButton, LoadingButton):
             
         self.setStyleSheet("""
             QPushButton {
-                min-height: 26px;
-                padding: 4px 12px;
+                min-height: 22px;
+                padding: 3px 12px;
                 border: 1px solid #006cbe;
                 border-radius: 4px;
                 background-color: #0078d4;
                 color: #ffffff;
-                font-weight: 600;
+                font-weight: 400;
                 font-size: 9pt;
             }
             QPushButton:hover {
@@ -501,11 +566,14 @@ class PrimaryButton(QPushButton, LoadingButton):
             }
             QPushButton[loading="true"],
             QPushButton[loading="true"]:disabled {
-                background-color: #f0f7ff;
-                color: #0284c7;
-                border-color: #93c5fd;
+                background-color: #e0f2fe;
+                color: #0369a1;
+                border-color: #7dd3fc;
             }
         """)
+        idle_key = self.text().strip().lower()
+        if idle_key in _AUTO_LOADING_LABELS:
+            self.reserve_loading_width(_AUTO_LOADING_LABELS[idle_key])
 
 
 class PrimaryIconButton(PrimaryButton):
@@ -712,29 +780,35 @@ class ActionToolButton(QToolButton):
         pad_right = 16 if is_icon_only else 24
         self.setStyleSheet(f"""
             QToolButton {{
-                border: 1px solid #E5E5E5;
+                border: 1px solid #CBD5E1;
                 border-radius: 6px;
                 background-color: #ffffff;
-                color: #333333;
+                color: #334155;
                 padding: 0px {pad_right}px 0px {pad_left}px;
                 font-size: 9pt;
             }}
             QToolButton:hover {{
-                background-color: #e8e8e8;
-                border-color: #9c9c9c;
+                background-color: #EEF2F6;
+                border-color: #94A3B8;
+                color: #0F172A;
             }}
             QToolButton:pressed {{
-                background-color: #dcdcdc;
+                background-color: #E2E8F0;
+                border-color: #64748B;
             }}
             QToolButton::menu-button {{
-                subcontrol-origin: padding;
+                subcontrol-origin: border;
                 subcontrol-position: right center;
                 width: 16px;
-                border: none;
+                border: 1px solid transparent;
+                border-top-right-radius: 6px;
+                border-bottom-right-radius: 6px;
+                background-color: transparent;
             }}
             QToolButton::menu-button:hover, QToolButton::menu-button:open {{
-                background-color: #dcdcdc;
-                border-radius: 3px;
+                background-color: #E2E8F0;
+                border: 1px solid #94A3B8;
+                border-left: 1px solid #CBD5E1;
             }}
             QToolButton::menu-arrow {{
                 image: url(assets/toolbar-chevron-down.svg);
@@ -875,29 +949,34 @@ class ToolbarActionButton(QToolButton):
         pad_right = 16 if self.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup else 0
         self.setStyleSheet(f"""
             QToolButton {{
-                border: 1px solid #E5E5E5;
+                border: 1px solid #CBD5E1;
                 border-radius: 6px;
                 background-color: #ffffff;
-                color: #333333;
+                color: #334155;
                 padding: 0px {pad_right}px 0px 0px;
                 font-size: 9pt;
             }}
             QToolButton:hover, QToolButton[hovered="true"] {{
-                background-color: #e8e8e8;
-                border-color: #9c9c9c;
+                background-color: #EEF2F6;
+                border-color: #94A3B8;
             }}
             QToolButton:pressed {{
-                background-color: #dcdcdc;
+                background-color: #E2E8F0;
+                border-color: #64748B;
             }}
             QToolButton::menu-button {{
-                subcontrol-origin: padding;
+                subcontrol-origin: border;
                 subcontrol-position: right center;
                 width: 16px;
-                border: none;
+                border: 1px solid transparent;
+                border-top-right-radius: 6px;
+                border-bottom-right-radius: 6px;
+                background-color: transparent;
             }}
             QToolButton::menu-button:hover, QToolButton::menu-button:open {{
-                background-color: #dcdcdc;
-                border-radius: 3px;
+                background-color: #E2E8F0;
+                border: 1px solid #94A3B8;
+                border-left: 1px solid #CBD5E1;
             }}
             QToolButton::menu-arrow {{
                 image: url(assets/toolbar-chevron-down.svg);

@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QFont
 from PySide6.QtCore import Qt
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 
 
 
@@ -148,7 +148,7 @@ class CreateTriggerDialog(QDialog):
         if not self.function_input.text().strip() and not self.sql_editor.toPlainText().strip():
             QMessageBox.warning(self, "Error", "Either Function Name or Custom SQL Definition is required!")
             return
-        self.accept()
+        accept_with_loading(self, self.save_btn, text="Creating", disable_widgets=[self.cancel_btn])
 
     def get_data(self):
         return {

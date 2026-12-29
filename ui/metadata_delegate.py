@@ -29,18 +29,28 @@ _META_GAP_PX = 6
 
 
 def split_display_metadata(text: str) -> tuple[str, str, bool]:
-    """Split a trailing balanced parenthetical suffix from *text*.
+    """Split a trailing balanced parenthetical suffix (plus optional badges) from *text*.
 
     Returns ``(primary, secondary, is_count)`` where ``is_count`` is True when
     the trailing parentheses contain only ASCII digits (e.g. ``"(21)"``).
+    Trailing bracketed flags such as ``"[PK] [NOT NULL]"`` stay with the
+    parenthetical metadata so column labels render consistently.
     """
     stripped = text.rstrip()
-    if not stripped.endswith(")"):
+    paren_end = len(stripped)
+    while paren_end > 0 and stripped[paren_end - 1] == "]":
+        bracket_open = stripped.rfind("[", 0, paren_end)
+        if bracket_open <= 0:
+            break
+        paren_end = len(stripped[:bracket_open].rstrip())
+
+    if paren_end == 0 or stripped[paren_end - 1] != ")":
         return text, "", False
 
+    trailing_flags = stripped[paren_end:]
     depth = 0
     open_idx = -1
-    for idx in range(len(stripped) - 1, -1, -1):
+    for idx in range(paren_end - 1, -1, -1):
         ch = stripped[idx]
         if ch == ")":
             depth += 1
@@ -57,14 +67,14 @@ def split_display_metadata(text: str) -> tuple[str, str, bool]:
     if not primary:
         return text, "", False
 
-    inner = stripped[open_idx + 1 : -1].strip()
+    inner = stripped[open_idx + 1 : paren_end - 1].strip()
     if not inner:
         return text, "", False
 
-    if inner.isascii() and inner.isdigit():
+    if not trailing_flags and inner.isascii() and inner.isdigit():
         return primary, inner, True
 
-    return primary, f"({inner})", False
+    return primary, f"({inner}){trailing_flags}", False
 
 
 class MetadataItemDelegate(QStyledItemDelegate):

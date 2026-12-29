@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt, QTimer
 from workers.connection_workers import SyncForeignSchemaWorker
 from workers.task_runner import run_task
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QSize
 
-from ui.components import PrimaryButton, SecondaryButton, ToastNotification, ConfirmDialog, PasswordBox
+from ui.components import PrimaryButton, SecondaryButton, ToastNotification, ConfirmDialog, PasswordBox, accept_with_loading
 from ui.feature_flags import is_connection_type_enabled
 from ui.icons import get_database_icon
 import db
@@ -217,7 +218,14 @@ class ChangePasswordDialog(QDialog):
         btn_layout.addWidget(self.cancel_btn)
         
         self.save_btn = PrimaryButton("Save")
-        self.save_btn.clicked.connect(self.accept)
+        self.save_btn.clicked.connect(
+            lambda: accept_with_loading(
+                self,
+                self.save_btn,
+                text="Saving",
+                disable_widgets=[self.cancel_btn],
+            )
+        )
         btn_layout.addWidget(self.save_btn)
         
         layout.addLayout(btn_layout)
@@ -264,7 +272,14 @@ class ChangeServerPasswordDialog(QDialog):
         btn_layout.addWidget(self.cancel_btn)
         
         self.reset_btn = PrimaryButton("Change Password")
-        self.reset_btn.clicked.connect(self.accept)
+        self.reset_btn.clicked.connect(
+            lambda: accept_with_loading(
+                self,
+                self.reset_btn,
+                text="Updating",
+                disable_widgets=[self.cancel_btn],
+            )
+        )
         btn_layout.addWidget(self.reset_btn)
         
         layout.addLayout(btn_layout)
@@ -278,24 +293,178 @@ class ConnectionDialogs:
     def __init__(self, manager):
         self.manager = manager
 
-    def _reload_and_expand_group(self, parent_item):
-        type_item = parent_item.parent()
-        type_name = type_item.text() if type_item else None
-        group_name = parent_item.text()
+    def _find_connection_index(self, conn_id):
+        """Return the source QModelIndex for a connection node matching conn_id."""
+        if conn_id is None or not hasattr(self.manager, "model"):
+            return None
+        model = self.manager.model
+        for type_row in range(model.rowCount()):
+            type_item = model.item(type_row)
+            if not type_item:
+                continue
+            for group_row in range(type_item.rowCount()):
+                group_item = type_item.child(group_row)
+                if not group_item:
+                    continue
+                for conn_row in range(group_item.rowCount()):
+                    conn_item = group_item.child(conn_row)
+                    if not conn_item:
+                        continue
+                    item_data = conn_item.data(Qt.ItemDataRole.UserRole)
+                    if isinstance(item_data, dict) and item_data.get("id") == conn_id:
+                        return conn_item.index()
+        return None
 
+    def _refresh_after_connection_change(self, conn_data: dict, code: str = "", refresh_subtree: bool = True) -> None:
+        """Invalidate stale pools/caches, reload Explorer tree & comboboxes, and refresh subtree."""
+        normalized_code = str(code or conn_data.get("code") or conn_data.get("db_type") or "").upper()
+        conn_id = conn_data.get("id")
+
+        if "ORACLE" in normalized_code:
+            db.invalidate_oracle_pool(conn_data)
+        elif "POSTGRES" in normalized_code:
+            db.invalidate_pool(conn_data)
+        elif "UDP" in normalized_code or "UDS" in normalized_code:
+            if hasattr(self.manager, "invalidate_udp_cache"):
+                self.manager.invalidate_udp_cache(conn_id)
+        elif "CSV" in normalized_code or "EXCEL" in normalized_code or "XLSX" in normalized_code:
+            file_path = conn_data.get("db_path") or conn_data.get("file_path")
+            if file_path:
+                try:
+                    from db.connection_pool import invalidate_flat_file_pool
+                    invalidate_flat_file_pool(file_path)
+                except Exception:
+                    pass
+
+        if (
+            hasattr(self.manager, "active_postgres_conn")
+            and self.manager.active_postgres_conn
+            and conn_id is not None
+            and self.manager.active_postgres_conn.get("id") == conn_id
+        ):
+            self.manager.active_postgres_conn = conn_data
+
+        if hasattr(self.manager, "_save_tree_expansion_state"):
+            self.manager._save_tree_expansion_state()
+        if hasattr(self.manager, "load_data"):
+            self.manager.load_data()
+        if hasattr(self.manager, "_restore_tree_expansion_state"):
+            self.manager._restore_tree_expansion_state()
+        if hasattr(self.manager, "refresh_all_comboboxes"):
+            self.manager.refresh_all_comboboxes()
+
+        if refresh_subtree and hasattr(self.manager, "refresh_object_explorer") and conn_id is not None:
+            target_index = self._find_connection_index(conn_id)
+            if target_index is not None and target_index.isValid():
+                self.manager.refresh_object_explorer(target_index, collapse=False)
+
+    def _build_item_path(self, item) -> tuple[str, ...]:
+        """Return the top-down display-label path tuple matching TreeHelpers."""
+        parts: list[str] = []
+        current_item = item
+        while current_item is not None:
+            parts.append(current_item.text())
+            current_item = current_item.parent()
+        parts.reverse()
+        return tuple(parts)
+
+    def _add_expansion_prefixes(self, path: tuple[str, ...]) -> None:
+        """Ensure every prefix of *path* is queued for TreeHelpers expansion restore."""
+        if not path:
+            return
+        saved_paths = getattr(self.manager, "_saved_tree_paths", None)
+        if not isinstance(saved_paths, set):
+            saved_paths = set(saved_paths) if saved_paths else set()
+            self.manager._saved_tree_paths = saved_paths
+        for prefix_length in range(1, len(path) + 1):
+            saved_paths.add(path[:prefix_length])
+
+    def _find_item_by_node_id(self, target_node_type: str, target_id):
+        """Recursively find a tree item matching *target_node_type* and *target_id*."""
+        if target_id is None or not hasattr(self.manager, "model"):
+            return None
+
+        def _search(parent_item):
+            for row in range(parent_item.rowCount()):
+                child_item = parent_item.child(row, 0)
+                if child_item is None:
+                    continue
+                node_type = child_item.data(Qt.ItemDataRole.UserRole + 2)
+                if node_type == target_node_type and child_item.data(Qt.ItemDataRole.UserRole + 1) == target_id:
+                    return child_item
+                matched_item = _search(child_item)
+                if matched_item is not None:
+                    return matched_item
+            return None
+
+        return _search(self.manager.model.invisibleRootItem())
+
+    def _find_group_item(self, group_id):
+        """Return the QStandardItem for a connection group matching *group_id*."""
+        return self._find_item_by_node_id("GROUP", group_id)
+
+    def _find_group_child_by_name(self, parent_path: tuple[str, ...], group_name: str):
+        """Return the QStandardItem for *group_name* directly under *parent_path*."""
+        if not parent_path or not group_name or not hasattr(self.manager, "model"):
+            return None
+        current_item = self.manager.model.invisibleRootItem()
+        for segment in parent_path:
+            next_item = None
+            for row in range(current_item.rowCount()):
+                candidate = current_item.child(row, 0)
+                if candidate is not None and candidate.text() == segment:
+                    next_item = candidate
+                    break
+            if next_item is None:
+                return None
+            current_item = next_item
+        for row in range(current_item.rowCount()):
+            candidate = current_item.child(row, 0)
+            if (
+                candidate is not None
+                and candidate.data(Qt.ItemDataRole.UserRole + 2) == "GROUP"
+                and candidate.text() == group_name
+            ):
+                return candidate
+        return None
+
+    def _scroll_to_tree_item(self, source_item) -> None:
+        """Scroll the Object Explorer viewport so *source_item* is visible."""
+        if source_item is None or not hasattr(self.manager, "tree"):
+            return
+        source_index = source_item.index()
+        if not source_index.isValid():
+            return
+        proxy_model = getattr(self.manager, "proxy_model", None)
+        target_index = (
+            proxy_model.mapFromSource(source_index)
+            if proxy_model is not None
+            else source_index
+        )
+        if not target_index.isValid():
+            return
+        self.manager.tree.scrollTo(
+            target_index,
+            QAbstractItemView.ScrollHint.PositionAtCenter,
+        )
+
+    def _reload_and_expand_group(self, parent_item, connection_id=None):
+        group_path = self._build_item_path(parent_item)
+        group_id = parent_item.data(Qt.ItemDataRole.UserRole + 1)
         self.manager._save_tree_expansion_state()
-        
-        if type_name and group_name:
-            if not hasattr(self.manager, '_saved_tree_paths'):
-                self.manager._saved_tree_paths = set()
-            if isinstance(self.manager._saved_tree_paths, list):
-                self.manager._saved_tree_paths = set(self.manager._saved_tree_paths)
-            self.manager._saved_tree_paths.add((type_name, None, None))
-            self.manager._saved_tree_paths.add((type_name, group_name, None))
-
+        self._add_expansion_prefixes(group_path)
         self.manager.load_data()
         self.manager._restore_tree_expansion_state()
         self.manager.refresh_all_comboboxes()
+
+        target_item = (
+            self._find_item_by_node_id("CONNECTION", connection_id)
+            if connection_id is not None
+            else None
+        )
+        if target_item is None:
+            target_item = self._find_group_item(group_id)
+        self._scroll_to_tree_item(target_item)
 
     def add_data_source(self, parent_item=None):
         if not parent_item:
@@ -765,7 +934,12 @@ class ConnectionDialogs:
             if not name_input.text().strip():
                 QMessageBox.warning(dialog, "Missing Info", "Group name is required.")
                 return
-            dialog.accept()
+            accept_with_loading(
+                dialog,
+                save_btn,
+                text="Creating",
+                disable_widgets=[cancel_btn],
+            )
 
         save_btn.clicked.connect(_validate_and_accept)
 
@@ -774,9 +948,13 @@ class ConnectionDialogs:
             parent_id = parent_item.data(Qt.ItemDataRole.UserRole + 1)
             try:
                 db.add_connection_group(name, parent_id)
+                parent_path = self._build_item_path(parent_item)
                 self.manager._save_tree_expansion_state()
+                self._add_expansion_prefixes(parent_path)
                 self.manager.load_data()
                 self.manager._restore_tree_expansion_state()
+                new_group_item = self._find_group_child_by_name(parent_path, name)
+                self._scroll_to_tree_item(new_group_item)
                 ToastNotification.show_toast(self.manager, f"Group '{name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to add group:\n{e}")
@@ -832,10 +1010,19 @@ class ConnectionDialogs:
                 return
             try:
                 db.update_connection_group(group_id, name)
-                dialog.accept()
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
+                def _finish_group_edit() -> None:
+                    dialog.accept()
+                    self.manager._save_tree_expansion_state()
+                    self.manager.load_data()
+                    self.manager._restore_tree_expansion_state()
+
+                accept_with_loading(
+                    dialog,
+                    save_btn,
+                    text="Updating",
+                    on_complete=_finish_group_edit,
+                    disable_widgets=[cancel_btn],
+                )
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update group:\n{e}")
 
@@ -904,8 +1091,13 @@ class ConnectionDialogs:
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
                 self.manager._save_tree_expansion_state()
                 self.manager.load_data()
+                target_group_item = self._find_group_item(group_id)
+                if target_group_item is not None:
+                    self._add_expansion_prefixes(self._build_item_path(target_group_item))
                 self.manager._restore_tree_expansion_state()
                 self.manager.refresh_all_comboboxes()
+                new_conn_item = self._find_item_by_node_id("CONNECTION", new_conn_id)
+                self._scroll_to_tree_item(new_conn_item or target_group_item)
                 ToastNotification.show_toast(
                     self.manager,
                     f"'{conn_name}' created successfully!",
@@ -978,11 +1170,20 @@ class ConnectionDialogs:
                 return
             try:
                 db.update_connection_type(type_id, name, code)
-                dialog.accept()
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                ToastNotification.show_toast(self.manager, f"Type '{name}' updated successfully!", kind="success")
+                def _finish_type_edit() -> None:
+                    dialog.accept()
+                    self.manager._save_tree_expansion_state()
+                    self.manager.load_data()
+                    self.manager._restore_tree_expansion_state()
+                    ToastNotification.show_toast(self.manager, f"Type '{name}' updated successfully!", kind="success")
+
+                accept_with_loading(
+                    dialog,
+                    save_btn,
+                    text="Updating",
+                    on_complete=_finish_type_edit,
+                    disable_widgets=[cancel_btn],
+                )
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update type:\n{e}")
 
@@ -1026,7 +1227,7 @@ class ConnectionDialogs:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
-                self._reload_and_expand_group(parent_item)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save PostgreSQL connection:\n{e}")
@@ -1044,7 +1245,7 @@ class ConnectionDialogs:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
-                self._reload_and_expand_group(parent_item)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save SQLite connection:\n{e}")
@@ -1062,7 +1263,7 @@ class ConnectionDialogs:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
-                self._reload_and_expand_group(parent_item)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save Oracle connection:\n{e}")
@@ -1087,7 +1288,7 @@ class ConnectionDialogs:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
-                self._reload_and_expand_group(parent_item)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
 
             except Exception as e:
@@ -1106,12 +1307,12 @@ class ConnectionDialogs:
 
         if conn_data and conn_data.get("db_path"):
             dialog = SQLiteConnectionDialog(self.manager, conn_data=conn_data, type_id=type_id, group_id=group_id)
-            if dialog.exec() == QDialog.DialogCode.Accepted:
+            if dialog.exec() == QDialog.DialogCode.Accepted and not getattr(dialog, "_was_updated", False):
                 new_data = dialog.getData()
                 try:
                     conn_name = new_data.get("name", "Connection")
                     db.update_connection(new_data)
-                    self._reload_and_expand_group(group_item)
+                    self._refresh_after_connection_change(new_data, code="SQLITE", refresh_subtree=True)
                     ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
                 except Exception as e:
                     QMessageBox.critical(self.manager, "Error", f"Failed to update SQLite connection:\n{e}")
@@ -1295,7 +1496,7 @@ class ConnectionDialogs:
         orig_pwd = str(conn_data.get("password", "") or "")
         dialog.password_input.setText(orig_pwd)
         dialog.set_original_password(orig_pwd)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted and not getattr(dialog, "_was_updated", False):
             new_data = dialog.getData()
             new_data["id"] = conn_data.get("id")
             if str(new_data.get("password", "") or "") != orig_pwd:
@@ -1310,19 +1511,7 @@ class ConnectionDialogs:
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)
-                # Evict stale pool so next query uses updated credentials
-                db.invalidate_pool(new_data)
-                # Sync the in-memory active connection reference if it's the same one
-                if (
-                    hasattr(self.manager, "active_postgres_conn")
-                    and self.manager.active_postgres_conn
-                    and self.manager.active_postgres_conn.get("id") == new_data.get("id")
-                ):
-                    self.manager.active_postgres_conn = new_data
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                self.manager.refresh_all_comboboxes()
+                self._refresh_after_connection_change(new_data, code="POSTGRES", refresh_subtree=True)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update PostgreSQL connection:\n{e}")
@@ -1356,12 +1545,7 @@ class ConnectionDialogs:
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)
-                # Evict stale Oracle pool so next query uses updated credentials
-                db.invalidate_oracle_pool(new_data)
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                self.manager.refresh_all_comboboxes()
+                self._refresh_after_connection_change(new_data, code="ORACLE", refresh_subtree=True)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update Oracle connection:\n{e}")
@@ -1381,7 +1565,7 @@ class ConnectionDialogs:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
-                self._reload_and_expand_group(parent_item)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save ServiceNow connection:\n{e}")
@@ -1400,7 +1584,7 @@ class ConnectionDialogs:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
-                self._reload_and_expand_group(parent_item)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save Salesforce connection:\n{e}")
@@ -1462,17 +1646,7 @@ class ConnectionDialogs:
                             data=src,
                         )
 
-                self.manager.invalidate_udp_cache(conn_id)
-                if (
-                    hasattr(self.manager, "active_postgres_conn")
-                    and self.manager.active_postgres_conn
-                    and self.manager.active_postgres_conn.get("id") == conn_id
-                ):
-                    self.manager.active_postgres_conn = new_data
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                self.manager.refresh_all_comboboxes()
+                self._refresh_after_connection_change(new_data, code="UDP", refresh_subtree=True)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
 
             except Exception as e:
@@ -1495,15 +1669,12 @@ class ConnectionDialogs:
         dialog = ServiceNowConnectionDialog(self.manager, conn_data=conn_data, type_id=type_id, group_id=group_id)
         orig_pwd = str(conn_data.get("password", "") or "")
         dialog.set_original_password(orig_pwd)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted and not getattr(dialog, "_was_updated", False):
             new_data = dialog.getData()
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                self.manager.refresh_all_comboboxes()
+                self._refresh_after_connection_change(new_data, code="SERVICENOW", refresh_subtree=True)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update ServiceNow connection:\n{e}")
@@ -1522,15 +1693,12 @@ class ConnectionDialogs:
         dialog = SalesforceConnectionDialog(self.manager, conn_data=conn_data, type_id=type_id, group_id=group_id)
         orig_pwd = str(conn_data.get("password", "") or "")
         dialog.set_original_password(orig_pwd)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted and not getattr(dialog, "_was_updated", False):
             new_data = dialog.getData()
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                self.manager.refresh_all_comboboxes()
+                self._refresh_after_connection_change(new_data, code="SALESFORCE", refresh_subtree=True)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update Salesforce connection:\n{e}")
@@ -1548,7 +1716,7 @@ class ConnectionDialogs:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
                 self._save_uds_pending_sources(new_conn_id, data.get("pending_sources"))
-                self._reload_and_expand_group(parent_item)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save CSV connection:\n{e}")
@@ -1567,15 +1735,12 @@ class ConnectionDialogs:
 
         dialog = CSVConnectionDialog(self.manager, conn_data=conn_data, type_id=type_id, group_id=group_id)
 
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted and not getattr(dialog, "_was_updated", False):
             new_data = dialog.getData()
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                self.manager.refresh_all_comboboxes()
+                self._refresh_after_connection_change(new_data, code="CSV", refresh_subtree=True)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update CSV connection:\n{e}")
@@ -1591,8 +1756,8 @@ class ConnectionDialogs:
             data = dialog.getData()
             try:
                 conn_name = data.get("name", "Connection")
-                db.add_connection(data, connection_group_id)
-                self._reload_and_expand_group(parent_item)
+                new_conn_id = db.add_connection(data, connection_group_id)
+                self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to save Excel connection:\n{e}")
@@ -1611,15 +1776,12 @@ class ConnectionDialogs:
 
         dialog = ExcelConnectionDialog(self.manager, conn_data=conn_data, is_editing=True, type_id=type_id, group_id=group_id)
 
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if dialog.exec() == QDialog.DialogCode.Accepted and not getattr(dialog, "_was_updated", False):
             new_data = dialog.getData()
             try:
                 conn_name = new_data.get("name", "Connection")
                 db.update_connection(new_data)
-                self.manager._save_tree_expansion_state()
-                self.manager.load_data()
-                self.manager._restore_tree_expansion_state()
-                self.manager.refresh_all_comboboxes()
+                self._refresh_after_connection_change(new_data, code="EXCEL", refresh_subtree=True)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' updated successfully!", kind="success")
             except Exception as e:
                 QMessageBox.critical(self.manager, "Error", f"Failed to update Excel connection:\n{e}")

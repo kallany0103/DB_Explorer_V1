@@ -167,7 +167,7 @@ def sync_salesforce_table(
         yield records
 
     _emit(f"Loading {len(records)} rows into DuckDB...")
-    load_info = pipeline.run(_sf_resource())
+    pipeline.run(_sf_resource())
 
     # dlt normalizes CamelCase SObject names (e.g. AgentWork -> agent_work)
     raw_table_name = pipeline.default_schema.naming.normalize_table_identifier(table_name)

@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 from ui.icons import AppIcons, get_icon, COLOR_AMBER
 
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 from ui.dialog_utils import fit_dialog_to_screen
 
 
@@ -854,12 +854,14 @@ class CellValueViewerDialog(QDialog):
 
         self._baseline_text = text
         if hasattr(self, "apply_btn") and self.apply_btn:
-            self.apply_btn.setEnabled(False)
-            self.apply_btn.setText("Saving")
-            self.apply_btn.setIcon(
-                get_icon("ph.circle-notch", color="#FFFFFF")
+            disable_list = [self.cancel_btn] if hasattr(self, "cancel_btn") and self.cancel_btn else None
+            accept_with_loading(
+                self,
+                self.apply_btn,
+                text="Saving",
+                delay_ms=400,
+                disable_widgets=disable_list,
             )
-            QTimer.singleShot(400, self.accept)
         else:
             self.accept()
 

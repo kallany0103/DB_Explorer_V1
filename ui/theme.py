@@ -4,6 +4,7 @@ import os
 import json
 
 from utils.app_paths import get_session_file_path, get_settings_file_path
+from ui.tooltip import install_global_tooltip
 
 
 _WINDOW_BORDER_COLORS: dict[str, tuple[str, str]] = {
@@ -156,4 +157,6 @@ def setup_theme(app: QApplication, theme_name=None):
         qss = qss.replace("url(assets/", f"url({assets_dir}/")
 
         app.setStyleSheet(qss)
+
+    install_global_tooltip(app)
 

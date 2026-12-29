@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QCheckBox
 )
 from PySide6.QtCore import Qt
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 
 
 
@@ -169,7 +169,7 @@ class CreateSequenceDialog(QDialog):
                 QMessageBox.warning(self, "Error", "Maximum Value must be a valid integer or empty!")
                 return
         
-        self.accept()
+        accept_with_loading(self, self.save_btn, text="Creating", disable_widgets=[self.cancel_btn])
 
     def get_data(self):
         return {

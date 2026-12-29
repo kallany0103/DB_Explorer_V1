@@ -216,14 +216,6 @@ class ColumnsTab(QWidget):
                 background-color: #fee2e2;
                 border: 1px solid #fca5a5;
             }
-            QToolTip {
-                background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #cbd5e1;
-                border-radius: 4px;
-                padding: 4px 8px;
-                font-size: 11px;
-            }
         """)
 
         def _delete():

@@ -396,7 +396,6 @@ class TableDetailsLoader:
                     suffix += " [NOT NULL]"
                 folder.add_child(_SchemaNode(
                     text=f"{col_name} ({type_str}){suffix}",
-                    type_text=type_str,
                     icon_level="COLUMN",
                     user_data={**item_data, "type": "column", "column_name": col_name, "data_type": type_str},
                     parent=folder,
@@ -433,7 +432,6 @@ class TableDetailsLoader:
                     desc += " [NOT NULL]"
                 folder.add_child(_SchemaNode(
                     text=desc,
-                    type_text=str(col_type or ""),
                     icon_level="COLUMN",
                     user_data={**item_data, "type": "column", "column_name": name, "data_type": str(col_type or "")},
                     parent=folder,
@@ -455,16 +453,17 @@ class TableDetailsLoader:
         def _build(cols):
             if not cols:
                 return [_SchemaNode(text="No columns", is_muted=True)]
-            return [
-                _SchemaNode(
-                    text=c["name"],
-                    type_text=str(c.get("type", "")),
+            column_nodes = []
+            for column in cols:
+                col_type = str(column.get("type", ""))
+                col_text = f"{column['name']} ({col_type})" if col_type else column["name"]
+                column_nodes.append(_SchemaNode(
+                    text=col_text,
                     icon_name="msc.symbol-field",
                     icon_color="#64748B",
-                    user_data={**item_data, "type": "column", "column_name": c["name"]},
-                )
-                for c in cols
-            ]
+                    user_data={**item_data, "type": "column", "column_name": column["name"]},
+                ))
+            return column_nodes
 
         self._run_virtual_task(index, model, _fetch, _build, "Error loading CSV columns")
 
@@ -502,7 +501,6 @@ class TableDetailsLoader:
                         desc += " [NOT NULL]"
                     folder.add_child(_SchemaNode(
                         text=desc,
-                        type_text=str(col_type or ""),
                         icon_level="COLUMN",
                         user_data={**item_data, "type": "column", "column_name": col_name, "data_type": str(col_type or "")},
                         parent=folder,
@@ -1687,7 +1685,7 @@ class TableDetailsLoader:
                     tip_lines.append(f"References: {ref}")
                 folder.add_child(_SchemaNode(
                     text=desc,
-                    type_text=f"FK -> {ref}" if ref else col_type,
+                    type_text=f"FK -> {ref}" if ref else "",
                     tooltip="\n".join(tip_lines),
                     icon_name=icon_name,
                     icon_color=icon_color,

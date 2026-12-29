@@ -32,7 +32,7 @@ from db.engines.duckdb_manager import DuckDBManager
 from db.engines.oracle_utils import uses_oracle_client
 from ui.components import CompactButton, ToastNotification
 from ui.icons import get_icon
-from widgets.psql_tool.constants import _APP_DATA_DIR, _HISTORY_FILE, _STYLE
+from widgets.psql_tool.constants import _HISTORY_FILE, _STYLE
 from widgets.psql_tool.editor import _TerminalEdit
 from widgets.worksheet.autocomplete import CompletionEngine
 
@@ -555,7 +555,7 @@ class USQLToolWidget(QWidget):
 
     def _save_history(self) -> None:
         try:
-            _APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+            _HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
             existing: dict = {}
             if _HISTORY_FILE.exists():
                 existing = json.loads(_HISTORY_FILE.read_text(encoding="utf-8"))

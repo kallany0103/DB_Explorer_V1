@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
 )
 from PySide6.QtCore import Qt
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 
 
 class RenameTabDialog(QDialog):
@@ -55,7 +55,7 @@ class RenameTabDialog(QDialog):
         btn_layout.addWidget(self._cancel_btn)
 
         self._ok_btn = PrimaryButton("Rename")
-        self._ok_btn.setMinimumWidth(80)
+        self._ok_btn.setMinimumWidth(104)
         self._ok_btn.setDefault(True)
         self._ok_btn.clicked.connect(self._on_accept)
         btn_layout.addWidget(self._ok_btn)
@@ -92,4 +92,9 @@ class RenameTabDialog(QDialog):
 
     def _on_accept(self) -> None:
         if self._input.text().strip():
-            self.accept()
+            accept_with_loading(
+                self,
+                self._ok_btn,
+                text="Renaming",
+                disable_widgets=[self._cancel_btn],
+            )

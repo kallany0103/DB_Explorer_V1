@@ -4,6 +4,8 @@ import re
 from PySide6.QtCore import QObject, QSize, Qt, QRect
 from PySide6.QtGui import (
     QColor,
+    QCursor,
+    QIcon,
     QPalette,
     QPainter,
     QFont,
@@ -24,7 +26,10 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionTab,
     QStyleOptionViewItem,
+    QStylePainter,
+    QTabBar,
     QTabWidget,
     QTableView,
     QVBoxLayout,
@@ -32,8 +37,228 @@ from PySide6.QtWidgets import (
 )
 
 
+_OUTPUT_TAB_ICON_COLOR = "#64748B"
+_OUTPUT_TAB_CLOSE_COLOR = "#94A3B8"
+_OUTPUT_TAB_CLOSE_HOVER_COLOR = "#1E293B"
+_OUTPUT_TAB_ICON_SIZE = QSize(13, 13)
+_OUTPUT_TAB_CLOSE_BTN_SIZE = 16
+_OUTPUT_TAB_CLOSE_RIGHT_INSET = 7
+_OUTPUT_TAB_CLOSE_ICON_SIZE = QSize(10, 10)
+_OUTPUT_TAB_LEFT_PADDING = 8
+_OUTPUT_TAB_ICON_TEXT_GAP = 5
+_OUTPUT_TAB_TEXT_CLOSE_GAP = 4
+_OUTPUT_TAB_TEXT_SAFETY_MARGIN = 4
+_OUTPUT_TAB_SINGLE_RIGHT_PADDING = 8
+_OUTPUT_TAB_MARGIN_RIGHT = 4
+
+
+class _OutputTabCloseButton(QPushButton):
+    """Circular tab close button that darkens its icon on hover."""
+
+    def __init__(self, normal_icon: QIcon, hover_icon: QIcon, parent=None):
+        super().__init__(parent)
+        self._normal_icon = normal_icon
+        self._hover_icon = hover_icon
+        self._empty_icon = QIcon()
+        self._is_visible_icon = False
+        self.setObjectName("output_tab_close_btn")
+        self.setFixedSize(_OUTPUT_TAB_CLOSE_BTN_SIZE, _OUTPUT_TAB_CLOSE_BTN_SIZE)
+        self.setIconSize(_OUTPUT_TAB_CLOSE_ICON_SIZE)
+        self.setToolTip("Close result tab")
+
+    def set_close_visible(self, visible: bool) -> None:
+        self._is_visible_icon = visible
+        self.setEnabled(visible)
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if visible else Qt.CursorShape.ArrowCursor
+        )
+        if not visible:
+            self.setIcon(self._empty_icon)
+        elif self.underMouse():
+            self.setIcon(self._hover_icon)
+        else:
+            self.setIcon(self._normal_icon)
+
+    def enterEvent(self, event) -> None:
+        if self._is_visible_icon and self.isEnabled():
+            self.setIcon(self._hover_icon)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._is_visible_icon:
+            self.setIcon(self._normal_icon)
+        super().leaveEvent(event)
+
+
+class OutputTabBar(QTabBar):
+    """Pill-style tab bar for query results with table icons and hover-only close buttons."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._hovered_index: int = -1
+        self._table_icon = get_icon("msc.table", color=_OUTPUT_TAB_ICON_COLOR)
+        self._close_icon = get_icon("msc.close", color=_OUTPUT_TAB_CLOSE_COLOR)
+        self._close_hover_icon = get_icon("msc.close", color=_OUTPUT_TAB_CLOSE_HOVER_COLOR)
+        self.setMouseTracking(True)
+        self.setDrawBase(False)
+        self.setIconSize(_OUTPUT_TAB_ICON_SIZE)
+        self.currentChanged.connect(lambda _index: self.sync_close_buttons())
+
+    def tabInserted(self, index: int) -> None:
+        super().tabInserted(index)
+        if self.tabIcon(index).isNull():
+            self.setTabIcon(index, self._table_icon)
+        self.sync_close_buttons()
+
+    def tabRemoved(self, index: int) -> None:
+        super().tabRemoved(index)
+        if self._hovered_index >= self.count():
+            self._hovered_index = -1
+        self.sync_close_buttons()
+
+    def tabSizeHint(self, index: int) -> QSize:
+        base_size = super().tabSizeHint(index)
+        font_metrics = self.fontMetrics()
+        tab_text = self.tabText(index)
+        text_width = max(
+            font_metrics.horizontalAdvance(tab_text),
+            font_metrics.boundingRect(tab_text).width(),
+        ) + _OUTPUT_TAB_TEXT_SAFETY_MARGIN
+        icon_width = (
+            _OUTPUT_TAB_ICON_SIZE.width() + _OUTPUT_TAB_ICON_TEXT_GAP
+            if not self.tabIcon(index).isNull()
+            else 0
+        )
+        right_slot = self.tabButton(index, QTabBar.ButtonPosition.RightSide)
+        if right_slot is not None:
+            close_section_width = _OUTPUT_TAB_TEXT_CLOSE_GAP + right_slot.width()
+        else:
+            close_section_width = _OUTPUT_TAB_SINGLE_RIGHT_PADDING + _OUTPUT_TAB_MARGIN_RIGHT
+        compact_width = _OUTPUT_TAB_LEFT_PADDING + icon_width + text_width + close_section_width
+        return QSize(compact_width, base_size.height())
+
+    def paintEvent(self, event) -> None:
+        painter = QStylePainter(self)
+        font_metrics = self.fontMetrics()
+        for tab_index in range(self.count()):
+            option = QStyleOptionTab()
+            self.initStyleOption(option, tab_index)
+            label_text = self.tabText(tab_index)
+            label_icon = self.tabIcon(tab_index)
+            option.text = ""
+            option.icon = QIcon()
+            painter.drawControl(QStyle.ControlElement.CE_TabBarTabShape, option)
+
+            content_left = option.rect.left() + _OUTPUT_TAB_LEFT_PADDING
+            if not label_icon.isNull():
+                icon_top = option.rect.center().y() - (_OUTPUT_TAB_ICON_SIZE.height() // 2) + 1
+                icon_rect = QRect(
+                    content_left,
+                    icon_top,
+                    _OUTPUT_TAB_ICON_SIZE.width(),
+                    _OUTPUT_TAB_ICON_SIZE.height(),
+                )
+                label_icon.paint(painter, icon_rect)
+                content_left += _OUTPUT_TAB_ICON_SIZE.width() + _OUTPUT_TAB_ICON_TEXT_GAP
+
+            right_slot = self.tabButton(tab_index, QTabBar.ButtonPosition.RightSide)
+            if right_slot is not None:
+                right_reserve = right_slot.width() + _OUTPUT_TAB_TEXT_CLOSE_GAP
+            else:
+                right_reserve = _OUTPUT_TAB_SINGLE_RIGHT_PADDING + _OUTPUT_TAB_MARGIN_RIGHT
+
+            available_width = max(0, option.rect.right() - right_reserve - content_left)
+            text_rect = QRect(content_left, option.rect.top(), available_width, option.rect.height())
+
+            if tab_index == self.currentIndex():
+                text_color = QColor("#0F172A")
+            elif tab_index == self._hovered_index:
+                text_color = QColor("#1E293B")
+            else:
+                text_color = QColor("#64748B")
+
+            elided_text = font_metrics.elidedText(
+                label_text, Qt.TextElideMode.ElideRight, available_width
+            )
+            painter.setFont(self.font())
+            painter.setPen(text_color)
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                elided_text,
+            )
+
+    def mouseMoveEvent(self, event) -> None:
+        position = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        hovered = self.tabAt(position)
+        if hovered != self._hovered_index:
+            self._hovered_index = hovered
+            self.sync_close_buttons()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        local_pos = self.mapFromGlobal(QCursor.pos())
+        if not self.rect().contains(local_pos):
+            self._hovered_index = -1
+            self.sync_close_buttons()
+        super().leaveEvent(event)
+
+    def _create_close_slot(self) -> QWidget:
+        slot = QWidget(self)
+        slot.setObjectName("output_tab_close_slot")
+        slot_layout = QHBoxLayout(slot)
+        slot_layout.setContentsMargins(0, 0, _OUTPUT_TAB_CLOSE_RIGHT_INSET, 0)
+        slot_layout.setSpacing(0)
+        close_button = _OutputTabCloseButton(self._close_icon, self._close_hover_icon, slot)
+        close_button.clicked.connect(self._emit_close_for_sender)
+        slot_layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        slot.setFixedSize(
+            _OUTPUT_TAB_CLOSE_BTN_SIZE + _OUTPUT_TAB_CLOSE_RIGHT_INSET,
+            _OUTPUT_TAB_CLOSE_BTN_SIZE,
+        )
+        return slot
+
+    def _emit_close_for_sender(self) -> None:
+        sender_button = self.sender()
+        for tab_index in range(self.count()):
+            tab_slot = self.tabButton(tab_index, QTabBar.ButtonPosition.RightSide)
+            if tab_slot is None:
+                continue
+            close_button = tab_slot.findChild(_OutputTabCloseButton, "output_tab_close_btn")
+            if close_button is sender_button:
+                self.tabCloseRequested.emit(tab_index)
+                return
+
+    def sync_close_buttons(self) -> None:
+        tab_count = self.count()
+        show_buttons = tab_count > 1
+        current_index = self.currentIndex()
+        for tab_index in range(tab_count):
+            existing_slot = self.tabButton(tab_index, QTabBar.ButtonPosition.RightSide)
+            if not show_buttons:
+                if existing_slot is not None:
+                    self.setTabButton(tab_index, QTabBar.ButtonPosition.RightSide, None)
+                    existing_slot.deleteLater()
+                continue
+
+            if existing_slot is None or existing_slot.objectName() != "output_tab_close_slot":
+                existing_slot = self._create_close_slot()
+                self.setTabButton(tab_index, QTabBar.ButtonPosition.RightSide, existing_slot)
+
+            close_button = existing_slot.findChild(_OutputTabCloseButton, "output_tab_close_btn")
+            if close_button is not None:
+                is_visible = tab_index == current_index or tab_index == self._hovered_index
+                close_button.set_close_visible(is_visible)
+
+
 def _update_tabs_closability(output_tabs):
-    if output_tabs:
+    if not output_tabs:
+        return
+    tab_bar = output_tabs.tabBar()
+    if isinstance(tab_bar, OutputTabBar):
+        output_tabs.setTabsClosable(False)
+        tab_bar.sync_close_buttons()
+    else:
         output_tabs.setTabsClosable(output_tabs.count() > 1)
 
 
@@ -309,16 +534,23 @@ def create_readonly_banner(parent=None):
     return banner
 
 
-def create_output_tabs_view(manager, tab_content):
-    output_tabs = QTabWidget()
+def _configure_output_tabs(output_tabs, manager, tab_content):
     output_tabs.setObjectName("output_tabs")
-    output_tabs.setTabsClosable(True)
+    tab_bar = OutputTabBar(output_tabs)
+    output_tabs.setTabBar(tab_bar)
+    output_tabs.setIconSize(_OUTPUT_TAB_ICON_SIZE)
+    output_tabs.setTabsClosable(False)
     output_tabs.setMovable(False)
     output_tabs.setTabBarAutoHide(False)
     output_tabs.setDocumentMode(True)
-    output_tabs.tabCloseRequested.connect(lambda index: manager._handle_output_tab_close(tab_content, index))
+    tab_bar.tabCloseRequested.connect(lambda index: manager._handle_output_tab_close(tab_content, index))
     output_tabs.currentChanged.connect(lambda _index: manager.sync_row_action_state(tab_content))
     return output_tabs
+
+
+def create_output_tabs_view(manager, tab_content):
+    output_tabs = QTabWidget()
+    return _configure_output_tabs(output_tabs, manager, tab_content)
 
 
 def get_output_tabs_widget(manager, tab_content):
@@ -338,14 +570,7 @@ def ensure_output_tabs_widget(manager, tab_content):
 
     old_page_zero = results_stack.widget(0)
 
-    output_tabs = QTabWidget()
-    output_tabs.setObjectName("output_tabs")
-    output_tabs.setTabsClosable(True)
-    output_tabs.setMovable(False)
-    output_tabs.setTabBarAutoHide(False)
-    output_tabs.setDocumentMode(True)
-    output_tabs.tabCloseRequested.connect(lambda index: manager._handle_output_tab_close(tab_content, index))
-    output_tabs.currentChanged.connect(lambda _index: manager.sync_row_action_state(tab_content))
+    output_tabs = _configure_output_tabs(QTabWidget(), manager, tab_content)
 
     results_info_bar = tab_content.findChild(QWidget, "resultsInfoBar")
     if results_info_bar:
@@ -367,14 +592,21 @@ def ensure_output_tabs_widget(manager, tab_content):
         output_layout.addWidget(create_output_table_view(manager, tab_content))
 
     output_container.setProperty("tab_base_name", "Result")
-    output_tabs.addTab(output_container, "Result")
-    output_tabs.setCurrentIndex(0)
-    _update_tabs_closability(output_tabs)
+    # Block signals until output_tabs is attached to results_stack; otherwise
+    # addTab() fires currentChanged -> sync_row_action_state -> ensure_output_tabs_widget
+    # while findChild() cannot see the detached widget, causing infinite recursion.
+    output_tabs.blockSignals(True)
+    try:
+        output_tabs.addTab(output_container, "Result")
+        output_tabs.setCurrentIndex(0)
+        _update_tabs_closability(output_tabs)
 
-    results_stack.insertWidget(0, output_tabs)
-    if old_page_zero is not None:
-        results_stack.removeWidget(old_page_zero)
-        old_page_zero.deleteLater()
+        results_stack.insertWidget(0, output_tabs)
+        if old_page_zero is not None:
+            results_stack.removeWidget(old_page_zero)
+            old_page_zero.deleteLater()
+    finally:
+        output_tabs.blockSignals(False)
 
     return output_tabs
 

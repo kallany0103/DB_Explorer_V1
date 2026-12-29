@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from PySide6.QtCore import Qt, QRect
-from ui.components import PrimaryButton, SecondaryButton, ToastNotification
+from ui.components import PrimaryButton, SecondaryButton, ToastNotification, accept_with_loading
 from workers.task_runner import run_task
 import db
 from db.metadata.retrieval import get_groups_by_type
@@ -168,7 +168,7 @@ class BaseConnectionDialog(QDialog):
         self.cancel_btn.clicked.connect(self.reject)
 
         self.save_btn = PrimaryButton("Update" if self.is_editing else "Save")
-        self.save_btn.setFixedWidth(84)
+        self.save_btn.setFixedWidth(100)
         self.save_btn.clicked.connect(self.saveConnection)
 
         self.button_layout = QHBoxLayout()
@@ -377,8 +377,17 @@ class BaseConnectionDialog(QDialog):
         if self.is_editing:
             self._do_in_place_update()
         else:
-            self.save_connection_impl()
-            self.accept()
+            def _finish_create() -> None:
+                self.save_connection_impl()
+                self.accept()
+
+            accept_with_loading(
+                self,
+                self.save_btn,
+                text="Saving",
+                on_complete=_finish_create,
+                disable_widgets=[self.test_btn, self.cancel_btn],
+            )
 
     def _do_in_place_update(self):
         new_data = self.getData()
@@ -398,6 +407,10 @@ class BaseConnectionDialog(QDialog):
                 return
             new_data["password"] = orig_pwd
 
+        if hasattr(self, "test_btn"):
+            self.test_btn.setEnabled(False)
+        if hasattr(self, "cancel_btn"):
+            self.cancel_btn.setEnabled(False)
         self.save_btn.start_loading("Updating")
 
         def _worker_update():
@@ -407,6 +420,16 @@ class BaseConnectionDialog(QDialog):
                 db.invalidate_oracle_pool(new_data)
             elif "POSTGRES" in code:
                 db.invalidate_pool(new_data)
+            elif "UDP" in code or "UDS" in code:
+                if hasattr(db, "invalidate_uds_pool"):
+                    db.invalidate_uds_pool(new_data.get("id"))
+            elif "CSV" in code or "EXCEL" in code or "XLSX" in code:
+                file_path = new_data.get("db_path") or new_data.get("file_path")
+                if file_path and hasattr(db, "connection_pool"):
+                    try:
+                        db.connection_pool.invalidate_flat_file_pool(file_path)
+                    except Exception:
+                        pass
             elapsed = time.time() - t0
             if elapsed < 0.4:
                 time.sleep(0.4 - elapsed)
@@ -422,22 +445,27 @@ class BaseConnectionDialog(QDialog):
     def _on_in_place_update_finished(self, result: Any, error: Exception | str | None) -> None:
         self.save_btn.stop_loading()
         if error:
+            if hasattr(self, "test_btn"):
+                self.test_btn.setEnabled(True)
+            if hasattr(self, "cancel_btn"):
+                self.cancel_btn.setEnabled(True)
             QMessageBox.critical(self, "Update Error", f"Failed to update connection:\n{error}")
             return
 
         self._was_updated = True
         conn_name = result.get("name", "Connection")
+        code = str(result.get("code") or result.get("db_type") or "").upper()
         if self.conn_data:
             self.conn_data.update(result)
 
-        if hasattr(self, "cancel_btn"):
-            self.cancel_btn.setText("Close")
-
-        # Refresh manager tree in the background on the Qt main thread
-        mgr = getattr(self, "manager", None)
-        if not mgr and self.parent():
-            mgr = self.parent()
-        if mgr and hasattr(mgr, "load_data"):
+        mgr = getattr(self, "manager", None) or self.parent()
+        toast_parent = mgr or self.parent() or self
+        if mgr and hasattr(mgr, "dialogs") and hasattr(mgr.dialogs, "_refresh_after_connection_change"):
+            try:
+                mgr.dialogs._refresh_after_connection_change(result, code=code, refresh_subtree=True)
+            except Exception:
+                pass
+        elif mgr and hasattr(mgr, "load_data"):
             try:
                 if hasattr(mgr, "active_postgres_conn") and mgr.active_postgres_conn and mgr.active_postgres_conn.get("id") == result.get("id"):
                     mgr.active_postgres_conn = result
@@ -451,7 +479,8 @@ class BaseConnectionDialog(QDialog):
             except Exception:
                 pass
 
-        ToastNotification.show_toast(self, f"'{conn_name}' updated successfully!", kind="success")
+        self.accept()
+        ToastNotification.show_toast(toast_parent, f"'{conn_name}' updated successfully!", kind="success")
 
     def populate_from_conn_data(self, conn_data: dict[str, Any]) -> None:
         self.conn_data = conn_data

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 from ui.dialog_utils import fit_dialog_to_screen
 
 _DEFAULT_SQLNET_CONTENT = """\
@@ -97,13 +97,13 @@ class SqlnetEditorDialog(QDialog):
         btn_row.setSpacing(8)
         btn_row.addStretch()
 
-        cancel_btn = SecondaryButton("Cancel")
-        cancel_btn.clicked.connect(self.reject)
+        self._cancel_btn = SecondaryButton("Cancel")
+        self._cancel_btn.clicked.connect(self.reject)
 
         self._save_btn = PrimaryButton("Save")
         self._save_btn.clicked.connect(self._on_save)
 
-        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(self._cancel_btn)
         btn_row.addWidget(self._save_btn)
         root.addLayout(btn_row)
 
@@ -133,7 +133,12 @@ class SqlnetEditorDialog(QDialog):
         try:
             self._sqlnet_path.parent.mkdir(parents=True, exist_ok=True)
             self._sqlnet_path.write_text(content, encoding="utf-8")
-            self.accept()
+            accept_with_loading(
+                self,
+                self._save_btn,
+                text="Saving",
+                disable_widgets=[self._cancel_btn],
+            )
         except Exception as exc:
             QMessageBox.critical(
                 self,

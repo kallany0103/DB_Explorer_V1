@@ -6,6 +6,7 @@ import sys
 import types
 from unittest.mock import MagicMock
 
+import dlt
 import duckdb
 
 from db.connectors import get_connector
@@ -14,7 +15,7 @@ from db.engines.salesforce_dlt import get_synced_tables, sync_salesforce_table
 from db.engines.salesforce_metadata import (
     fetch_salesforce_columns,
     fetch_salesforce_tables,
-    test_salesforce_connection,
+    test_salesforce_connection as check_salesforce_connection,
 )
 
 
@@ -50,7 +51,7 @@ def test_salesforce_metadata_operations(monkeypatch):
     }
     _install_mock_simple_salesforce(monkeypatch, mock_sf)
 
-    ok, msg = test_salesforce_connection(instance_url="login", username="u", password="p")
+    ok, msg = check_salesforce_connection(instance_url="login", username="u", password="p")
     assert ok is True
     assert "2 SObjects" in msg
 
@@ -76,6 +77,14 @@ def test_salesforce_sync_and_duckdb_session(monkeypatch, tmp_path):
         ]
     }
     _install_mock_simple_salesforce(monkeypatch, mock_sf)
+
+    orig_pipeline = dlt.pipeline
+    pipelines_dir = str(tmp_path / "dlt_pipelines")
+    monkeypatch.setattr(
+        dlt,
+        "pipeline",
+        lambda *args, **kwargs: orig_pipeline(*args, pipelines_dir=pipelines_dir, **kwargs),
+    )
 
     db_path = str(tmp_path / "salesforce_test.duckdb")
     res = sync_salesforce_table(

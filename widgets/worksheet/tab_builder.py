@@ -274,9 +274,12 @@ def add_tab(manager):
         on_limit_change(default_limit, manual=False)
 
     history_widget = QSplitter(Qt.Orientation.Horizontal)
-    history_widget.setHandleWidth(0)
+    history_widget.setObjectName("history_splitter")
+    history_widget.setChildrenCollapsible(False)
+    history_widget.setHandleWidth(8)
     history_list_view = QTreeView()
     history_list_view.setObjectName("history_list_view")
+    history_list_view.setMinimumWidth(180)
     history_list_view.setHeaderHidden(True)
     history_list_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     history_list_view.setRootIsDecorated(False)
@@ -286,6 +289,7 @@ def add_tab(manager):
 
     history_details_group = QGroupBox("Query Details")
     history_details_group.setObjectName("history_details_group")
+    history_details_group.setMinimumWidth(260)
     history_details_layout = QVBoxLayout(history_details_group)
     history_details_layout.setContentsMargins(12, 18, 12, 12)
     history_details_layout.setSpacing(10)

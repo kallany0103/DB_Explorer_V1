@@ -4,13 +4,6 @@ QDialog#createUnifiedViewDialog {
     background-color: #f6f8fb;
 }
 
-QDialog#createUnifiedViewDialog QToolTip {
-    background-color: #ffffff;
-    color: #1f2937;
-    border: 1px solid #cbd5e1;
-    padding: 4px 6px;
-}
-
 QWidget#uvTrailingSpacer {
     background: transparent;
 }

@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QTableWidgetItem
 )
 from PySide6.QtCore import Qt
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 
 
 
@@ -186,7 +186,7 @@ class CreateForeignTableDialog(QDialog):
             QMessageBox.warning(self, "Error", "At least one column name is required!")
             return
 
-        self.accept()
+        accept_with_loading(self, self.save_btn, text="Creating", disable_widgets=[self.cancel_btn])
 
     def get_data(self):
         columns = []

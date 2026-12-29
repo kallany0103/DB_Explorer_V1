@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 
 from PySide6.QtGui import QFont
 from PySide6.QtCore import Qt
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 
 
 
@@ -197,7 +197,7 @@ class CreateFunctionDialog(QDialog):
         if not self.sql_editor.toPlainText().strip():
             QMessageBox.warning(self, "Error", "Function Body is required!")
             return
-        self.accept()
+        accept_with_loading(self, self.save_btn, text="Creating", disable_widgets=[self.cancel_btn])
 
     def get_data(self):
         parameters = []

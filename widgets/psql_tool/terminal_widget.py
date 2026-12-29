@@ -28,8 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from ui.components import CompactButton, ToastNotification
+from utils.app_paths import get_history_dir
 from widgets.psql_tool.constants import (
-    _APP_DATA_DIR,
     _PTY_DRAIN_SLEEP_S,
     _PTY_DRAIN_TIMEOUT_S,
     _STYLE,
@@ -43,7 +43,7 @@ except ImportError:
     PTY = None
 
 _RESIZE_DEBOUNCE_MS = 350
-_PSQL_HISTORY_FILE = _APP_DATA_DIR / "psql_tool_history.json"
+_PSQL_HISTORY_FILE = get_history_dir() / "psql_tool_history.json"
 
 
 class PSQLToolWidget(QWidget):
