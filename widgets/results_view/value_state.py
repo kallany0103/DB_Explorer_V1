@@ -33,20 +33,27 @@ def format_datetime_value(value, dt_format: str = "YYYY-MM-DD HH:mm:ss") -> str:
         return value.strftime("%Y-%m-%d %H:%M:%S") if is_dt else value.strftime("%Y-%m-%d")
 
 
+def _safe_str(value) -> str:
+    try:
+        return str(value)
+    except Exception:
+        return repr(value)
+
+
 def display_cell_text(value, null_text: str = "NULL", dt_format: str | None = None):
     if value is None:
         return null_text
     if isinstance(value, (datetime.datetime, datetime.date)):
         fmt = dt_format or "YYYY-MM-DD HH:mm:ss"
         return format_datetime_value(value, fmt)
-    text = str(value)
+    text = _safe_str(value)
     if "\n" in text or "\r" in text:
         return " ".join(text.split())
     return text
 
 
 def editor_text_from_raw(value):
-    return "" if value is None else str(value)
+    return "" if value is None else _safe_str(value)
 
 
 def editor_text_to_db_value(text):
