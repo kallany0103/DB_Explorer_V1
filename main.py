@@ -121,6 +121,10 @@ if __name__ == "__main__":
     _icon_path = pathlib.Path(__file__).parent / "assets" / "app_icon.png"
     app.setWindowIcon(QIcon(str(_icon_path)))
 
+    # Apply theme and load bundled fonts before showing the splash screen
+    # so splash text never shifts when styles/fonts are applied.
+    setup_theme(app)
+
     skip_splash = is_first_run()
     splash = SplashScreen()
     if not skip_splash:
@@ -150,11 +154,7 @@ if __name__ == "__main__":
         )
         sys.exit(1)
 
-    # theme and window construction must stay on the main (GUI) thread
-    splash.advance("Applying theme", 45)
-    setup_theme(app)
-    app.processEvents()
-
+    # window construction must stay on the main (GUI) thread
     splash.advance("Initializing main window", 55)
     app.processEvents()
 
