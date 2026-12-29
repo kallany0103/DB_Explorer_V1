@@ -34,6 +34,13 @@ def get_user_log_dir() -> Path:
     return _PROJECT_ROOT / "logs"
 
 
+def get_history_dir() -> Path:
+    """Return the writable directory for embedded terminal history files."""
+    history_dir = get_user_data_dir() / "history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    return history_dir
+
+
 def get_session_file_path() -> str:
     """Return the full path to session_state.json, ensuring its parent exists."""
     cfg_dir = get_user_config_dir()

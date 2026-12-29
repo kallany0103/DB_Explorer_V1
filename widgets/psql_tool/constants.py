@@ -7,11 +7,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from utils.app_paths import get_user_data_dir
+from utils.app_paths import get_history_dir, get_user_data_dir
 
 # App-data paths (no admin rights needed — user-writable by default)
 _APP_DATA_DIR: Path = get_user_data_dir()
-_HISTORY_FILE: Path = _APP_DATA_DIR / "psql_history.json"
+_HISTORY_FILE: Path = get_history_dir() / "psql_history.json"
 
 # PTY I/O tuning
 _PTY_DRAIN_TIMEOUT_S: float = 0.05   # seconds to keep draining after first chunk
