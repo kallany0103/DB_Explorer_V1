@@ -54,7 +54,7 @@ from dialogs.connections.engine_forms import (
     SalesforceEngineForm,
     ServiceNowEngineForm,
 )
-from ui.components import LoadingOverlay, PrimaryButton, SearchBox, SecondaryButton
+from ui.components import LoadingOverlay, PrimaryButton, SearchBox, SecondaryButton, accept_with_loading
 from workers.task_runner import run_task
 
 
@@ -159,7 +159,6 @@ class _SchemaTablePickerDialog(QDialog):
             "QTreeWidget { border: 1px solid #e5e7eb; border-radius: 6px; background-color: #ffffff; outline: none; "
             "selection-background-color: #eff6ff; selection-color: #1d4ed8; }"
             "QTreeWidget::item { padding: 3px 4px; }"
-            "QToolTip { background-color: #ffffff; color: #1f2937; border: 1px solid #cbd5e1; border-radius: 4px; padding: 4px 8px; }"
         )
         self._build_ui()
         self._load_schema()
@@ -564,6 +563,8 @@ class SchemaOverrideDialog(QDialog):
         self._target_table = target_table
         self._active_key: str | None = None
         self._active_cols: list[dict[str, str]] = []
+        self._initial_snapshot: tuple[str, tuple[tuple[str, str, str], ...]] | None = None
+        self._populating: bool = False
         self._worker: Any = None
 
         self.setWindowTitle("Customize Table and Columns")
@@ -603,6 +604,7 @@ class SchemaOverrideDialog(QDialog):
         self.table_name_input.setMinimumWidth(280)
         self.table_name_input.setMaximumWidth(380)
         self.table_name_input.setPlaceholderText("Virtual table name")
+        self.table_name_input.textChanged.connect(self._update_apply_state)
         name_form.addWidget(name_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         name_form.addWidget(self.table_name_input, 1, Qt.AlignmentFlag.AlignVCenter)
         name_form.addStretch(1)
@@ -625,6 +627,7 @@ class SchemaOverrideDialog(QDialog):
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         self.cols_table.setColumnWidth(3, 140)
         hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.cols_table.itemChanged.connect(self._update_apply_state)
         root.addWidget(self.cols_table, 1)
 
         footer = QHBoxLayout()
@@ -641,24 +644,20 @@ class SchemaOverrideDialog(QDialog):
         footer.addWidget(self.reset_btn)
         footer.addStretch()
 
-        cancel_btn = SecondaryButton("Cancel")
-        cancel_btn.setFixedHeight(28)
-        cancel_btn.setStyleSheet(
+        self.cancel_btn = SecondaryButton("Cancel")
+        self.cancel_btn.setFixedHeight(28)
+        self.cancel_btn.setStyleSheet(
             "QPushButton { background-color: #ffffff; color: #374151; border: 1px solid #d1d5db; "
             "border-radius: 5px; padding: 3px 12px; font-size: 8.5pt; }"
             "QPushButton:hover { background-color: #f3f4f6; border-color: #9ca3af; }"
         )
-        cancel_btn.clicked.connect(self.reject)
-        ok_btn = PrimaryButton("Apply")
-        ok_btn.setFixedHeight(28)
-        ok_btn.setStyleSheet(
-            "QPushButton { background-color: #2563eb; color: #ffffff; border: 1px solid #2563eb; "
-            "border-radius: 5px; padding: 3px 14px; font-size: 8.5pt; }"
-            "QPushButton:hover { background-color: #1d4ed8; }"
-        )
-        ok_btn.clicked.connect(self._on_accept)
-        footer.addWidget(cancel_btn)
-        footer.addWidget(ok_btn)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.ok_btn = PrimaryButton("Apply")
+        self.ok_btn.setFixedHeight(28)
+        self.ok_btn.setEnabled(False)
+        self.ok_btn.clicked.connect(self._on_accept)
+        footer.addWidget(self.cancel_btn)
+        footer.addWidget(self.ok_btn)
         root.addLayout(footer)
 
         self._worker = run_task(
@@ -701,9 +700,15 @@ class SchemaOverrideDialog(QDialog):
         self.breadcrumb_lbl.setText(f"Source: {src_base}  ·  {tbl['label']}  (Original: {key})")
 
         ov = self._overrides.get(key) or {}
-        self.table_name_input.setText(str(ov.get("table_name") or key))
-        self.table_name_input.setCursorPosition(0)
-        self._populate_grid(ov.get("columns") or [])
+        self._populating = True
+        try:
+            self.table_name_input.setText(str(ov.get("table_name") or key))
+            self.table_name_input.setCursorPosition(0)
+            self._populate_grid(ov.get("columns") or [])
+        finally:
+            self._populating = False
+        self._initial_snapshot = self._current_snapshot()
+        self._update_apply_state()
         header_h = self.cols_table.horizontalHeader().height() or 30
         grid_h = min(360, header_h + len(self._active_cols) * 34 + 2)
         self.cols_table.setFixedHeight(grid_h)
@@ -756,63 +761,104 @@ class SchemaOverrideDialog(QDialog):
             if isinstance(c, dict) and c.get("source")
         }
         muted_color = QColor("#6b7280")
-        self.cols_table.setRowCount(len(self._active_cols))
+        was_populating = self._populating
+        self._populating = True
+        try:
+            self.cols_table.setRowCount(len(self._active_cols))
 
-        for r_idx, col in enumerate(self._active_cols):
-            src_name = col["source"]
-            det_type = col["type"]
-            sample_val = col.get("sample") or ""
-            c_ov = col_ov_map.get(src_name) or {}
+            for r_idx, col in enumerate(self._active_cols):
+                src_name = col["source"]
+                det_type = col["type"]
+                sample_val = col.get("sample") or ""
+                c_ov = col_ov_map.get(src_name) or {}
 
-            src_item = QTableWidgetItem(src_name)
-            src_item.setFlags(src_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            src_item.setForeground(muted_color)
-            self.cols_table.setItem(r_idx, 0, src_item)
+                src_item = QTableWidgetItem(src_name)
+                src_item.setFlags(src_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                src_item.setForeground(muted_color)
+                self.cols_table.setItem(r_idx, 0, src_item)
 
-            name_item = QTableWidgetItem(str(c_ov.get("name") or src_name))
-            self.cols_table.setItem(r_idx, 1, name_item)
+                name_item = QTableWidgetItem(str(c_ov.get("name") or src_name))
+                self.cols_table.setItem(r_idx, 1, name_item)
 
-            det_item = QTableWidgetItem(det_type)
-            det_item.setFlags(det_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            det_item.setForeground(muted_color)
-            self.cols_table.setItem(r_idx, 2, det_item)
+                det_item = QTableWidgetItem(det_type)
+                det_item.setFlags(det_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                det_item.setForeground(muted_color)
+                self.cols_table.setItem(r_idx, 2, det_item)
 
-            samp_item = QTableWidgetItem(sample_val)
-            samp_item.setFlags(samp_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            samp_item.setForeground(muted_color)
-            self.cols_table.setItem(r_idx, 4, samp_item)
+                samp_item = QTableWidgetItem(sample_val)
+                samp_item.setFlags(samp_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                samp_item.setForeground(muted_color)
+                self.cols_table.setItem(r_idx, 4, samp_item)
 
-            det_upper = det_type.upper()
-            compatible = DuckDBManager.compatible_target_types(det_upper, sample_val, _COMPATIBLE_FLAT_TYPES)
-            combo = QComboBox()
-            for label, val in compatible:
-                combo.addItem(label, val)
-            if combo.findData(det_upper) < 0:
-                combo.insertItem(0, det_type, det_upper)
+                det_upper = det_type.upper()
+                compatible = DuckDBManager.compatible_target_types(det_upper, sample_val, _COMPATIBLE_FLAT_TYPES)
+                combo = QComboBox()
+                for label, val in compatible:
+                    combo.addItem(label, val)
+                if combo.findData(det_upper) < 0:
+                    combo.insertItem(0, det_type, det_upper)
 
-            saved_type = str(c_ov.get("type") or "AUTO").upper()
-            display_type = det_upper if saved_type == "AUTO" else saved_type
-            idx = combo.findData(display_type)
-            if idx >= 0:
-                combo.setCurrentIndex(idx)
-            else:
-                combo.addItem(display_type, display_type)
-                combo.setCurrentIndex(combo.count() - 1)
-            if combo.count() <= 1:
-                combo.setEnabled(False)
-            self._style_type_combo(combo, sample_val, saved_type, det_upper, samp_item)
-            combo.currentIndexChanged.connect(
-                lambda _i, cb=combo, sv=sample_val, du=det_upper, si=samp_item: self._style_type_combo(
-                    cb, sv, "AUTO" if (cb.currentData() or du) == du else (cb.currentData() or "AUTO"), du, si
+                saved_type = str(c_ov.get("type") or "AUTO").upper()
+                display_type = det_upper if saved_type == "AUTO" else saved_type
+                idx = combo.findData(display_type)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+                else:
+                    combo.addItem(display_type, display_type)
+                    combo.setCurrentIndex(combo.count() - 1)
+                if combo.count() <= 1:
+                    combo.setEnabled(False)
+                self._style_type_combo(combo, sample_val, saved_type, det_upper, samp_item)
+                combo.currentIndexChanged.connect(
+                    lambda _i, cb=combo, sv=sample_val, du=det_upper, si=samp_item: (
+                        self._style_type_combo(
+                            cb, sv, "AUTO" if (cb.currentData() or du) == du else (cb.currentData() or "AUTO"), du, si
+                        ),
+                        self._update_apply_state(),
+                    )
                 )
+                self.cols_table.setCellWidget(r_idx, 3, combo)
+        finally:
+            self._populating = was_populating
+
+    def _current_snapshot(self) -> tuple[str, tuple[tuple[str, str, str], ...]]:
+        table_name = self.table_name_input.text().strip()
+        column_entries: list[tuple[str, str, str]] = []
+        for row in range(self.cols_table.rowCount()):
+            src_item = self.cols_table.item(row, 0)
+            name_item = self.cols_table.item(row, 1)
+            det_item = self.cols_table.item(row, 2)
+            cell_widget = self.cols_table.cellWidget(row, 3)
+            combo = (
+                cell_widget
+                if isinstance(cell_widget, QComboBox)
+                else (cell_widget.findChild(QComboBox) if cell_widget else None)
             )
-            self.cols_table.setCellWidget(r_idx, 3, combo)
+            source_col = src_item.text() if src_item else ""
+            target_col = (name_item.text().strip() if name_item else "") or source_col
+            detected_type = (det_item.text().strip() if det_item else "").upper()
+            picked_type = (combo.currentData() if isinstance(combo, QComboBox) else "") or detected_type
+            target_type = "AUTO" if str(picked_type).upper() == detected_type else str(picked_type)
+            column_entries.append((source_col, target_col, target_type or "AUTO"))
+        return table_name, tuple(column_entries)
+
+    def _update_apply_state(self, *_args: Any) -> None:
+        if self._populating or not self._active_key or self._initial_snapshot is None:
+            self.ok_btn.setEnabled(False)
+            return
+        has_changes = self._current_snapshot() != self._initial_snapshot
+        self.ok_btn.setEnabled(has_changes)
 
     def _on_reset(self) -> None:
         if not self._active_key:
             return
-        self.table_name_input.setText(self._active_key)
-        self._populate_grid([])
+        self._populating = True
+        try:
+            self.table_name_input.setText(self._active_key)
+            self._populate_grid([])
+        finally:
+            self._populating = False
+        self._update_apply_state()
 
     def _save_current_table_edits(self) -> None:
         if not self._active_key:
@@ -845,7 +891,12 @@ class SchemaOverrideDialog(QDialog):
 
     def _on_accept(self) -> None:
         self._save_current_table_edits()
-        self.accept()
+        accept_with_loading(
+            self,
+            self.ok_btn,
+            text="Applying",
+            disable_widgets=[self.cancel_btn, self.reset_btn],
+        )
 
     def get_overrides(self) -> dict[str, Any]:
         return dict(self._overrides)
@@ -861,8 +912,13 @@ class _SavedConnItemDelegate(QStyledItemDelegate):
 
     ROW_HEIGHT = 48
     ICON_SIZE = 20
+    CHECK_SIZE = 14
     H_PAD = 10
     GAP = 10
+
+    def __init__(self, parent=None, *, checkable: bool = False) -> None:
+        super().__init__(parent)
+        self._checkable = checkable
 
     def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
         base = super().sizeHint(option, index)
@@ -875,7 +931,9 @@ class _SavedConnItemDelegate(QStyledItemDelegate):
         subtext = str(meta.get("subtext") or "")
         icon: QIcon | None = index.data(Qt.ItemDataRole.DecorationRole)
 
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        check_state = index.data(Qt.ItemDataRole.CheckStateRole)
+        checked = self._checkable and check_state in (Qt.CheckState.Checked, Qt.CheckState.Checked.value)
+        selected = checked if self._checkable else bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
 
         painter.save()
@@ -901,6 +959,33 @@ class _SavedConnItemDelegate(QStyledItemDelegate):
             )
 
         x = rect.left() + self.H_PAD
+        if self._checkable:
+            cy = rect.top() + rect.height() / 2.0
+            size = float(self.CHECK_SIZE)
+            box = QRectF(round(x) + 0.5, round(cy - size / 2.0) + 0.5, size - 1.0, size - 1.0)
+            if checked:
+                fill = QColor("#0369A1") if hovered else QColor("#0284C7")
+                painter.setPen(QPen(fill, 1.0))
+                painter.setBrush(fill)
+                painter.drawRoundedRect(box, 3.0, 3.0)
+                pen = QPen(QColor("#FFFFFF"), 1.7)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                bx0, by0, bw, bh = box.left(), box.top(), box.width(), box.height()
+                check_path = QPainterPath()
+                check_path.moveTo(bx0 + bw * 0.22, by0 + bh * 0.53)
+                check_path.lineTo(bx0 + bw * 0.42, by0 + bh * 0.73)
+                check_path.lineTo(bx0 + bw * 0.79, by0 + bh * 0.30)
+                painter.drawPath(check_path)
+            else:
+                border = QColor("#0284C7") if hovered else QColor("#9CA3AF")
+                painter.setPen(QPen(border, 1.0))
+                painter.setBrush(QColor("#FFFFFF"))
+                painter.drawRoundedRect(box, 3.0, 3.0)
+            x += self.CHECK_SIZE + self.GAP
+
         if isinstance(icon, QIcon) and not icon.isNull():
             iy = rect.top() + (rect.height() - self.ICON_SIZE) // 2
             icon.paint(painter, QRect(x, iy, self.ICON_SIZE, self.ICON_SIZE))
@@ -1179,7 +1264,7 @@ class UDSSourceDialog(QDialog):
 
         self.engine_forms: dict[str, BaseEngineForm] = {
             "POSTGRES": PostgresEngineForm(),
-            "ORACLE": OracleEngineForm(),
+            "ORACLE": OracleEngineForm(show_role=False),
             "SQLITE": SQLiteEngineForm(),
             "CSV": CSVEngineForm(),
             "EXCEL": ExcelEngineForm(),
@@ -1853,6 +1938,18 @@ class UDSSourceDialog(QDialog):
         if self.left_stack.currentIndex() == 0:
             if not self._selected_saved_conn:
                 return False, "Please select a saved connection from the list."
+            selected_type = str(
+                self._selected_saved_conn.get("type_code")
+                or self._selected_saved_conn.get("source_type")
+                or ""
+            ).upper()
+            selected_role = str(self._selected_saved_conn.get("role") or "Normal").strip()
+            if selected_type.startswith("ORACLE") and selected_role.upper() != "NORMAL":
+                return (
+                    False,
+                    f"Unified Data Plane (UDP) does not support Oracle connections using the '{selected_role}' role. "
+                    "Please choose an Oracle connection with the 'Normal' role.",
+                )
         else:
             stype = self.new_type_combo.currentData() or "POSTGRES"
             form = self.engine_forms.get(stype)
@@ -1901,7 +1998,12 @@ class UDSSourceDialog(QDialog):
         if self._embedded:
             self.source_submitted.emit(payload)
         else:
-            self.accept()
+            accept_with_loading(
+                self,
+                self.save_btn,
+                text="Saving" if self.is_editing else "Adding",
+                disable_widgets=[self.test_btn, self.cancel_btn],
+            )
 
     def validate_and_get_data(self) -> tuple[bool, str, dict[str, Any] | None]:
         """Validates current form inputs and returns ``(ok, error_message, payload)``."""

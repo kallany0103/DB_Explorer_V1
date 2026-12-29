@@ -9,7 +9,6 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -19,7 +18,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -27,9 +25,15 @@ from PySide6.QtWidgets import (
 )
 
 import db
-from db.connectors import get_connector, get_connector_icon_path, is_oracle, normalize_connector_code
-from dialogs.connections.uds_source_dialog import UDSSourceDialog
-from ui.components import ConfirmDialog, PrimaryButton, SecondaryButton
+from db.connectors import (
+    get_connector,
+    get_connector_icon_path,
+    get_connector_short_label,
+    is_oracle,
+    normalize_connector_code,
+)
+from dialogs.connections.uds_source_dialog import UDSSourceDialog, _SavedConnItemDelegate
+from ui.components import ConfirmDialog, PrimaryButton, SecondaryButton, accept_with_loading
 from ui.icons import get_icon
 
 
@@ -41,6 +45,34 @@ def _format_source_mode(src: dict[str, Any]) -> str:
     if (is_oracle(stype) or stype in ("SERVICENOW", "SALESFORCE")) and (src.get("sync_mode") or "live").lower() == "cached":
         return "Cached"
     return "Live"
+
+
+def _format_source_subtitle(source: dict[str, Any]) -> str:
+    source_type_label = (source.get("source_type") or "POSTGRES").title()
+    group_name = str(source.get("group_name") or "").strip()
+    sync_label = _format_source_mode(source)
+    if group_name:
+        return f"{source_type_label} · {group_name} · {sync_label}"
+    return f"{source_type_label} · {sync_label}"
+
+
+def _format_connection_detail(connection: dict[str, Any]) -> str:
+    db_path = str(connection.get("db_path") or connection.get("file_path") or "").strip()
+    if db_path:
+        return os.path.basename(db_path)
+    instance_url = str(connection.get("instance_url") or "").strip()
+    if instance_url:
+        return instance_url.replace("https://", "").replace("http://", "").rstrip("/")
+    dsn = str(connection.get("dsn") or "").strip()
+    if dsn:
+        return dsn
+    host = str(connection.get("host") or "").strip()
+    port = connection.get("port")
+    database = str(connection.get("database") or "").strip()
+    if host:
+        endpoint = f"{host}:{port}" if port else host
+        return f"{endpoint}/{database}" if database else endpoint
+    return database
 
 
 class UDSConnectionDialog(QDialog):
@@ -63,11 +95,11 @@ class UDSConnectionDialog(QDialog):
         self._pending_sources: list[dict[str, Any]] = list(self.conn_data.get("usf_data_sources") or [])
         self._editing_row: int | None = None
         self._initial_snapshot: tuple[str, str, str] | None = None
-        self._import_checkboxes: list[tuple[QCheckBox, dict[str, Any]]] = []
+        self._import_items: list[tuple[QListWidgetItem, dict[str, Any], str]] = []
 
         self.setWindowTitle("Edit UDP" if self.is_editing else "New UDP")
-        self.setMinimumSize(820, 520)
-        self.resize(880, 540)
+        self.setMinimumSize(880, 540)
+        self.resize(960, 580)
         self.setWindowFlags(
             Qt.WindowType.Dialog
             | Qt.WindowType.WindowTitleHint
@@ -113,14 +145,6 @@ class UDSConnectionDialog(QDialog):
             QLineEdit:focus {
                 border: 1px solid #0078d4;
             }
-            QToolTip {
-                background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #cbd5e1;
-                border-radius: 4px;
-                padding: 4px 8px;
-                font-size: 11px;
-            }
             QComboBox QAbstractItemView {
                 background-color: #ffffff;
                 color: #111827;
@@ -129,10 +153,13 @@ class UDSConnectionDialog(QDialog):
                 selection-color: #1d4ed8;
                 outline: none;
             }
-            QScrollArea#importScroll,
-            QScrollArea#importScroll > QWidget > QWidget {
+            QListWidget#importList {
                 background-color: #ffffff;
-                border: none;
+                border: 1px solid #e5e7eb;
+                border-radius: 6px;
+                outline: none;
+                font-size: 9pt;
+                color: #111827;
             }
             QListWidget#udsSourcesList {
                 border: 1px solid #e5e7eb;
@@ -149,26 +176,41 @@ class UDSConnectionDialog(QDialog):
                 color: #1d4ed8;
             }
             QPushButton#compactActionBtn {
-                padding: 4px 10px;
-                font-size: 8.5pt;
-                border-radius: 5px;
-                border: 1px solid #d1d5db;
+                padding: 0 12px;
+                font-size: 9pt;
+                font-weight: 400;
+                border-radius: 4px;
+                border: 1px solid #c4c9d4;
                 background-color: #ffffff;
-                color: #374151;
+                color: #1f2937;
             }
             QPushButton#compactActionBtn:hover {
-                background-color: #f3f4f6;
+                background-color: #f4f7fb;
+                border-color: #b8c2cf;
+            }
+            QPushButton#compactActionBtn:pressed {
+                background-color: #e9eef5;
+            }
+            QPushButton#compactActionBtn:checked {
+                background-color: #eff6ff;
+                border-color: #0078d4;
+                color: #0078d4;
             }
             QPushButton#compactPrimaryBtn {
-                padding: 4px 10px;
-                font-size: 8.5pt;
-                border-radius: 5px;
-                border: 1px solid #0078d4;
+                padding: 0 12px;
+                font-size: 9pt;
+                font-weight: 400;
+                border-radius: 4px;
+                border: 1px solid #006cbe;
                 background-color: #0078d4;
                 color: #ffffff;
             }
             QPushButton#compactPrimaryBtn:hover {
-                background-color: #106ebe;
+                background-color: #006cbe;
+                border-color: #005a9e;
+            }
+            QPushButton#compactPrimaryBtn:pressed {
+                background-color: #005a9e;
             }
             QSplitter::handle {
                 background-color: transparent;
@@ -212,7 +254,7 @@ class UDSConnectionDialog(QDialog):
         # ---------------- Left Pane ----------------
         left_card = QFrame()
         left_card.setObjectName("sectionCard")
-        left_card.setMinimumWidth(260)
+        left_card.setMinimumWidth(330)
         left_layout = QVBoxLayout(left_card)
         left_layout.setContentsMargins(10, 10, 10, 10)
         left_layout.setSpacing(8)
@@ -223,13 +265,21 @@ class UDSConnectionDialog(QDialog):
 
         left_btns = QHBoxLayout()
         left_btns.setSpacing(6)
-        self.btn_add_source = QPushButton("+ Add")
+        self.btn_add_source = QPushButton("Add")
         self.btn_add_source.setObjectName("compactPrimaryBtn")
+        self.btn_add_source.setIcon(get_icon("mdi.plus", color="#ffffff"))
+        self.btn_add_source.setIconSize(QSize(14, 14))
+        self.btn_add_source.setFixedHeight(28)
+        self.btn_add_source.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_add_source.clicked.connect(self._start_new_source)
 
         self.btn_import_toggle = QPushButton("Select Existing")
         self.btn_import_toggle.setObjectName("compactActionBtn")
+        self.btn_import_toggle.setIcon(get_icon("mdi.database-import-outline", color="#374151"))
+        self.btn_import_toggle.setIconSize(QSize(14, 14))
+        self.btn_import_toggle.setFixedHeight(28)
         self.btn_import_toggle.setCheckable(True)
+        self.btn_import_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_import_toggle.setToolTip("Select from existing saved connections")
         self.btn_import_toggle.clicked.connect(self._toggle_import_drawer)
 
@@ -260,7 +310,7 @@ class UDSConnectionDialog(QDialog):
         sources_page_layout.addWidget(self.empty_hint)
         self.left_stack.addWidget(sources_page)
 
-        # Page 1: Select Existing Connections (full left-pane height, pure white)
+        # Page 1: Select Existing Connections (full left-pane height, Type -> Group -> Connection)
         import_page = QWidget()
         import_page.setObjectName("udsImportPage")
         import_page.setStyleSheet("#udsImportPage { background-color: #ffffff; }")
@@ -268,45 +318,52 @@ class UDSConnectionDialog(QDialog):
         drawer_layout.setContentsMargins(0, 0, 0, 0)
         drawer_layout.setSpacing(6)
 
+        drawer_header = QHBoxLayout()
+        drawer_header.setContentsMargins(0, 0, 0, 0)
+        drawer_header.setSpacing(6)
         drawer_title = QLabel("Select Existing Connections")
         drawer_title.setStyleSheet("QLabel { font-size: 8.5pt; font-weight: 400; color: #1f2937; }")
-        drawer_layout.addWidget(drawer_title)
+        drawer_header.addWidget(drawer_title)
+        drawer_header.addStretch(1)
+
+        self.import_selected_lbl = QLabel("0 selected")
+        self.import_selected_lbl.setStyleSheet(
+            "QLabel { font-size: 8pt; font-weight: 400; color: #0284c7;"
+            " background-color: #eff6ff; border: 1px solid #bfdbfe;"
+            " border-radius: 4px; padding: 1px 6px; }"
+        )
+        drawer_header.addWidget(self.import_selected_lbl)
+        drawer_layout.addLayout(drawer_header)
 
         self.import_search = QLineEdit()
-        self.import_search.setPlaceholderText("Filter connections...")
+        self.import_search.setPlaceholderText("Filter by name, group, or type...")
         self.import_search.setStyleSheet("QLineEdit { min-height: 26px; font-size: 8.5pt; }")
         self.import_search.textChanged.connect(self._filter_import_list)
         drawer_layout.addWidget(self.import_search)
 
-        scroll = QScrollArea()
-        scroll.setObjectName("importScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.StyledPanel)
-        scroll.setStyleSheet(
-            "QScrollArea#importScroll { background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 6px; }"
-            "QScrollArea#importScroll > QWidget > QWidget { background-color: #ffffff; }"
-        )
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._import_list_container = QWidget()
-        self._import_list_container.setObjectName("udsImportContainer")
-        self._import_list_container.setStyleSheet("#udsImportContainer { background-color: #ffffff; }")
-        self._import_list_layout = QVBoxLayout(self._import_list_container)
-        self._import_list_layout.setContentsMargins(8, 8, 8, 8)
-        self._import_list_layout.setSpacing(6)
-        self._import_list_layout.addStretch(1)
-        scroll.setWidget(self._import_list_container)
-        drawer_layout.addWidget(scroll, 1)
+        self.import_list = QListWidget()
+        self.import_list.setObjectName("importList")
+        self.import_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.import_list.setMouseTracking(True)
+        self.import_list.setUniformItemSizes(True)
+        self.import_list.setItemDelegate(_SavedConnItemDelegate(self.import_list, checkable=True))
+        self.import_list.itemClicked.connect(self._on_import_item_clicked)
+        drawer_layout.addWidget(self.import_list, 1)
 
         drawer_btns = QHBoxLayout()
         drawer_btns.setSpacing(6)
         btn_cancel_import = QPushButton("Cancel")
         btn_cancel_import.setObjectName("compactActionBtn")
+        btn_cancel_import.setFixedHeight(28)
+        btn_cancel_import.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_cancel_import.clicked.connect(lambda: self._toggle_import_drawer(False))
-        btn_apply_import = QPushButton("Apply Selection")
-        btn_apply_import.setObjectName("compactPrimaryBtn")
-        btn_apply_import.clicked.connect(self._apply_quick_import)
+        self.btn_apply_import = QPushButton("Apply (0)")
+        self.btn_apply_import.setObjectName("compactPrimaryBtn")
+        self.btn_apply_import.setFixedHeight(28)
+        self.btn_apply_import.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_apply_import.clicked.connect(self._apply_quick_import)
         drawer_btns.addWidget(btn_cancel_import, 1)
-        drawer_btns.addWidget(btn_apply_import, 1)
+        drawer_btns.addWidget(self.btn_apply_import, 1)
         drawer_layout.addLayout(drawer_btns)
         self.left_stack.addWidget(import_page)
 
@@ -348,7 +405,7 @@ class UDSConnectionDialog(QDialog):
         splitter.addWidget(right_card)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([260, 620])
+        splitter.setSizes([340, 600])
         root.addWidget(splitter, 1)
 
         # Main Dialog Footer
@@ -360,11 +417,13 @@ class UDSConnectionDialog(QDialog):
         footer.addWidget(footer_hint)
         footer.addStretch()
 
-        cancel_btn = SecondaryButton("Cancel")
-        cancel_btn.clicked.connect(self.reject)
-        footer.addWidget(cancel_btn)
+        self.cancel_btn = SecondaryButton("Cancel")
+        self.cancel_btn.setFixedHeight(28)
+        self.cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(self.cancel_btn)
 
         self.save_btn = PrimaryButton("Update" if self.is_editing else "Save Connection")
+        self.save_btn.setFixedHeight(28)
         self.save_btn.clicked.connect(self._on_save)
         footer.addWidget(self.save_btn)
         root.addLayout(footer)
@@ -416,10 +475,10 @@ class UDSConnectionDialog(QDialog):
             alias_raw = src.get("alias") or src.get("short_name") or ""
             alias = db.sanitize_sql_alias(alias_raw) if alias_raw else "—"
             stype = (src.get("source_type") or "POSTGRES").upper()
-            sync = _format_source_mode(src)
+            subtitle = _format_source_subtitle(src)
 
             item = QListWidgetItem()
-            item.setToolTip(f"{dname} ({alias}) — {stype.title()} · {sync}")
+            item.setToolTip(f"{dname} ({alias}) — {subtitle}")
 
             row_widget = QWidget()
             row_widget.setObjectName("udsSourceRow")
@@ -444,7 +503,7 @@ class UDSConnectionDialog(QDialog):
             title_lbl = QLabel(f"{dname} <span style='color:#6b7280;'>({alias})</span>")
             title_lbl.setObjectName("udsSourceTitle")
             title_lbl.setStyleSheet("QLabel { font-size: 9pt; color: #111827; }")
-            sub_lbl = QLabel(f"{stype.title()} · {sync}")
+            sub_lbl = QLabel(subtitle)
             sub_lbl.setObjectName("udsSourceSubtitle")
             sub_lbl.setStyleSheet("QLabel { font-size: 8pt; color: #6b7280; }")
             text_col.addWidget(title_lbl)
@@ -542,10 +601,10 @@ class UDSConnectionDialog(QDialog):
         src["short_name"] = alias
         src["source_type"] = stype
         self.editor_banner.setText(f"Configure Source: {dname}")
-        sync = _format_source_mode(src)
+        subtitle = _format_source_subtitle(src)
         item = self.sources_list.item(self._editing_row)
         if item:
-            item.setToolTip(f"{dname} ({alias}) — {stype.title()} · {sync}")
+            item.setToolTip(f"{dname} ({alias}) — {subtitle}")
             row_widget = self.sources_list.itemWidget(item)
             if row_widget:
                 icon_lbl = row_widget.findChild(QLabel, "udsSourceIcon")
@@ -561,7 +620,7 @@ class UDSConnectionDialog(QDialog):
                     title_lbl.setText(f"{dname} <span style='color:#6b7280;'>({alias})</span>")
                 sub_lbl = row_widget.findChild(QLabel, "udsSourceSubtitle")
                 if sub_lbl:
-                    sub_lbl.setText(f"{stype.title()} · {sync}")
+                    sub_lbl.setText(subtitle)
 
     def _on_source_submitted(self, payload: dict[str, Any]) -> None:
         if self._editing_row is None:
@@ -582,50 +641,113 @@ class UDSConnectionDialog(QDialog):
 
     def _toggle_import_drawer(self, checked: bool) -> None:
         self.btn_import_toggle.setChecked(checked)
+        icon_color = "#0078d4" if checked else "#374151"
+        self.btn_import_toggle.setIcon(get_icon("mdi.database-import-outline", color=icon_color))
         if checked:
             self._populate_import_drawer()
             self.left_stack.setCurrentIndex(1)
         else:
             self.left_stack.setCurrentIndex(0)
 
+    def _on_import_item_clicked(self, item: QListWidgetItem) -> None:
+        if not (item.flags() & Qt.ItemFlag.ItemIsEnabled):
+            return
+        new_state = (
+            Qt.CheckState.Unchecked
+            if item.checkState() == Qt.CheckState.Checked
+            else Qt.CheckState.Checked
+        )
+        item.setCheckState(new_state)
+        self._update_import_counts()
+
+    def _update_import_counts(self) -> None:
+        total_selected = 0
+        for list_item, _connection, _search_text in self._import_items:
+            if list_item.checkState() == Qt.CheckState.Checked:
+                total_selected += 1
+        self.import_selected_lbl.setText(f"{total_selected} selected")
+        self.btn_apply_import.setText(f"Apply ({total_selected})")
+
     def _filter_import_list(self, text: str) -> None:
-        q = text.strip().lower()
-        for chk, _conn in self._import_checkboxes:
-            chk.setVisible(not q or q in chk.text().lower())
+        query = text.strip().lower()
+        for list_item, _connection, search_text in self._import_items:
+            list_item.setHidden(bool(query) and query not in search_text)
 
     def _populate_import_drawer(self) -> None:
-        while self._import_list_layout.count():
-            child = self._import_list_layout.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
-        self._import_checkboxes.clear()
+        self.import_list.clear()
+        self._import_items.clear()
         self.import_search.clear()
 
         try:
-            saved = db.get_saved_connections_for_uds()
+            saved_connections = db.get_saved_connections_for_uds()
         except Exception:
-            saved = []
+            saved_connections = []
 
-        existing_linked_ids = {s.get("linked_connection_id") for s in self._pending_sources if s.get("linked_connection_id")}
-        for conn in saved:
-            cid = conn.get("id")
-            cname = conn.get("name") or "Connection"
-            stype = (conn.get("type_code") or conn.get("source_type") or "DB").upper()
-            chk = QCheckBox(f"{cname} ({stype.title()})")
-            chk.setStyleSheet("QCheckBox { font-size: 8.5pt; color: #374151; background-color: #ffffff; }")
-            if cid in existing_linked_ids:
-                chk.setChecked(True)
-            self._import_list_layout.addWidget(chk)
-            self._import_checkboxes.append((chk, conn))
+        if not saved_connections:
+            empty_item = QListWidgetItem("No saved connections found.")
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.import_list.addItem(empty_item)
+            self._update_import_counts()
+            return
 
-        if not saved:
-            lbl = QLabel("No saved connections found.")
-            lbl.setStyleSheet("QLabel { font-size: 8.5pt; color: #6b7280; background-color: #ffffff; }")
-            self._import_list_layout.addWidget(lbl)
-        self._import_list_layout.addStretch(1)
+        existing_linked_ids = {
+            source.get("linked_connection_id")
+            for source in self._pending_sources
+            if source.get("linked_connection_id")
+        }
+
+        for connection in saved_connections:
+            connection_id = connection.get("id")
+            connection_name = str(connection.get("name") or "Connection").strip()
+            type_code = str(connection.get("type_code") or connection.get("source_type") or "").upper()
+            engine_label = get_connector_short_label(type_code)
+            group_name = str(connection.get("group_name") or "").strip()
+            detail_text = (
+                str(connection.get("host") or "").strip()
+                or str(connection.get("db_path") or "").strip()
+                or str(connection.get("instance_url") or "").strip()
+                or str(connection.get("database") or "").strip()
+                or _format_connection_detail(connection)
+            )
+            subtext = f"{engine_label} · {detail_text}" if (engine_label and detail_text) else (engine_label or detail_text)
+
+            list_item = QListWidgetItem(connection_name)
+            list_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            list_item.setCheckState(
+                Qt.CheckState.Checked if connection_id in existing_linked_ids else Qt.CheckState.Unchecked
+            )
+            icon_rel = get_connector_icon_path(type_code)
+            if icon_rel:
+                icon_path = db.resource_path(icon_rel)
+                if os.path.exists(icon_path):
+                    list_item.setIcon(QIcon(icon_path))
+
+            list_item.setData(Qt.ItemDataRole.UserRole, connection)
+            list_item.setData(
+                Qt.ItemDataRole.UserRole + 1,
+                {"name": connection_name, "group": group_name, "subtext": subtext},
+            )
+            tooltip_lines = [f"Name: {connection_name}"]
+            if group_name:
+                tooltip_lines.append(f"Group: {group_name}")
+            if engine_label:
+                tooltip_lines.append(f"Type: {engine_label}")
+            if detail_text:
+                tooltip_lines.append(f"Location: {detail_text}")
+            list_item.setToolTip("\n".join(tooltip_lines))
+
+            self.import_list.addItem(list_item)
+            search_text = f"{connection_name} {group_name} {type_code} {engine_label} {detail_text}".lower()
+            self._import_items.append((list_item, connection, search_text))
+
+        self._update_import_counts()
 
     def _apply_quick_import(self) -> None:
-        checked_ids = {conn.get("id") for chk, conn in self._import_checkboxes if chk.isChecked()}
+        checked_ids = {
+            connection.get("id")
+            for list_item, connection, _search_text in self._import_items
+            if list_item.checkState() == Qt.CheckState.Checked
+        }
         # Remove any previously imported sources that were unchecked
         self._pending_sources = [
             s for s in self._pending_sources
@@ -639,11 +761,18 @@ class UDSConnectionDialog(QDialog):
             db.sanitize_sql_alias(s.get("alias") or s.get("short_name") or s.get("display_name") or "")
             for s in self._pending_sources
         }
-        for chk, conn in self._import_checkboxes:
+        skipped_privileged_oracle: list[str] = []
+        for list_item, conn, _search_text in self._import_items:
             cid = conn.get("id")
-            if not chk.isChecked() or cid in existing_linked_ids:
+            if list_item.checkState() != Qt.CheckState.Checked or cid in existing_linked_ids:
                 continue
             cname = conn.get("name") or "Source"
+            raw_type = (conn.get("type_code") or conn.get("source_type") or "POSTGRES").upper()
+            conn_role = str(conn.get("role") or "Normal").strip()
+            if raw_type.startswith("ORACLE") and conn_role.upper() != "NORMAL":
+                skipped_privileged_oracle.append(f"{cname} ({conn_role})")
+                list_item.setCheckState(Qt.CheckState.Unchecked)
+                continue
             base_alias = db.sanitize_sql_alias(conn.get("short_name") or cname)
             alias = base_alias
             suffix = 2
@@ -652,7 +781,7 @@ class UDSConnectionDialog(QDialog):
                 suffix += 1
             existing_aliases.add(alias)
 
-            stype = (conn.get("type_code") or conn.get("source_type") or "POSTGRES").upper()
+            stype = raw_type
             if stype.startswith("ORACLE"):
                 stype = "ORACLE"
             elif stype == "XLSX":
@@ -673,12 +802,23 @@ class UDSConnectionDialog(QDialog):
             self._pending_sources.append(payload)
 
         self.btn_import_toggle.setChecked(False)
+        self.btn_import_toggle.setIcon(get_icon("mdi.database-import-outline", color="#374151"))
         self.left_stack.setCurrentIndex(0)
+        last_row: int | None = None
         if self._pending_sources:
             last_row = len(self._pending_sources) - 1
             self._editing_row = None
             self._refresh_sources_list(select_row=last_row)
-            self._on_source_row_selected(last_row)
+        if skipped_privileged_oracle:
+            skipped_list = ", ".join(skipped_privileged_oracle)
+            QMessageBox.warning(
+                self,
+                "Unsupported Oracle Role",
+                f"Unified Data Plane (UDP) only supports Oracle connections using the 'Normal' role.\n\n"
+                f"Skipped: {skipped_list}",
+            )
+            if last_row is not None:
+                self._on_source_row_selected(last_row)
         else:
             self._refresh_sources_list()
             self._show_empty_editor()
@@ -741,7 +881,12 @@ class UDSConnectionDialog(QDialog):
         if not self._commit_active_editor_if_needed():
             return
         self.source_editor.stop_workers()
-        self.accept()
+        accept_with_loading(
+            self,
+            self.save_btn,
+            text="Updating" if self.is_editing else "Saving",
+            disable_widgets=[self.cancel_btn],
+        )
 
     def reject(self) -> None:
         self.source_editor.stop_workers()
