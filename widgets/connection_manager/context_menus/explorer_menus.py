@@ -269,21 +269,8 @@ class ExplorerMenuBuilder:
             return
 
         if code in ("CSV", "EXCEL"):
-            menu.addSeparator()
-
-            act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
-            act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
-            menu.addAction(act)
-
-            menu.addSeparator()
-
             if conn_data and (conn_data.get("db_path") or conn_data.get("file_path")):
-                act = action(self.manager, "Customize Table and Columns", "mdi.table-edit")
-                act.triggered.connect(
-                    lambda _, it=item, c=code: self.manager.connection_dialogs.edit_flat_file_schema_overrides(it, c)
-                )
-                menu.addAction(act)
-
+                menu.addSeparator()
                 act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
                 edit_fn = (
                     self.manager.connection_dialogs.edit_csv_connection
@@ -310,12 +297,6 @@ class ExplorerMenuBuilder:
         if code in ("SERVICENOW", "SALESFORCE"):
             menu.addSeparator()
 
-            act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
-            act.triggered.connect(lambda: self.manager.connection_actions.open_search_objects_dialog(conn_data))
-            menu.addAction(act)
-
-            menu.addSeparator()
-
             act = action(self.manager, "Edit Connection", "mdi.pencil-outline")
             if code == "SALESFORCE":
                 act.triggered.connect(lambda: self.manager.connection_dialogs.edit_salesforce_connection(item))
@@ -337,7 +318,7 @@ class ExplorerMenuBuilder:
 
             return
 
-        if code != "SQLITE":
+        if code == "POSTGRES":
             menu.addSeparator()
 
             # Search Objects Dialog

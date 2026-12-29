@@ -68,10 +68,10 @@ class SchemaLoader:
         self.manager.tree_helpers.update_schema_column_widths()
 
     def _connect_expand_handler(self):
-        if hasattr(self.manager, '_expanded_connection'):
+        existing_connection = getattr(self.manager, "_expanded_connection", None)
+        if existing_connection is not None:
             try:
-                self.manager.schema_tree.expanded.disconnect(
-                    self.manager._expanded_connection)
+                self.manager.schema_tree.expanded.disconnect(existing_connection)
             except TypeError:
                 pass
         self.manager._expanded_connection = self.manager.schema_tree.expanded.connect(
@@ -400,9 +400,10 @@ class SchemaLoader:
                 )
                 if schema:
                     for col in schema[name].get("columns", []):
+                        col_type = str(col.get("type", ""))
+                        col_text = f"{col['name']} ({col_type})" if col_type else col["name"]
                         node.add_child(_SchemaNode(
-                            text=col["name"],
-                            type_text=str(col.get("type", "")),
+                            text=col_text,
                             icon_name="msc.symbol-field",
                             icon_color="#64748B",
                             parent=node,
@@ -431,9 +432,11 @@ class SchemaLoader:
             table_item.setData({'db_type': 'csv', 'type': 'table', 'table_name': name, 'conn_data': conn_data}, Qt.ItemDataRole.UserRole)
             if schema:
                 for col in schema[name].get("columns", []):
-                    col_item = QStandardItem(get_icon("msc.symbol-field", color="#64748B"), col["name"])
+                    col_type_str = str(col.get("type", ""))
+                    col_text = f"{col['name']} ({col_type_str})" if col_type_str else col["name"]
+                    col_item = QStandardItem(get_icon("msc.symbol-field", color="#64748B"), col_text)
                     col_item.setEditable(False)
-                    col_type = QStandardItem(str(col.get("type", "")))
+                    col_type = QStandardItem("")
                     col_type.setEditable(False)
                     table_item.appendRow([col_item, col_type])
             else:
@@ -465,9 +468,10 @@ class SchemaLoader:
                     },
                 )
                 for col in schema[table_name].get("columns", []):
+                    col_type = str(col.get("type", ""))
+                    col_text = f"{col['name']} ({col_type})" if col_type else col["name"]
                     sheet_node.add_child(_SchemaNode(
-                        text=col["name"],
-                        type_text=str(col.get("type", "")),
+                        text=col_text,
                         icon_name="msc.symbol-field",
                         icon_color="#64748B",
                         parent=sheet_node,

@@ -375,6 +375,8 @@ class TreeHelpers:
 
         _collect_expanded(QModelIndex(), ())
         self.manager._saved_tree_paths = saved_paths
+        scrollbar = tree.verticalScrollBar()
+        self.manager._saved_tree_scroll_value = scrollbar.value() if scrollbar is not None else None
 
         # Save selected connection or data source
         selection = tree.selectionModel().selectedIndexes()
@@ -401,7 +403,8 @@ class TreeHelpers:
     def restore_tree_expansion_state(self):
         saved = getattr(self.manager, '_saved_tree_paths', None) or set()
         sel_info = getattr(self.manager, '_saved_selection_info', None)
-        if not saved and not sel_info:
+        saved_scroll = getattr(self.manager, '_saved_tree_scroll_value', None)
+        if not saved and not sel_info and saved_scroll is None:
             return
 
         proxy = self.manager.proxy_model
@@ -471,9 +474,16 @@ class TreeHelpers:
                         tree.setCurrentIndex(match_idx)
         finally:
             tree.setUpdatesEnabled(True)
+            if saved_scroll is not None:
+                scrollbar = tree.verticalScrollBar()
+                if scrollbar is not None:
+                    tree.doItemsLayout()
+                    tree.updateGeometries()
+                    scrollbar.setValue(min(saved_scroll, scrollbar.maximum()))
             self.manager._saved_tree_paths = set()   # clear to empty set
             self.manager._saved_selection_info = None
             self.manager._saved_selection_name = None
+            self.manager._saved_tree_scroll_value = None
 
     def save_schema_tree_expansion_state(self, conn_id):
         saved_paths = []
