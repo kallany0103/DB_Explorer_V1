@@ -201,9 +201,6 @@ class SchemaMenuBuilder:
             self._policies_group_menu(menu, item, item_data, index)
         elif node_type == "policy":
             self._policy_menu(menu, item, item_data, index)
-        else:
-            # Fallback
-            menu.addAction(action(self.manager, f"Properties for {item.text()}"))
 
         if not menu.isEmpty():
             if anchor_global is not None:
