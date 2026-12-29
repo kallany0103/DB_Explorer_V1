@@ -63,6 +63,159 @@ def _is_pg_session_mutating_query(query: str) -> bool:
     )
 
 
+_UDP_UNSUPPORTED_ORACLE_TYPES: frozenset[str] = frozenset({
+    "BFILE",
+    "REF",
+    "VECTOR",
+    "SDO_GEOMETRY",
+    "HTTPURITYPE",
+    "ANYDATA",
+})
+
+_UDP_ORACLE_SELECT_STAR_RE = re.compile(
+    r"^(?P<prefix>\s*SELECT\s+(?:DISTINCT\s+|ALL\s+)?)"
+    r"(?:(?P<star_alias>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$#]*)\s*\.\s*)?\*"
+    r"(?P<from_part>\s+FROM\s+"
+    r"(?P<catalog>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$#]*)\s*\.\s*"
+    r"(?P<schema>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$#]*)\s*\.\s*"
+    r"(?P<table>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$#]*)"
+    r"(?P<suffix>[\s\S]*))$",
+    re.IGNORECASE,
+)
+
+
+def _is_udp_unsupported_oracle_type_error(error: Exception) -> bool:
+    """Return True when the UDP Oracle connector cannot read an unsupported Oracle column type."""
+    message = str(error).lower()
+    if "unsupported oracle type" in message:
+        return True
+    if "oracle" not in message:
+        return False
+    return (
+        "cannot be read" in message
+        or "no mapping in this version" in message
+        or "unknown ttc message" in message
+    )
+
+
+def _format_udp_unsupported_oracle_error(error: Exception) -> str:
+    """Return a plain-language message for unsupported Oracle column types in UDP."""
+    match = re.search(r'column\s+"([^"]+)"', str(error), re.IGNORECASE)
+    if match:
+        column_name = match.group(1)
+        return (
+            f"Column '{column_name}' uses an Oracle data type that is not supported "
+            "in Unified Data Plane (UDP). Omit this column from your query, or run the "
+            "query on the direct Oracle connection."
+        )
+    return (
+        "This table contains an Oracle data type that is not supported in Unified Data "
+        "Plane (UDP). Omit the unsupported column(s) from your query, or run the query "
+        "on the direct Oracle connection."
+    )
+
+
+def _rewrite_udp_oracle_select_star(
+    query: str,
+    target_sources: list[dict[str, Any]],
+) -> tuple[str | None, list[str]]:
+    """Rewrite a single-table UDP Oracle SELECT * query to omit unsupported column types."""
+    match = _UDP_ORACLE_SELECT_STAR_RE.match(query or "")
+    if not match or re.search(r"\bJOIN\b", match.group("suffix") or "", re.IGNORECASE):
+        return None, []
+
+    catalog_name = strip_identifier_quotes(match.group("catalog")).strip().lower()
+    schema_name = strip_identifier_quotes(match.group("schema")).strip()
+    table_name = strip_identifier_quotes(match.group("table")).strip()
+    if not schema_name or not table_name:
+        return None, []
+
+    matched_source = None
+    for data_source in target_sources or []:
+        source_type = str(
+            data_source.get("source_type") or data_source.get("db_type") or ""
+        ).upper()
+        if not source_type.startswith("ORACLE"):
+            continue
+        source_alias = DuckDBManager.sanitize_alias(
+            data_source.get("alias")
+            or data_source.get("short_name")
+            or data_source.get("source_name")
+            or data_source.get("name")
+            or ""
+        ).lower()
+        if source_alias == catalog_name:
+            matched_source = data_source
+            break
+    if matched_source is None:
+        return None, []
+
+    oracle_conn_data = dict(matched_source)
+    if not oracle_conn_data.get("user"):
+        oracle_conn_data["user"] = oracle_conn_data.get("username")
+    if not oracle_conn_data.get("database"):
+        oracle_conn_data["database"] = oracle_conn_data.get("database_name")
+    if not oracle_conn_data.get("service_name"):
+        oracle_conn_data["service_name"] = oracle_conn_data.get("database")
+
+    oracle_conn = None
+    oracle_cursor = None
+    try:
+        oracle_conn = db.get_pooled_oracle_connection(conn_data=oracle_conn_data)
+        if not oracle_conn:
+            return None, []
+        oracle_cursor = oracle_conn.cursor()
+        oracle_cursor.execute(
+            "SELECT column_name, data_type, data_type_mod, data_type_owner "
+            "FROM all_tab_columns "
+            "WHERE owner = :owner_name AND table_name = :table_name "
+            "ORDER BY column_id",
+            {"owner_name": schema_name.upper(), "table_name": table_name.upper()},
+        )
+        column_rows = oracle_cursor.fetchall()
+    except Exception:
+        return None, []
+    finally:
+        if oracle_cursor is not None:
+            try:
+                oracle_cursor.close()
+            except Exception:
+                pass
+        if oracle_conn is not None:
+            try:
+                oracle_conn.close()
+            except Exception:
+                pass
+
+    if not column_rows:
+        return None, []
+
+    star_alias = match.group("star_alias")
+    qualifier = f"{star_alias}." if star_alias else ""
+    supported_exprs: list[str] = []
+    skipped_columns: list[str] = []
+    for column_name, data_type, data_type_mod, data_type_owner in column_rows:
+        upper_type = str(data_type or "").upper()
+        upper_mod = str(data_type_mod or "").upper()
+        upper_owner = str(data_type_owner or "").upper()
+        is_user_object_type = bool(upper_owner) and upper_owner not in ("SYS", "PUBLIC")
+        if (
+            upper_type in _UDP_UNSUPPORTED_ORACLE_TYPES
+            or upper_mod == "REF"
+            or is_user_object_type
+        ):
+            skipped_columns.append(str(column_name))
+        else:
+            supported_exprs.append(f'{qualifier}"{column_name}"')
+
+    if not skipped_columns or not supported_exprs:
+        return None, []
+    rewritten_sql = (
+        f"{match.group('prefix')}{', '.join(supported_exprs)}{match.group('from_part')}"
+    )
+    return rewritten_sql, skipped_columns
+
+
 def _fetch_cursor_rows(cursor, cancel_check=None, chunk_size: int = 1000) -> list:
     """Fetch cursor rows in chunks so large result sets remain responsive to cancellation."""
     rows: list = []
@@ -1142,7 +1295,12 @@ class RunnableQuery(QRunnable):
                 except Exception:
                     self._restore_pg_autocommit = None
             cursor = conn.cursor()
-            cursor.execute(native_sql)
+            if native_code in ("ORACLE", "ORACLE_DB"):
+                db.execute_oracle_script(
+                    cursor, conn, source, native_sql, enable_dbms=False
+                )
+            else:
+                cursor.execute(native_sql)
             return conn, cursor, native_code, source, native_sql
         except Exception as exc:
             logger.debug("Native UDP execution failed; falling back to DuckDB: %s", exc)
@@ -1243,15 +1401,31 @@ class RunnableQuery(QRunnable):
                         _rewrite_single_pg_uds_query(self.query, target_sources)
                         or _rewrite_multi_source_pg_uds_query(self.query, target_sources)
                     )
-                    if exec_query:
-                        try:
-                            cursor.execute(exec_query)
-                        except Exception:
-                            if self._is_cancelled:
-                                raise
+                    query_to_run = exec_query or self.query
+                    try:
+                        cursor.execute(query_to_run)
+                    except Exception as udp_exc:
+                        if self._is_cancelled:
+                            raise
+                        if _is_udp_unsupported_oracle_type_error(udp_exc):
+                            rewritten_sql, skipped_cols = _rewrite_udp_oracle_select_star(
+                                self.query, target_sources
+                            )
+                            if rewritten_sql:
+                                cursor.execute(rewritten_sql)
+                                skipped_text = ", ".join(skipped_cols)
+                                oracle_script_output = (
+                                    f"Skipped unsupported Oracle column(s) in Unified Data Plane (UDP): "
+                                    f"{skipped_text}. Run this query on the direct Oracle connection to view them."
+                                )
+                            else:
+                                raise ValueError(
+                                    _format_udp_unsupported_oracle_error(udp_exc)
+                                ) from udp_exc
+                        elif exec_query:
                             cursor.execute(self.query)
-                    else:
-                        cursor.execute(self.query)
+                        else:
+                            raise
             elif code == "SERVICENOW":
                 _ensure_servicenow_tables_synced(
                     self.conn_data,
@@ -1367,6 +1541,9 @@ class RunnableQuery(QRunnable):
                 )
                 if self._is_cancelled:
                     return
+                if metadata_code in ("ORACLE", "ORACLE_DB") and results:
+                    from db.engines.oracle_utils import materialize_oracle_lobs
+                    results = materialize_oracle_lobs(results)
                 columns = []
                 column_specs = []
                 if active_desc:
@@ -1618,6 +1795,9 @@ class RunnableTransactionQuery(QRunnable):
                 )
                 if self._is_cancelled:
                     return
+                if is_oracle and results:
+                    from db.engines.oracle_utils import materialize_oracle_lobs
+                    results = materialize_oracle_lobs(results)
             columns: list = []
             column_specs: list = []
             active_desc = cursor.description or oracle_implicit_desc
