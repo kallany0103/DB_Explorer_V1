@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import array
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError as FuturesTimeoutError
 import ctypes
 import ctypes.wintypes
 from dataclasses import dataclass, field
+import json
 import logging
 import os
 import re
@@ -1278,6 +1280,176 @@ def _handle_oracle_directive(
     return False, None
 
 
+_SIMPLE_SELECT_STAR_RE = re.compile(
+    r"^(?P<prefix>\s*SELECT\s+(?:DISTINCT\s+|ALL\s+)?)"
+    r"(?:(?P<star_alias>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$#]*)\s*\.\s*)?\*"
+    r"(?P<from_part>\s+FROM\s+"
+    r"(?:(?P<schema>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$#]*)\s*\.\s*)?"
+    r"(?P<table>\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$#]*)"
+    r"(?P<suffix>[\s\S]*))$",
+    re.IGNORECASE,
+)
+
+
+def _is_unsupported_oracle_ref_error(error: Exception) -> bool:
+    """Return True when python-oracledb Thin mode rejects an Oracle REF column (DPY-3006 type 111)."""
+    message = str(error)
+    return "DPY-3006" in message and "111" in message
+
+
+def _normalize_oracle_identifier(identifier: str | None) -> str:
+    """Strip surrounding quotes and normalize case using Oracle identifier rules."""
+    if not identifier:
+        return ""
+    stripped = identifier.strip()
+    if stripped.startswith('"') and stripped.endswith('"') and len(stripped) >= 2:
+        return stripped[1:-1]
+    return stripped.upper()
+
+
+def _rewrite_select_star_for_ref_columns(cursor: Any, query: str) -> str | None:
+    """Rewrite a single-table SELECT * query so REF columns are selected via REFTOHEX()."""
+    match = _SIMPLE_SELECT_STAR_RE.match(query or "")
+    if not match:
+        return None
+    if re.search(r"\bJOIN\b", match.group("suffix") or "", re.IGNORECASE):
+        return None
+
+    schema_name = _normalize_oracle_identifier(match.group("schema"))
+    table_name = _normalize_oracle_identifier(match.group("table"))
+    if not table_name:
+        return None
+
+    if schema_name:
+        owner_clause = "owner = :owner_name"
+        bind_params = {"owner_name": schema_name, "table_name": table_name}
+    else:
+        owner_clause = "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
+        bind_params = {"table_name": table_name}
+
+    column_query = (
+        "SELECT column_name, data_type, data_type_mod "
+        "FROM all_tab_columns "
+        f"WHERE {owner_clause} AND table_name = :table_name "
+        "ORDER BY column_id"
+    )
+    cursor.execute(column_query, bind_params)
+    column_rows = cursor.fetchall()
+    if not column_rows:
+        return None
+
+    star_alias = match.group("star_alias")
+    qualifier = f"{star_alias}." if star_alias else ""
+    expressions: list[str] = []
+    has_ref_column = False
+    for column_name, data_type, data_type_mod in column_rows:
+        quoted_col = f'"{column_name}"'
+        column_ref = f"{qualifier}{quoted_col}"
+        is_ref = (
+            str(data_type or "").upper() == "REF"
+            or str(data_type_mod or "").upper() == "REF"
+        )
+        if is_ref:
+            has_ref_column = True
+            expressions.append(f"REFTOHEX({column_ref}) AS {quoted_col}")
+        else:
+            expressions.append(column_ref)
+
+    if not has_ref_column:
+        return None
+    return f"{match.group('prefix')}{', '.join(expressions)}{match.group('from_part')}"
+
+
+def _convert_oracle_db_object(obj: Any, depth: int = 0) -> Any:
+    """Recursively convert an oracledb.DbObject into plain Python structures."""
+    obj_type = getattr(obj, "type", None)
+    if obj_type is None:
+        return str(obj)
+    type_label = f"{obj_type.schema}.{obj_type.name}" if getattr(obj_type, "schema", None) else str(obj_type.name)
+    if depth > 4:
+        return f"<{type_label}>"
+    if getattr(obj_type, "iscollection", False):
+        items: list[Any] = []
+        for item in obj.aslist():
+            items.append(_convert_oracle_complex_value(item, depth=depth + 1))
+        return items
+
+    attributes = getattr(obj_type, "attributes", None) or []
+    if not attributes:
+        return f"<{type_label}>"
+
+    values: dict[str, Any] = {}
+    for attr in attributes:
+        attr_value = getattr(obj, attr.name, None)
+        if attr_value is None:
+            continue
+        values[attr.name] = _convert_oracle_complex_value(attr_value, depth=depth + 1)
+    if not values:
+        return f"<{type_label}>"
+    return values
+
+
+def _convert_oracle_complex_value(value: Any, depth: int = 0) -> Any:
+    """Convert Oracle LOB, DbObject, and VECTOR array values into readable Python values."""
+    type_name = type(value).__name__
+    if type_name == "LOB" and hasattr(value, "read"):
+        try:
+            return value.read()
+        except Exception as exc:
+            error_text = str(exc)
+            if "ORA-22285" in error_text or "BFILE" in error_text.upper():
+                return "<BFILE unavailable>"
+            return "<LOB unreadable>"
+    if type_name == "DbObject":
+        try:
+            return _convert_oracle_db_object(value, depth=depth)
+        except Exception:
+            return str(value)
+    if isinstance(value, array.array):
+        if value.typecode == "f":
+            return [round(item, 6) for item in value]
+        return list(value)
+    return value
+
+
+def _is_oracle_complex_value(value: Any) -> bool:
+    """Return True for Oracle values that need materialization or formatting."""
+    type_name = type(value).__name__
+    if type_name == "LOB" and hasattr(value, "read"):
+        return True
+    if type_name == "DbObject":
+        return True
+    return isinstance(value, array.array)
+
+
+def materialize_oracle_lobs(rows: list[Any]) -> list[Any]:
+    """Materialize Oracle LOB, DbObject, and VECTOR values while the connection is open."""
+    materialized_rows: list[Any] = []
+    for row in rows:
+        has_complex = False
+        for value in row:
+            if _is_oracle_complex_value(value):
+                has_complex = True
+                break
+        if not has_complex:
+            materialized_rows.append(row)
+            continue
+
+        updated_row = list(row)
+        for col_index, value in enumerate(updated_row):
+            if not _is_oracle_complex_value(value):
+                continue
+            converted = _convert_oracle_complex_value(value)
+            if isinstance(converted, (dict, list)):
+                updated_row[col_index] = json.dumps(
+                    converted, ensure_ascii=False, default=str
+                )
+            else:
+                updated_row[col_index] = converted
+        materialized_rows.append(tuple(updated_row))
+    return materialized_rows
+
+
 def execute_oracle_script(
     cursor: Any,
     conn: Any,
@@ -1332,15 +1504,29 @@ def execute_oracle_script(
         try:
             cursor.execute(oracle_query)
         except Exception as exc:
-            if state.on_error_rollback and conn is not None:
+            recovered = False
+            if _is_unsupported_oracle_ref_error(exc):
+                rewritten_query = None
                 try:
-                    conn.rollback()
+                    rewritten_query = _rewrite_select_star_for_ref_columns(
+                        cursor, oracle_query
+                    )
                 except Exception:
-                    pass
-            if state.on_error_continue:
-                _emit_msg(f"Error: {exc}")
-                continue
-            raise
+                    rewritten_query = None
+                if rewritten_query:
+                    oracle_query = rewritten_query
+                    cursor.execute(oracle_query)
+                    recovered = True
+            if not recovered:
+                if state.on_error_rollback and conn is not None:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                if state.on_error_continue:
+                    _emit_msg(f"Error: {exc}")
+                    continue
+                raise
 
         if not cursor.description:
             if hasattr(cursor, "getimplicitresults"):
