@@ -33,7 +33,7 @@ from dialogs.connections.engine_forms import (
     UDSEngineForm,
 )
 from dialogs.connections.launcher_widget import LauncherWidget
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 from ui.feature_flags import is_connection_type_enabled
 from ui.icons import get_icon
 from workers.task_runner import run_task
@@ -422,7 +422,12 @@ class UnifiedConnectionDialog(QDialog):
         if not valid:
             QMessageBox.warning(self, "Validation", msg)
             return
-        self.accept()
+        accept_with_loading(
+            self,
+            self.save_btn,
+            text="Updating" if self.is_editing else "Saving",
+            disable_widgets=[self.test_btn, self.cancel_btn],
+        )
 
     def getData(self) -> dict[str, Any]:
         """Returns the full connection dictionary from the active engine form."""

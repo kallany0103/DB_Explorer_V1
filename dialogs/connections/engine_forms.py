@@ -261,6 +261,16 @@ class OracleEngineForm(BaseEngineForm):
     subtitle_text = "Direct (Host, Port, Service/SID) or TNS"
     icon_path = "assets/oracle.svg"
 
+    def __init__(
+        self,
+        type_id: int | None = None,
+        group_id: int | None = None,
+        parent: QWidget | None = None,
+        show_role: bool = True,
+    ) -> None:
+        self._show_role = show_role
+        super().__init__(type_id=type_id, group_id=group_id, parent=parent)
+
     def setup_fields(self) -> None:
         self.main_layout.addWidget(create_static_header("SERVER & CREDENTIALS"))
 
@@ -357,7 +367,8 @@ class OracleEngineForm(BaseEngineForm):
 
         self.server_form.addRow(make_field_label("Username"), self.user_input)
         self.server_form.addRow(make_field_label("Password"), self.password_input)
-        self.server_form.addRow(make_field_label("Role"), self.role_combo)
+        if self._show_role:
+            self.server_form.addRow(make_field_label("Role"), self.role_combo)
 
         # Target Preview (kept in memory for dsn generation and testing)
         self.preview_lbl = QLabel()
@@ -539,7 +550,7 @@ class OracleEngineForm(BaseEngineForm):
             "dsn": self.preview_lbl.text().strip(),
             "user": self.user_input.text().strip(),
             "password": self.password_input.text(),
-            "role": self.role_combo.currentText(),
+            "role": self.role_combo.currentText() if self._show_role else "Normal",
             "use_oracle_client": use_oracle_client,
             "oracle_client_dir": oracle_client_dir,
             "config_json": json.dumps(config_dict),
@@ -1283,7 +1294,10 @@ class SalesforceEngineForm(BaseEngineForm):
         self.client_id_input.setText(str(client_id))
         self.client_secret_input.setText(str(client_secret))
 
-    def validate(self) -> tuple[bool, str]:
+    def validate_inputs(self) -> tuple[bool, str]:
+        ok, msg = super().validate_inputs()
+        if not ok:
+            return ok, msg
         if self.auth_method_combo.currentIndex() == 0:
             if not self.client_id_input.text().strip():
                 return False, "Consumer Key is required."
