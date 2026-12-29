@@ -1431,15 +1431,15 @@ class CSVEngineForm(BaseEngineForm):
 
 
 class ExcelEngineForm(BaseEngineForm):
-    """Configuration form for Excel (.xlsx) workbooks or directories."""
+    """Configuration form for Excel DataStore."""
 
     code = "EXCEL"
     title_text = "Excel"
-    subtitle_text = "Query .xlsx workbooks or a directory of Excel files"
+    subtitle_text = "Query .xlsx files in a local directory"
     icon_path = "assets/excel.svg"
 
     def setup_fields(self) -> None:
-        self.main_layout.addWidget(create_static_header("EXCEL SOURCE"))
+        self.main_layout.addWidget(create_static_header("DATASTORE DIRECTORY"))
 
         self.server_form = QFormLayout()
         self.server_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -1450,25 +1450,22 @@ class ExcelEngineForm(BaseEngineForm):
         path_widget = QWidget()
         path_layout = QHBoxLayout(path_widget)
         path_layout.setContentsMargins(0, 0, 0, 0)
-        path_layout.setSpacing(6)
+        path_layout.setSpacing(8)
 
         self.path_input = QLineEdit()
-        self.path_input.setPlaceholderText("Path to .xlsx file or directory")
+        self.path_input.setPlaceholderText("Directory containing .xlsx files")
         self.path_input.textChanged.connect(self._update_excel_preview)
-        self.browse_file_btn = CompactButton("File")
-        self.browse_file_btn.clicked.connect(self._browse_file)
-        self.browse_dir_btn = CompactButton("Folder")
-        self.browse_dir_btn.clicked.connect(self._browse_folder)
+        self.browse_btn = CompactButton("Browse")
+        self.browse_btn.clicked.connect(self._browse_folder)
 
         path_layout.addWidget(self.path_input, stretch=1)
-        path_layout.addWidget(self.browse_file_btn)
-        path_layout.addWidget(self.browse_dir_btn)
+        path_layout.addWidget(self.browse_btn)
 
         self.excel_preview_lbl = QLabel("")
         self.excel_preview_lbl.setWordWrap(True)
         self.excel_preview_lbl.setStyleSheet("color: #64748B; font-size: 8.5pt;")
 
-        self.server_form.addRow(make_field_label("Excel Path"), path_widget)
+        self.server_form.addRow(make_field_label("Excel Folder"), path_widget)
         self.server_form.addRow(QLabel(""), self.excel_preview_lbl)
         self.main_layout.addLayout(self.server_form)
 
@@ -1478,8 +1475,8 @@ class ExcelEngineForm(BaseEngineForm):
             self.excel_preview_lbl.setText("")
             self.excel_preview_lbl.setToolTip("")
             return
-        if not os.path.exists(target):
-            self.excel_preview_lbl.setText("File or folder not found.")
+        if not os.path.isdir(target):
+            self.excel_preview_lbl.setText("Folder not found.")
             self.excel_preview_lbl.setStyleSheet("color: #DC2626; font-size: 8.5pt;")
             self.excel_preview_lbl.setToolTip("")
             return
@@ -1498,13 +1495,6 @@ class ExcelEngineForm(BaseEngineForm):
         self.excel_preview_lbl.setText(f"{len(names)} sheet(s): {preview}")
         self.excel_preview_lbl.setStyleSheet("color: #059669; font-size: 8.5pt;")
         self.excel_preview_lbl.setToolTip("\n".join(names))
-
-    def _browse_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select Excel Workbook", self.path_input.text().strip() or "", "Excel Files (*.xlsx *.xlsm);;All Files (*)"
-        )
-        if path:
-            self.path_input.setText(path)
 
     def _browse_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -1528,7 +1518,7 @@ class ExcelEngineForm(BaseEngineForm):
         if not ok:
             return ok, msg
         if not self.path_input.text().strip():
-            return False, "Excel file or directory path is required."
+            return False, "Excel directory path is required."
         return True, ""
 
     def test_connection(self) -> tuple[bool, str]:

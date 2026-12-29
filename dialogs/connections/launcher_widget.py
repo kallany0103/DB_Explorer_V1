@@ -114,7 +114,7 @@ class LauncherWidget(QWidget):
 
     ENGINE_DEFS = [
         ("CSV", "CSV DataStores", "A local Directory consists of CSV files", "assets/csv.svg"),
-        ("EXCEL", "Excel DataStores", "A local .xlsx Worksheets and/or Directory consists of Excel Files", "assets/excel.svg"),
+        ("EXCEL", "Excel DataStores", "A local Directory consists of Excel files", "assets/excel.svg"),
         ("SERVICENOW", "ServiceNow PODs", "Instance URL and API credentials", "assets/servicenow.svg"),
         ("SALESFORCE", "Salesforce PODs", "SObjects via REST / Bulk API", "assets/salesforce.svg"),
         ("ORACLE", "Oracle Databases", "Service name, SID, TNS, or wallet", "assets/oracle.svg"),

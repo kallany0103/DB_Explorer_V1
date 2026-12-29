@@ -1225,6 +1225,9 @@ QLineEdit:focus, QComboBox:focus {
     border: 1px solid #0078d4;
     background-color: #ffffff;
 }
+QLineEdit[echoMode="2"] {
+    lineedit-password-character: 8226;
+}
 QComboBox::drop-down {
     border: none;
     width: 20px;

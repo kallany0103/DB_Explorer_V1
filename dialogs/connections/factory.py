@@ -62,7 +62,7 @@ CONNECTION_DIALOG_SPECS: dict[str, ConnectionDialogSpec] = {
     "EXCEL": ConnectionDialogSpec(
         code="EXCEL",
         title="Excel",
-        subtitle="Select an Excel workbook (.xlsx) or a directory of Excel files.",
+        subtitle="Select a local directory containing Excel files.",
         min_size=(600, 420),
         form_cls=ExcelEngineForm,
     ),
