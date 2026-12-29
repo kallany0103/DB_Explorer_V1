@@ -33,6 +33,7 @@ from ui.components import (
     PrimaryButton,
     SearchBox,
     SecondaryButton,
+    accept_with_loading,
     SettingsCategoryDelegate,
     ToggleSwitch,
 )
@@ -457,7 +458,7 @@ class PreferencesDialog(QDialog):
         footer = QFrame()
         footer.setObjectName("settingsFooterBar")
         layout = QHBoxLayout(footer)
-        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setContentsMargins(16, 9, 16, 9)
         layout.setSpacing(8)
 
         self.reset_btn = SecondaryButton("Restore Defaults")
@@ -479,22 +480,23 @@ class PreferencesDialog(QDialog):
 
         self.apply_btn = SecondaryButton("Apply")
         self.apply_btn.setAutoDefault(False)
-        self.apply_btn.setMinimumWidth(72)
+        self.apply_btn.setFixedWidth(84)
+        self.apply_btn.reserve_loading_width("Applying")
         self.apply_btn.setToolTip("Apply changes without closing Settings")
         self.apply_btn.clicked.connect(self._apply_live)
         layout.addWidget(self.apply_btn)
 
         self.cancel_btn = SecondaryButton("Close")
         self.cancel_btn.setAutoDefault(False)
-        self.cancel_btn.setMinimumWidth(78)
+        self.cancel_btn.setFixedWidth(76)
         self.cancel_btn.clicked.connect(self.reject)
         layout.addWidget(self.cancel_btn)
 
         self.save_btn = PrimaryButton("Save")
         self.save_btn.setAutoDefault(False)
-        self.save_btn.setMinimumWidth(72)
+        self.save_btn.setFixedWidth(84)
         self.save_btn.setToolTip("Save changes and close Settings")
-        self.save_btn.clicked.connect(self.accept)
+        self.save_btn.clicked.connect(self._on_save_clicked)
         layout.addWidget(self.save_btn)
         return footer
 
@@ -683,15 +685,32 @@ class PreferencesDialog(QDialog):
             if hasattr(self, "apply_feedback_label"):
                 self.apply_feedback_label.hide()
 
+    def _on_save_clicked(self) -> None:
+        accept_with_loading(
+            self,
+            self.save_btn,
+            text="Saving",
+            disable_widgets=[self.apply_btn, self.cancel_btn, self.reset_btn],
+        )
+
     def _apply_live(self) -> None:
         current = self.get_settings()
+        self.apply_btn.start_loading("Applying")
         self.settings_applied.emit(current)
         self._baseline_settings = current
-        self._sync_footer_state()
-        if hasattr(self, "apply_feedback_label"):
-            self.apply_feedback_label.show()
-        if hasattr(self, "_apply_feedback_timer"):
-            self._apply_feedback_timer.start()
+
+        def _finish_apply() -> None:
+            try:
+                self.apply_btn.stop_loading()
+                self._sync_footer_state()
+                if hasattr(self, "apply_feedback_label"):
+                    self.apply_feedback_label.show()
+                if hasattr(self, "_apply_feedback_timer"):
+                    self._apply_feedback_timer.start()
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(280, _finish_apply)
 
     def _on_category_changed(self, row: int) -> None:
         if 0 <= row < self.pages_stack.count():

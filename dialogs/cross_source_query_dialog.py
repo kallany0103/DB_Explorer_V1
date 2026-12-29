@@ -452,10 +452,14 @@ class CrossSourceQueryDialog(QDialog):
         self.copy_btn.setText("Copied!")
         self.copy_btn.setIcon(get_icon("msc.check", color="#107c41"))
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(2000, lambda: (
-            self.copy_btn.setText("Copy SQL"),
+        QTimer.singleShot(2000, self, self._reset_copy_button)
+
+    def _reset_copy_button(self):
+        try:
+            self.copy_btn.setText("Copy SQL")
             self.copy_btn.setIcon(get_icon(AppIcons.COPY, color="#374151"))
-        ))
+        except RuntimeError:
+            pass
 
     def _save_as_unified_view(self):
         """Saves the current cross-source JOIN query as a View on the UDS host database."""
