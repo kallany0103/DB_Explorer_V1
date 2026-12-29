@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QProgressDialog,
     QWidget,
+    QFrame,
     QHBoxLayout,
     QPushButton,
 )
@@ -23,6 +24,8 @@ from settings.user_settings import UserSettings
 from ui.icons import get_icon
 from ui.title_bar import TitleBarWidget
 from ui.resize_filter import ResizeFilter
+from ui.tab_close_visibility import TabCloseVisibilityFilter
+from ui.workspace_tab_bar import CompactWorkspaceTabBar
 from widgets import ConnectionManager, WorksheetManager, ResultsManager
 from dialogs import PreferencesDialog
 from ui.theme import setup_theme, get_window_border_color
@@ -127,10 +130,16 @@ class MainWindow(QMainWindow):
 
         # 2. Initialize Tab Widget (needed by managers)
         self.tab_widget = QTabWidget()
+        self.tab_widget.setObjectName("workspace_tabs")
+        self.tab_widget.setTabBar(CompactWorkspaceTabBar(self.tab_widget))
+        self.tab_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.tab_widget.setMinimumWidth(200)
         self.tab_widget.setIconSize(QSize(14, 14))
         self.tab_widget.setTabsClosable(True)
         self.tab_widget.setMovable(True)
+        self.tab_widget.setElideMode(Qt.TextElideMode.ElideNone)
+        self.tab_widget.tabBar().setUsesScrollButtons(True)
+        self._tab_close_filter = TabCloseVisibilityFilter(self.tab_widget)
         self.tab_widget.tabCloseRequested.connect(self.close_tab)
         self.tab_widget.currentChanged.connect(self._update_cli_action_states)
 
@@ -193,7 +202,7 @@ class MainWindow(QMainWindow):
         add_tab_btn.setObjectName("add_tab_btn")
         add_tab_btn.setIconSize(QSize(11, 11))
         add_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        add_tab_btn.setIcon(get_icon("msc.chevron-down", color='#1f2937'))
+        add_tab_btn.setIcon(get_icon("msc.chevron-down", color="#0369A1"))
         add_tab_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         add_tab_btn.setToolTip("New Tab Options")
 
@@ -261,9 +270,18 @@ class MainWindow(QMainWindow):
         self.tab_list_btn = tab_list_btn
 
         tab_corner_widget = QWidget(self.tab_widget)
+        tab_corner_widget.setObjectName("tabCornerWidget")
+        tab_corner_widget.setFixedHeight(35)
         tab_corner_layout = QHBoxLayout(tab_corner_widget)
-        tab_corner_layout.setContentsMargins(4, 0, 2, 0)
-        tab_corner_layout.setSpacing(4)
+        tab_corner_layout.setContentsMargins(6, 4, 8, 4)
+        tab_corner_layout.setSpacing(6)
+
+        tab_corner_divider = QFrame(tab_corner_widget)
+        tab_corner_divider.setObjectName("tabCornerDivider")
+        tab_corner_divider.setFrameShape(QFrame.Shape.VLine)
+        tab_corner_divider.setFixedSize(1, 18)
+
+        tab_corner_layout.addWidget(tab_corner_divider)
         tab_corner_layout.addWidget(tab_list_btn)
         tab_corner_layout.addWidget(add_tab_btn)
 
