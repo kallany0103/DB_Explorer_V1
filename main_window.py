@@ -66,6 +66,7 @@ from widgets.app_shell import (
 )
 import os
 import subprocess
+import sys
 from utils.app_paths import get_session_file_path, get_settings_file_path
 from utils.file_watcher import WorkspaceFileWatcher
 
@@ -385,7 +386,7 @@ class MainWindow(QMainWindow):
         self.dashboard_widget = dashboard_widget
         tab_title = "Dashboard"
         index = self.tab_widget.addTab(dashboard_widget, tab_title)
-        self.tab_widget.setTabIcon(index, get_icon("msc.dashboard", color="#555555", offset=(0.0, 0.12)))
+        self.tab_widget.setTabIcon(index, get_icon("dashboard", color="#2563EB", offset=(0.0, 0.12)))
         self.tab_widget.setCurrentIndex(index)
         self.renumber_tabs()
 
@@ -427,7 +428,7 @@ class MainWindow(QMainWindow):
             return widget
         widget = PropertiesWorkbench(self)
         index = self.tab_widget.addTab(widget, "Properties")
-        self.tab_widget.setTabIcon(index, get_icon("msc.settings"))
+        self.tab_widget.setTabIcon(index, get_icon("properties", color="#0D9488"))
         return widget
 
     def _ensure_statistics_workbench(self):
@@ -436,7 +437,7 @@ class MainWindow(QMainWindow):
             return widget
         widget = StatisticsWorkbench(self)
         index = self.tab_widget.addTab(widget, "Statistics")
-        self.tab_widget.setTabIcon(index, get_icon("msc.graph"))
+        self.tab_widget.setTabIcon(index, get_icon("statistics", color="#6366F1"))
         return widget
 
     def show_properties_workbench(self, item_data, obj_name):
@@ -648,10 +649,24 @@ class MainWindow(QMainWindow):
             "<li>Asynchronous query execution to keep the UI responsive</li></ul>",
         )
 
+    def _resolve_doc_path(self, filename: str) -> str:
+        """Locate a bundled documentation file in source or frozen builds."""
+        candidate_dirs: list[str] = []
+        if getattr(sys, "frozen", False):
+            meipass_dir = getattr(sys, "_MEIPASS", None)
+            if meipass_dir:
+                candidate_dirs.append(meipass_dir)
+            candidate_dirs.append(os.path.dirname(sys.executable))
+        candidate_dirs.append(os.path.dirname(os.path.abspath(__file__)))
+        for base_dir in candidate_dirs:
+            candidate_path = os.path.join(base_dir, filename)
+            if os.path.isfile(candidate_path):
+                return candidate_path
+        return os.path.join(candidate_dirs[0], filename)
+
     def show_release_notes_dialog(self):
         """Open RELEASE_NOTES.md in Notepad or standard text/document reader."""
-    
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "RELEASE_NOTES.md")
+        path = self._resolve_doc_path("RELEASE_NOTES.md")
         if not os.path.isfile(path):
             QMessageBox.warning(self, "Release Notes", f"RELEASE_NOTES.md not found:\n{path}")
             return
@@ -668,9 +683,8 @@ class MainWindow(QMainWindow):
 
     def show_technical_docs(self):
         """Open TECHNICAL_DOCUMENTATION.md in Notepad or standard document reader."""
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "TECHNICAL_DOCUMENTATION.md")
+        path = self._resolve_doc_path("TECHNICAL_DOCUMENTATION.md")
         if not os.path.isfile(path):
-            from PySide6.QtWidgets import QMessageBox
             QMessageBox.warning(self, "Technical Documentation", f"TECHNICAL_DOCUMENTATION.md not found:\n{path}")
             return
 

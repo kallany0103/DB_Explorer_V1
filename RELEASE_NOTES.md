@@ -1,6 +1,45 @@
 # Release Notes — Universal SQL Client
 
-## [v1.45.0] — Latest Update
+## [v1.45.1] — Latest Update
+
+**Release Date:** December 29, 2026  
+**Supported Platforms:** Windows 10/11 (x64)
+
+### Overview
+Universal SQL Client 1.45.1 brings together all updates and fixes since December 26, 2026, including Salesforce support in Unified Data Plane (UDP), expanded Oracle data type handling, a modernized installer and startup experience, redesigned workspace tabs and tooltips, and broad UI and reliability refinements.
+
+### New Features
+- **Salesforce in Unified Data Plane (UDP):** Added Salesforce as a supported source inside Unified Data Plane (UDP) workflows.
+- **Oracle REF, LOB & Object Support:** Added support for Oracle `REF` columns and proper materialization of LOB and object values, plus improved handling of unsupported Oracle data types in UDP and native script execution.
+- **UDP View Storage Mode & Conflict Checks:** Allow toggling storage mode when editing virtual unified views, with automatic name-conflict checks and cleanup when renaming views.
+- **UDP Source List & Saved Connection Tooltips:** Added enhanced row styling, inline edit action, and tooltips for saved connections and sources inside UDP dialogs.
+- **Modern One-Click Installer & Startup:** Added Velopack-based installer packaging, faster lifecycle hook handling, and single-instance focus restoration.
+- **Redesigned Splash Screen & App Branding:** Introduced a refreshed dark IDE splash screen, updated application icons, bundled `Inter` and `JetBrains Mono` fonts (defaulting the editor font to `JetBrains Mono`), and removed unused legacy icon assets.
+- **Compact Workspace Tabs & Custom Tooltips:** Added a compact workspace tab bar with hover-only close buttons, and a global custom tooltip component with early theme initialization.
+- **Smooth Vector Spinners:** Replaced GIF query spinners with smooth vector ring spinners across results and progress indicators.
+- **Dialog Loading States:** Added consistent loading indicators (`accept_with_loading`) across connection, preferences, rename, SQL*Net, cross-source query, and schema object creation dialogs.
+- **Preferences Search Shortcut:** Added `Ctrl+F` search focus and flat card styling in Preferences.
+
+### Improvements & UI Changes
+- **Results Viewer & Value Formatting:** Styled `NULL` values clearly, right-aligned numeric values in monospace font, and improved output tabs, cell viewer, and value state handling.
+- **Explorer & Connection Manager Refinements:** Applied unified row hierarchy styling across object and source trees, refined connection dialogs/menus/loaders, improved nested Explorer lookup on refresh, and labeled Excel sheets as `Table` in the schema tree.
+- **Excel Folder DataStore Simplification:** Updated the Excel connection form to select a local folder of `.xlsx` files directly.
+- **Dedicated Vector Icons:** Updated Dashboard, Properties, and Statistics to use dedicated vector icons, refined preview button padding, and softened the worksheet active-line highlight.
+- **Consistent Password Masking:** Standardized password echo masking styling across input fields.
+- **Cleaner Local Data Storage:** Moved local cache databases under `databases/cache/`, stored embedded terminal history in the writable app data directory, and stopped tracking local `settings/settings.json`.
+- **Streamlined Connection Setup:** Removed automatic foreign data wrapper extension setup on connection creation and added concise connector short labels.
+- **Styling & Context Menu Cleanup:** Removed redundant context menu entries, removed the reset tree option from non-expandable nodes, and cleaned up styling across ERD, Dashboard, and Inspector views.
+- **Publisher Metadata:** Standardized company and copyright strings to `Datafluent BD`.
+
+### Bug Fixes
+- **Release Notes & Docs in Packaged Builds:** Bundled `RELEASE_NOTES.md` and `TECHNICAL_DOCUMENTATION.md` into the release build and resolved their paths properly in both source and installed executables so clicking **Help → Release Notes** always opens the file.
+- **UDP Preview & Oracle Stability:** Fixed unsupported Oracle type handling and native script execution in UDP, and removed redundant summary text during preview runs.
+- **Connection Dialog Refresh Routing:** Fixed connection dialog refresh routing and lookup across nested Explorer groups.
+- **Salesforce Test Isolation:** Isolated temporary pipeline directory usage in Salesforce tests and removed unused variables.
+
+---
+
+## [v1.45.0]
 
 **Release Date:** December 23, 2026  
 **Supported Platforms:** Windows 10/11 (x64)

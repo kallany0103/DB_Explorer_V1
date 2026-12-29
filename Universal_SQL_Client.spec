@@ -141,6 +141,8 @@ datas = [
     ('databases/hierarchy.db', 'databases'),
     ('tools/duckdb', 'tools/duckdb'),
     ('ui', 'ui'),
+    ('RELEASE_NOTES.md', '.'),
+    ('TECHNICAL_DOCUMENTATION.md', '.'),
 ]
 binaries = []
 hiddenimports = [
