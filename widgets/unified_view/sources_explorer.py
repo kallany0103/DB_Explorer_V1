@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
-    QToolTip,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
 from db.connectors import get_connector_icon_path
 from ui.icons import get_icon
 from ui.metadata_delegate import MetadataItemDelegate
+from ui.tooltip import hide_tooltip, show_tooltip
 
 _BUTTON_WIDTH = 74
 _BUTTON_HEIGHT = 22
@@ -140,9 +140,9 @@ class _AddButtonDelegate(QStyledItemDelegate):
             payload = self._row_payload(index)
             if payload is not None and self._button_rect(option.rect).contains(event.pos()):
                 tip = "Already added" if _table_key(payload) in self._added_keys_getter() else "Add table to unified view"
-                QToolTip.showText(event.globalPos(), tip, view)
+                show_tooltip(event.globalPos(), tip, view)
                 return True
-            QToolTip.hideText()
+            hide_tooltip()
         return super().helpEvent(event, view, option, index)
 
 

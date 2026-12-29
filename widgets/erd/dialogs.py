@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 
 from widgets.erd.model import DEFAULT_SCHEMA
-from ui.components import PrimaryButton, SecondaryButton
+from ui.components import PrimaryButton, SecondaryButton, accept_with_loading
 from widgets.erd.items.connection_item import ERDConnectionItem
 
 
@@ -94,7 +94,14 @@ class TableDesignerDialog(QDialog):
         cancel_btn = SecondaryButton("Cancel")
         cancel_btn.clicked.connect(self.reject)
         save_btn = PrimaryButton("Save")
-        save_btn.clicked.connect(self.accept)
+        save_btn.clicked.connect(
+            lambda: accept_with_loading(
+                self,
+                save_btn,
+                text="Saving",
+                disable_widgets=[cancel_btn],
+            )
+        )
         btn_layout.addWidget(cancel_btn)
         btn_layout.addWidget(save_btn)
         layout.addLayout(btn_layout)
@@ -324,7 +331,14 @@ class RelationDesignerDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
 
         save_btn = PrimaryButton("Create Relationship")
-        save_btn.clicked.connect(self.accept)
+        save_btn.clicked.connect(
+            lambda: accept_with_loading(
+                self,
+                save_btn,
+                text="Creating",
+                disable_widgets=[cancel_btn],
+            )
+        )
 
         btn_layout.addWidget(cancel_btn)
         btn_layout.addWidget(save_btn)

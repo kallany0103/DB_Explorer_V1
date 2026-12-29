@@ -527,14 +527,6 @@ class StateWidget(QWidget):
             QPushButton:pressed {
                 background-color: #e5e7eb;
             }
-            QToolTip {
-                background-color: #ffffff;
-                color: #1f2937;
-                border: 1px solid #cbd5e1;
-                border-radius: 4px;
-                padding: 4px 8px;
-                font-size: 11px;
-            }
         """)
         # Use pid=pid to ensure the value is captured correctly
         btn.clicked.connect(lambda checked=False, p=pid: callback(p))

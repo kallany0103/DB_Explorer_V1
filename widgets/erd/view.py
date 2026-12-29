@@ -1,8 +1,9 @@
 import copy
 
-from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QFrame, QToolTip, QWidget
+from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QFrame, QWidget
 from PySide6.QtCore import Signal, Qt, QPointF, QTimeLine, QTimer
 from PySide6.QtGui import QPainter, QTransform
+from ui.tooltip import hide_tooltip, show_tooltip
 from widgets.erd.items.floating_connection import ERDFloatingConnectionItem
 from widgets.erd.items.entity_item import ERDEntityItem
 from widgets.erd.items.weak_entity_item import ERDWeakEntityItem
@@ -62,7 +63,7 @@ class ERDView(QGraphicsView):
         
     def _show_pending_tooltip(self) -> None:
         if self._pending_tooltip_pos is not None:
-            QToolTip.showText(self._pending_tooltip_pos, "Double-click to edit", self)
+            show_tooltip(self._pending_tooltip_pos, "Double-click to edit", self)
 
     def mouseMoveEvent(self, event):
         item = self.itemAt(event.pos())
@@ -81,7 +82,7 @@ class ERDView(QGraphicsView):
             self._pending_tooltip_pos = None
             if self._last_tooltip_item is not None:
                 self._last_tooltip_item = None
-                QToolTip.hideText()
+                hide_tooltip()
         super().mouseMoveEvent(event)
 
     def mousePressEvent(self, event):
@@ -90,7 +91,7 @@ class ERDView(QGraphicsView):
         self._tooltip_timer.stop()
         self._pending_tooltip_pos = None
         self._last_tooltip_item = None
-        QToolTip.hideText()
+        hide_tooltip()
         super().mousePressEvent(event)
         
     def scrollContentsBy(self, dx, dy):
@@ -191,7 +192,7 @@ class ERDView(QGraphicsView):
         self._tooltip_timer.stop()
         self._pending_tooltip_pos = None
         self._last_tooltip_item = None
-        QToolTip.hideText()
+        hide_tooltip()
         if event.mimeData().hasFormat("application/x-qabstractitemmodeldatalist"):
             event.acceptProposedAction()
         elif event.mimeData().hasFormat("application/x-erd-component"):
