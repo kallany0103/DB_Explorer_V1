@@ -65,6 +65,38 @@ def _clean_record(record: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in record.items() if k != "attributes"}
 
 
+def _build_main_view_projection(
+    conn: duckdb.DuckDBPyConnection,
+    raw_table_name: str,
+    field_names: List[str],
+    naming: Any,
+) -> str:
+    """Map dlt's snake_case columns back to original Salesforce field names."""
+    q_raw_tbl = _quote_ident(raw_table_name)
+    rows = conn.execute(f"DESCRIBE {_SF_RAW_SCHEMA}.{q_raw_tbl};").fetchall()
+    raw_columns = [str(row[0]) for row in rows if row and row[0]]
+    if not raw_columns:
+        return "*"
+
+    normalized_to_original: Dict[str, str] = {}
+    for field_name in field_names:
+        norm_name = naming.normalize_identifier(field_name)
+        if norm_name not in normalized_to_original:
+            normalized_to_original[norm_name] = field_name
+
+    projections: List[str] = []
+    for raw_col in raw_columns:
+        if raw_col.startswith("_dlt_"):
+            continue
+        original_name = normalized_to_original.get(raw_col)
+        if original_name and original_name != raw_col:
+            projections.append(f"{_quote_ident(raw_col)} AS {_quote_ident(original_name)}")
+        else:
+            projections.append(_quote_ident(raw_col))
+
+    return ", ".join(projections) if projections else "*"
+
+
 def sync_salesforce_table(
     duckdb_path: str,
     instance_url: str = "",
@@ -169,12 +201,16 @@ def sync_salesforce_table(
     _emit(f"Loading {len(records)} rows into DuckDB...")
     pipeline.run(_sf_resource())
 
-    # dlt normalizes CamelCase SObject names (e.g. AgentWork -> agent_work)
-    raw_table_name = pipeline.default_schema.naming.normalize_table_identifier(table_name)
+    # dlt normalizes CamelCase SObject and column names (e.g. DeveloperName -> developer_name)
+    naming = pipeline.default_schema.naming
+    raw_table_name = naming.normalize_table_identifier(table_name)
     q_raw_tbl = _quote_ident(raw_table_name)
     with duckdb.connect(duckdb_path) as conn:
+        select_expr = _build_main_view_projection(conn, raw_table_name, field_names, naming)
         conn.execute(f"DROP TABLE IF EXISTS main.{q_tbl};")
-        conn.execute(f"CREATE OR REPLACE VIEW main.{q_tbl} AS SELECT * FROM {_SF_RAW_SCHEMA}.{q_raw_tbl};")
+        conn.execute(
+            f"CREATE OR REPLACE VIEW main.{q_tbl} AS SELECT {select_expr} FROM {_SF_RAW_SCHEMA}.{q_raw_tbl};"
+        )
 
     _emit(f"Synced {len(records)} rows for {table_name}.")
     return {
