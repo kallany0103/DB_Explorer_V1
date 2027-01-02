@@ -365,8 +365,8 @@ QTableView QTableCornerButton::section { background-color: #E8EEF4; border: none
 #tab_toolbar { background-color: #F7F8FA; border-top: 1px solid #E2E8F0; border-bottom: 1px solid #E2E8F0; }
 
 #tab_toolbar QToolButton { 
-    padding: 0px; border: 1px solid #CBD5E1; 
-    background-color: #ffffff; border-radius: 6px; 
+    padding: 0px; border: none; 
+    background-color: transparent; 
     font-size: 9pt; color: #334155; 
 }
 #tab_toolbar QPushButton, #tab_toolbar QComboBox { 
@@ -374,14 +374,8 @@ QTableView QTableCornerButton::section { background-color: #E8EEF4; border: none
     background-color: #ffffff; border-radius: 6px; 
     font-size: 9pt; color: #334155; 
 }
-#tab_toolbar QToolButton:hover { 
-    background-color: #EEF2F6; border-color: #94A3B8; color: #0F172A;
-}
 #tab_toolbar QPushButton:hover, #tab_toolbar QComboBox:hover { 
     background-color: #EEF2F6; border-color: #94A3B8; 
-}
-#tab_toolbar QToolButton:pressed { 
-    background-color: #E2E8F0; border-color: #64748B;
 }
 #tab_toolbar QPushButton:pressed, #tab_toolbar QComboBox:on { 
     background-color: #E2E8F0; 
@@ -401,26 +395,14 @@ QTableView QTableCornerButton::section { background-color: #E8EEF4; border: none
 }
 #tab_toolbar QToolButton::menu-indicator,
 #tab_toolbar QToolButton::menu-arrow {
-    image: url(assets/toolbar-chevron-down.svg);
-    width: 10px;
-    height: 10px;
-    subcontrol-origin: padding;
-    subcontrol-position: right center;
-    margin-right: 7px;
-}
-#tab_toolbar QToolButton::menu-indicator {
-    border: none;
-    border-left: none;
+    image: none;
+    width: 0px;
+    height: 0px;
 }
 #tab_toolbar QToolButton::menu-button {
     border: none;
-    border-left: none;
+    background: transparent;
     width: 16px;
-    border-top-right-radius: 6px;
-    border-bottom-right-radius: 6px;
-}
-#tab_toolbar QToolButton::menu-button:hover {
-    background-color: #DCE3EA;
 }
 #messageView, #history_details_view, QTextEdit, QPlainTextEdit { font-family: Consolas, monospace; font-size: 10pt; background-color: white; border: 1px solid #B8BEC6; }
 #history_details_view { border-radius: 6px; padding: 8px; }

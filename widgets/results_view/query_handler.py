@@ -2,7 +2,7 @@ import datetime
 import html
 import re
 
-import sqlparse
+import sqlglot
 from PySide6.QtCore import Qt, QSortFilterProxyModel
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QLabel, QLineEdit, QPushButton, QStackedWidget, QTextEdit, QWidget
@@ -20,6 +20,14 @@ from widgets.results_view.value_state import (
     values_equal_for_editor,
 )
 
+
+_STATEMENT_TYPE_ALIASES = {
+    "truncatetable": "TRUNCATE",
+    "union": "SELECT",
+    "intersect": "SELECT",
+    "except": "SELECT",
+    "subquery": "SELECT",
+}
 
 DEFAULT_CHUNK_PROFILES = DEFAULT_RESULT_CHUNK_PROFILES
 
@@ -191,16 +199,17 @@ def handle_query_result(
     first_word = match_query.split()[0] if match_query.split() else ""
 
     q_type_parsed = ""
-    # Avoid passing massive queries (> 2000 chars) to sqlparse to prevent MAX_GROUPING_TOKENS errors and latency
+    # Avoid passing massive queries (> 2000 chars) to the parser to prevent latency
     if len(query) <= 2000:
         try:
-            parsed = sqlparse.parse(query)
-            if parsed:
-                for statement in parsed:
-                    statement_type = statement.get_type().upper()
-                    if statement_type != "UNKNOWN":
-                        q_type_parsed = statement_type
-                        break
+            parsed = sqlglot.parse(query)
+            for statement in parsed:
+                if statement is None or not statement.key:
+                    continue
+                q_type_parsed = _STATEMENT_TYPE_ALIASES.get(
+                    statement.key, statement.key.upper()
+                )
+                break
         except Exception:
             q_type_parsed = ""
 

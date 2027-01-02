@@ -460,11 +460,11 @@ class SchemaMenuBuilder:
                 lambda _checked=False, data=item_data, name=display_name: self.manager.quick_describe_object(data, name)
             )
             if is_feature_enabled(self.manager, "object_inspector"):
-                prop_act = action(self.manager, "Properties", "mdi.tune", shortcut=Shortcuts.PROPERTIES)
+                prop_act = action(self.manager, "Properties", "properties", shortcut=Shortcuts.PROPERTIES)
                 prop_act.triggered.connect(
                     lambda _checked=False, data=item_data, name=display_name: self.manager.open_properties_workbench(data, name)
                 )
-                stat_act = action(self.manager, "Statistics", "mdi.chart-bar", shortcut=Shortcuts.STATISTICS)
+                stat_act = action(self.manager, "Statistics", "statistics", shortcut=Shortcuts.STATISTICS)
                 stat_act.triggered.connect(
                     lambda _checked=False, data=item_data, name=display_name: self.manager.open_statistics_workbench(data, name)
                 )
@@ -482,7 +482,10 @@ class SchemaMenuBuilder:
             else:
                 erd_act = None
 
-            if is_feature_enabled(self.manager, "backup_restore"):
+            norm_is_postgres = norm_type in ("POSTGRES", "POSTGRESQL")
+            norm_is_sqlite = norm_type == "SQLITE"
+
+            if is_feature_enabled(self.manager, "backup_restore") and not is_view and (norm_is_postgres or norm_is_sqlite):
                 backup_act = action(self.manager, "Backup", "mdi.backup-restore")
                 backup_act.triggered.connect(
                     lambda: self.manager.connection_actions.open_backup_dialog(item_data)
@@ -495,29 +498,47 @@ class SchemaMenuBuilder:
                 backup_act = None
                 restore_act = None
 
-            security_sub = self._create_security_submenu(menu, item_data)
+            security_sub = (
+                self._create_security_submenu(menu, item_data)
+                if (norm_is_postgres and not is_view)
+                else None
+            )
 
-            if not is_view:
+            if not is_view and (norm_is_postgres or norm_is_sqlite):
                 truncate_act = action(self.manager, "Truncate", "mdi.eraser")
                 truncate_act.triggered.connect(
                     lambda: self.manager.connection_actions.truncate_table(item_data, display_name)
                 )
-                truncate_cascade_act = action(self.manager, "Truncate (Cascade)", "mdi.eraser-variant")
-                truncate_cascade_act.triggered.connect(
-                    lambda: self.manager.connection_actions.truncate_table(item_data, display_name, cascade=True)
+                truncate_cascade_act = (
+                    action(self.manager, "Truncate (Cascade)", "mdi.eraser-variant")
+                    if norm_is_postgres
+                    else None
                 )
+                if truncate_cascade_act is not None:
+                    truncate_cascade_act.triggered.connect(
+                        lambda: self.manager.connection_actions.truncate_table(item_data, display_name, cascade=True)
+                    )
             else:
                 truncate_act = None
                 truncate_cascade_act = None
 
-            drop_act = action(self.manager, f"Drop {label}", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
-            drop_act.triggered.connect(
-                lambda: self.manager.connection_actions.delete_table(item_data, display_name)
-            )
-            drop_cascade_act = action(self.manager, f"Drop {label} (Cascade)", "mdi.delete-sweep-outline")
-            drop_cascade_act.triggered.connect(
-                lambda: self.manager.connection_actions.delete_table(item_data, display_name, cascade=True)
-            )
+            if norm_is_postgres or norm_is_sqlite:
+                drop_act = action(self.manager, f"Drop {label}", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
+                drop_act.triggered.connect(
+                    lambda: self.manager.connection_actions.delete_table(item_data, display_name)
+                )
+                drop_cascade_act = (
+                    action(self.manager, f"Drop {label} (Cascade)", "mdi.delete-sweep-outline")
+                    if norm_is_postgres
+                    else None
+                )
+                if drop_cascade_act is not None:
+                    drop_cascade_act.triggered.connect(
+                        lambda: self.manager.connection_actions.delete_table(item_data, display_name, cascade=True)
+                    )
+            else:
+                drop_act = None
+                drop_cascade_act = None
         else:
             desc_act = quick_desc_act = prop_act = stat_act = scripts_sub = erd_act = None
             backup_act = restore_act = security_sub = None
@@ -619,40 +640,42 @@ class SchemaMenuBuilder:
                 query_act,
                 desc_act,
                 quick_desc_act,
+                None,
+                export_act,
+                sql_sub.menuAction(),
             ]
-            if prop_act:
-                full_actions.append(prop_act)
-            if stat_act:
-                full_actions.append(stat_act)
-            full_actions.append(None)
-            full_actions.append(export_act)
-            full_actions.append(sql_sub.menuAction())
             if scripts_sub:
                 full_actions.append(scripts_sub.menuAction())
             if erd_act:
                 full_actions.append(erd_act)
-            full_actions.append(None)
-            if backup_act:
-                full_actions.append(backup_act)
-            if restore_act:
-                full_actions.append(restore_act)
-            if security_sub:
-                full_actions.append(security_sub.menuAction())
-            full_actions.append(None)
-            if truncate_act:
-                full_actions.append(truncate_act)
-            if truncate_cascade_act:
-                full_actions.append(truncate_cascade_act)
-            if drop_act:
-                full_actions.append(drop_act)
-            if drop_cascade_act:
-                full_actions.append(drop_cascade_act)
-            if refresh_act or reset_act:
+            if refresh_act or reset_act or backup_act or restore_act or security_sub:
                 full_actions.append(None)
                 if refresh_act:
                     full_actions.append(refresh_act)
                 if reset_act:
                     full_actions.append(reset_act)
+                if backup_act:
+                    full_actions.append(backup_act)
+                if restore_act:
+                    full_actions.append(restore_act)
+                if security_sub:
+                    full_actions.append(security_sub.menuAction())
+            if truncate_act or truncate_cascade_act or drop_act or drop_cascade_act:
+                full_actions.append(None)
+                if truncate_act:
+                    full_actions.append(truncate_act)
+                if truncate_cascade_act:
+                    full_actions.append(truncate_cascade_act)
+                if drop_act:
+                    full_actions.append(drop_act)
+                if drop_cascade_act:
+                    full_actions.append(drop_cascade_act)
+            if prop_act or stat_act:
+                full_actions.append(None)
+                if prop_act:
+                    full_actions.append(prop_act)
+                if stat_act:
+                    full_actions.append(stat_act)
 
             footer_sep = None
             if position is not None:
@@ -705,8 +728,6 @@ class SchemaMenuBuilder:
                 menu.addAction(desc_act)
             if quick_desc_act:
                 menu.addAction(quick_desc_act)
-            if prop_act:
-                menu.addAction(prop_act)
             menu.addSeparator()
             menu.addAction(export_act)
             menu.addAction(sql_sub.menuAction())
@@ -717,6 +738,9 @@ class SchemaMenuBuilder:
             if refresh_act:
                 menu.addSeparator()
                 menu.addAction(refresh_act)
+            if prop_act:
+                menu.addSeparator()
+                menu.addAction(prop_act)
 
             if position is not None:
                 menu.addSeparator()
@@ -744,65 +768,21 @@ class SchemaMenuBuilder:
             act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
             act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
             menu.addAction(act)
-            act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
-            act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=True))
-            menu.addAction(act)
             return
 
-        create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
+        norm_type = normalize_connector_code(db_type)
+        is_postgres = norm_type in ("POSTGRES", "POSTGRESQL")
+        is_sqlite = norm_type == "SQLITE"
 
-        act = action(self.manager, "Table", "mdi.table-plus")
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.open_create_table_template(item_data)
-        )
-        create_sub.addAction(act)
+        # 1. Tools (most used)
+        self._add_query_tool_action(menu, item_data)
 
-        act = action(self.manager, "View", "mdi.eye-plus-outline")
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.open_create_view_template(item_data)
-        )
-        create_sub.addAction(act)
-
-        act = action(self.manager, "Index", "mdi.database-arrow-up-outline")
-        act.triggered.connect(stub("create_index"))
-        create_sub.addAction(act)
-
-        act = action(self.manager, "Schema", "mdi.folder-plus-outline")
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.open_create_schema_dialog(item_data)
-        )
-        create_sub.addAction(act)
-
-        menu.addSeparator()
-        act = action(self.manager, "Drop", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.delete_schema(item_data, schema_name)
-        )
-        menu.addAction(act)
-
-        act = action(self.manager, "Drop (Cascade)", "mdi.delete-sweep-outline")
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.delete_schema(item_data, schema_name, cascade=True)
-        )
-        menu.addAction(act)
-
-        menu.addSeparator()
-        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
-        act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
-        menu.addAction(act)
-        
-        act = action(self.manager, "Reset Tree", "mdi.arrow-collapse-all")
-        act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=True))
-        menu.addAction(act)
-
-        self._add_backup_restore_actions(menu, item_data)
-
-        menu.addSeparator()
-        act = action(self.manager, "CREATE Script", "mdi.script-text-outline")
-        act.triggered.connect(
-            lambda: self.manager.script_generator.script_schema_as_create(item_data, schema_name)
-        )
-        menu.addAction(act)
+        if is_postgres:
+            act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
+            act.triggered.connect(
+                lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
+            )
+            menu.addAction(act)
 
         if is_feature_enabled(self.manager, "erd_designer"):
             act = action(self.manager, "ERD for Schema", "fa6s.sitemap")
@@ -811,21 +791,55 @@ class SchemaMenuBuilder:
             )
             menu.addAction(act)
 
-        menu.addSeparator()
+        # 2. Create & DDL
+        if is_postgres or is_sqlite:
+            menu.addSeparator()
+            create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
 
-        act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
-        )
+            act = action(self.manager, "Table", "mdi.table-plus")
+            act.triggered.connect(
+                lambda: self.manager.connection_actions.open_create_table_template(item_data)
+            )
+            create_sub.addAction(act)
+
+            act = action(self.manager, "View", "mdi.eye-plus-outline")
+            act.triggered.connect(
+                lambda: self.manager.connection_actions.open_create_view_template(item_data)
+            )
+            create_sub.addAction(act)
+
+            if is_postgres:
+                act = action(self.manager, "CREATE Script", "mdi.script-text-outline")
+                act.triggered.connect(
+                    lambda: self.manager.script_generator.script_schema_as_create(item_data, schema_name)
+                )
+                menu.addAction(act)
+
+        # 3. Maintenance
+        menu.addSeparator()
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
+        act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
         menu.addAction(act)
 
-        if is_feature_enabled(self.manager, "terminal_psql"):
-            act = action(self.manager, "PSQL Tool", "mdi.console")
-            act.triggered.connect(lambda: open_usql_tool(item_data.get("conn_data") or item_data, self.manager))
+        if is_postgres or is_sqlite:
+            self._add_backup_restore_actions(menu, item_data)
+
+        # 4. Destructive
+        if is_postgres:
+            menu.addSeparator()
+            act = action(self.manager, "Drop", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
+            act.triggered.connect(
+                lambda: self.manager.connection_actions.delete_schema(item_data, schema_name)
+            )
             menu.addAction(act)
 
-        self._add_query_tool_action(menu, item_data)
+            act = action(self.manager, "Drop (Cascade)", "mdi.delete-sweep-outline")
+            act.triggered.connect(
+                lambda: self.manager.connection_actions.delete_schema(item_data, schema_name, cascade=True)
+            )
+            menu.addAction(act)
 
+        # 5. Inspect
         menu.addSeparator()
         add_properties_statistics_actions(menu, self.manager, item_data, schema_name)
 
@@ -834,30 +848,34 @@ class SchemaMenuBuilder:
 
 
     def _schemas_root_menu(self, menu, item_data, index):
-        create_sub = submenu(menu, "Create", "mdi.plus-circle-outline")
+        # 1. Tools
+        self._add_query_tool_action(menu, item_data)
 
-        # *** WIRED — opens the Create Schema dialog ***
-        act = action(self.manager, "Schema", "mdi.folder-plus-outline")
-        act.triggered.connect(
-            lambda: self.manager.connection_actions.open_create_schema_dialog(item_data)
-        )
-        create_sub.addAction(act)
-
-        menu.addSeparator()
         act = action(self.manager, "Search Objects", "mdi.magnify", shortcut=Shortcuts.SEARCH_OBJECTS)
         act.triggered.connect(
             lambda: self.manager.connection_actions.open_search_objects_dialog(item_data)
         )
         menu.addAction(act)
 
+        # 2. Create
         menu.addSeparator()
-        self._add_query_tool_action(menu, item_data)
+        act = action(self.manager, "Create Schema", "mdi.folder-plus-outline")
+        act.triggered.connect(
+            lambda: self.manager.connection_actions.open_create_schema_dialog(item_data)
+        )
+        menu.addAction(act)
+
+        # 3. Maintenance
+        menu.addSeparator()
+        act = action(self.manager, "Refresh", "mdi.refresh", shortcut=Shortcuts.REFRESH)
+        act.triggered.connect(partial(self.manager.refresh_schema_tree_item, index, collapse=False))
+        menu.addAction(act)
 
         db_type = normalize_connector_code(item_data.get("db_type", ""))
         if not (is_flat_file(db_type) or db_type == "SERVICENOW"):
-            menu.addSeparator()
             self._add_backup_restore_actions(menu, item_data)
 
+        # 4. Inspect
         menu.addSeparator()
         conn = item_data.get("conn_data") or {}
         add_properties_statistics_actions(
@@ -871,7 +889,7 @@ class SchemaMenuBuilder:
     def _schema_group_menu(self, menu, item, item_data, index):
         group = item_data.get("group_name", "")
 
-        #  Type-specific Create action 
+        # 1. Type-specific Create action
         _wired = {
             "Tables": (
                 "Create Table", "mdi.table-plus",
@@ -902,27 +920,22 @@ class SchemaMenuBuilder:
                 lambda: self.manager.connection_actions.open_create_materialized_view_dialog(item_data)
             ),
         }
-        _stubbed = {
-            "Procedures":           ("Create Procedure",          "mdi.cog-play-outline"),
-            "Aggregates":           ("Create Aggregate",          "mdi.sigma"),
-            "Collations":           ("Create Collation",          "mdi.sort-alphabetical-ascending"),
-            "Domains":              ("Create Domain",             "mdi.shape-outline"),
-            "Types":                ("Create Type",               "mdi.code-braces"),
-            "Operators":            ("Create Operator",           "mdi.math-compass"),
-            "Rules":                ("Create Rule",               "mdi.format-list-checks"),
-            "Triggers":             ("Create Trigger",            "mdi.lightning-bolt-outline"),
-        }
 
-        if group in _wired:
+        norm_type = normalize_connector_code(item_data.get("db_type", ""))
+        is_postgres = norm_type in ("POSTGRES", "POSTGRESQL")
+        is_sqlite = norm_type == "SQLITE"
+
+        has_primary_action = False
+        can_create = (
+            (group in ("Tables", "Views") and (is_postgres or is_sqlite))
+            or (group in _wired and is_postgres)
+        )
+        if can_create:
             lbl, icon, fn = _wired[group]
             act = action(self.manager, lbl, icon)
             act.triggered.connect(fn)
             menu.addAction(act)
-        elif group in _stubbed:
-            lbl, icon = _stubbed[group]
-            act = action(self.manager, lbl, icon)
-            act.triggered.connect(stub(f"create_{group.lower()}"))
-            menu.addAction(act)
+            has_primary_action = True
 
         if group == "Foreign Tables" and item_data.get("ds_data"):
             act = action(self.manager, "Sync Foreign Schema", "mdi.sync")
@@ -930,17 +943,17 @@ class SchemaMenuBuilder:
                 lambda: self.manager.connection_dialogs.sync_foreign_schema(item)
             )
             menu.addAction(act)
+            has_primary_action = True
 
-        menu.addSeparator()
+        # 2. Tools
+        if has_primary_action:
+            menu.addSeparator()
         self._add_query_tool_action(menu, item_data)
 
-        db_type = normalize_connector_code(item_data.get("db_type", ""))
-        if not (is_flat_file(db_type) or db_type == "SERVICENOW"):
-            menu.addSeparator()
-            self._add_backup_restore_actions(menu, item_data)
-
+        # 3. Maintenance
         self._add_refresh_actions(menu, index)
 
+        # 4. Inspect
         menu.addSeparator()
         add_properties_statistics_actions(
             menu, self.manager, item_data, item_data.get("group_name") or item.text()
@@ -1030,12 +1043,11 @@ class SchemaMenuBuilder:
         self._add_query_tool_action(menu, item_data)
 
         menu.addSeparator()
-        scripts_sub = submenu(menu, "Scripts", "mdi.script-text-outline")
         act = action(self.manager, "CREATE Script", "mdi.script-text-outline")
         act.triggered.connect(
             lambda: self.manager.script_generator.script_language_as_create(item_data, display_name)
         )
-        scripts_sub.addAction(act)
+        menu.addAction(act)
 
         menu.addSeparator()
         act = action(self.manager, "Drop Language", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
@@ -1065,22 +1077,22 @@ class SchemaMenuBuilder:
         self._add_query_tool_action(menu, item_data)
 
         menu.addSeparator()
+        act = action(self.manager, "CREATE Script", "mdi.script-text-outline")
+        act.triggered.connect(
+            lambda: self.manager.script_generator.script_extension_as_create(item_data, display_name)
+        )
+        menu.addAction(act)
+
+        menu.addSeparator()
         act = action(self.manager, "Drop Extension", "mdi.delete-outline", shortcut=Shortcuts.DROP_DELETE)
         act.triggered.connect(
             lambda: self.manager.connection_actions.drop_extension(item_data, display_name)
         )
         menu.addAction(act)
 
-        act = action(self.manager, "DROP Extension (Cascade)", "mdi.delete-sweep-outline")
+        act = action(self.manager, "Drop Extension (Cascade)", "mdi.delete-sweep-outline")
         act.triggered.connect(
             lambda: self.manager.connection_actions.drop_extension(item_data, display_name, cascade=True)
-        )
-        menu.addAction(act)
-
-        menu.addSeparator()
-        act = action(self.manager, "CREATE Script", "mdi.script-text-outline")
-        act.triggered.connect(
-            lambda: self.manager.script_generator.script_extension_as_create(item_data, display_name)
         )
         menu.addAction(act)
 
@@ -1314,6 +1326,7 @@ class SchemaMenuBuilder:
             return
 
         uds_conn = None
+        deleted = False
         try:
             if is_virtual:
                 db.delete_unified_view(conn_id, v_name, v_schema)
@@ -1324,10 +1337,7 @@ class SchemaMenuBuilder:
                 uds_conn.execute(
                     build_drop_unified_object_sql(v_schema, v_name, is_table=(obj_type == "TABLE"))
                 )
-            ToastNotification.show_toast(self.manager, f"Unified View '{display_name}' deleted.", kind="success")
-            parent_idx = index.parent()
-            if parent_idx.isValid():
-                self.manager.refresh_schema_tree_item(parent_idx, False)
+            deleted = True
         except Exception as exc:
             ToastNotification.show_toast(self.manager, f"Failed to delete Unified View: {exc}", kind="error")
         finally:
@@ -1336,6 +1346,34 @@ class SchemaMenuBuilder:
                     uds_conn.close()
                 except Exception:
                     pass
+
+        if not deleted:
+            return
+
+        ToastNotification.show_toast(self.manager, f"Unified View '{display_name}' deleted.", kind="success")
+
+        uds_model = getattr(self.manager, "_schema_tree_model", None)
+        if uds_model is not None and self.manager.schema_tree.model() is uds_model:
+            uds_model.remove_unified_view(v_name, v_schema)
+
+        schema_cache = getattr(self.manager, "_uds_schema_cache", None)
+        if isinstance(schema_cache, dict) and conn_id in schema_cache:
+            cached_views = schema_cache[conn_id].get("unified_views")
+            if isinstance(cached_views, list):
+                target_name = str(v_name or "").strip().lower()
+                target_schema = str(v_schema or "main").strip().lower()
+                filtered_views = []
+                for cached_view in cached_views:
+                    cached_name = str(cached_view.get("view_name") or "").strip().lower()
+                    cached_schema = str(cached_view.get("schema_name") or "main").strip().lower()
+                    if cached_name == target_name and cached_schema == target_schema:
+                        continue
+                    filtered_views.append(cached_view)
+                schema_cache[conn_id]["unified_views"] = filtered_views
+
+        parent_idx = index.parent()
+        if parent_idx.isValid():
+            self.manager.refresh_schema_tree_item(parent_idx, False)
 
     def _open_create_unified_view(self, item_data, index):
         if CreateUnifiedViewDialog is None:

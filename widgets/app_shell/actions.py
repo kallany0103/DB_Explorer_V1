@@ -186,7 +186,7 @@ def build_main_window_actions(main_window):
     main_window.statistics_tool_action = QAction(get_icon("statistics", color="#6366F1"), "Statistics", main_window)
     main_window.statistics_tool_action.triggered.connect(main_window.add_statistics_tab)
 
-    main_window.schema_diff_tool_action = QAction(get_icon("msc.diff", color="#0284c7"), "Schema Compare & Diff Tool", main_window)
+    main_window.schema_diff_tool_action = QAction(get_icon("msc.diff", color="#0284c7"), "Schema Compare && Diff Tool", main_window)
     main_window.schema_diff_tool_action.triggered.connect(lambda: main_window.connection_manager.connection_actions.open_schema_diff_dialog())
 
     main_window.dashboard_action = QAction(get_icon("dashboard", color="#2563EB"), "Dashboard", main_window)

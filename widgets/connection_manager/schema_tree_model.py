@@ -635,10 +635,15 @@ class SchemaTreeModel(QAbstractItemModel):
                 if old_names == new_names:
                     return
                 parent_idx = self.createIndex(idx, 0, existing)
-                if existing.children:
-                    self.beginRemoveRows(parent_idx, 0, len(existing.children) - 1)
+                old_count = len(existing.active_children())
+                if old_count:
+                    self.beginRemoveRows(parent_idx, 0, old_count - 1)
                     existing.children.clear()
+                    existing.visible_children = None
                     self.endRemoveRows()
+                else:
+                    existing.children.clear()
+                    existing.visible_children = None
                 existing.text = uv_node.text
                 if uv_node.children:
                     self.beginInsertRows(parent_idx, 0, len(uv_node.children) - 1)
@@ -648,6 +653,66 @@ class SchemaTreeModel(QAbstractItemModel):
                     self.endInsertRows()
                 self.dataChanged.emit(self.index(idx, 0), self.index(idx, 1))
                 return
+
+    def remove_unified_view(self, view_name: str, schema_name: str = "main") -> bool:
+        """Optimistically remove a deleted unified view node from the tree."""
+        target_name = str(view_name or "").strip().lower()
+        target_schema = str(schema_name or "main").strip().lower()
+        if not target_name:
+            return False
+
+        for root_row, existing in enumerate(self._root.children):
+            if (existing.user_data or {}).get("type") != "unified_views_root":
+                continue
+
+            remove_row: int | None = None
+            for child_row, child in enumerate(existing.children):
+                child_data = child.user_data or {}
+                if child_data.get("type") != "unified_view":
+                    continue
+                child_name = str(child_data.get("table_name") or child.text or "").strip().lower()
+                child_schema = str(child_data.get("schema_name") or "main").strip().lower()
+                if child_name == target_name and child_schema == target_schema:
+                    remove_row = child_row
+                    break
+
+            if remove_row is None:
+                return False
+
+            if existing.visible_children is not None:
+                del existing.children[remove_row]
+                remaining_views = [
+                    child for child in existing.children
+                    if (child.user_data or {}).get("type") == "unified_view"
+                ]
+                existing.text = (
+                    f"Unified Views ({len(remaining_views)})" if remaining_views else "Unified Views"
+                )
+                if not existing.children:
+                    existing.children.append(_make_empty_node("No unified views", existing))
+                self.set_filter(self._filter_text)
+                return True
+
+            parent_idx = self.createIndex(root_row, 0, existing)
+            self.beginRemoveRows(parent_idx, remove_row, remove_row)
+            del existing.children[remove_row]
+            self.endRemoveRows()
+
+            remaining_views = [
+                child for child in existing.children
+                if (child.user_data or {}).get("type") == "unified_view"
+            ]
+            existing.text = (
+                f"Unified Views ({len(remaining_views)})" if remaining_views else "Unified Views"
+            )
+            if not existing.children:
+                self.beginInsertRows(parent_idx, 0, 0)
+                existing.children.append(_make_empty_node("No unified views", existing))
+                self.endInsertRows()
+            self.dataChanged.emit(self.index(root_row, 0), self.index(root_row, 1))
+            return True
+
+        return False
 
     def set_node_children(self, index: QModelIndex, children: list[_SchemaNode]) -> None:
         """Replace children of *index* (e.g. after lazy-loading table columns)."""

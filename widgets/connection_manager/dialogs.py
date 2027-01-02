@@ -1288,6 +1288,7 @@ class ConnectionDialogs:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.getData()
 
+            new_conn_id = None
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
@@ -1295,11 +1296,16 @@ class ConnectionDialogs:
                 self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
 
-            except Exception as e:
+            except Exception as error:
+                if new_conn_id is not None:
+                    try:
+                        db.delete_connection(new_conn_id)
+                    except Exception:
+                        pass
                 QMessageBox.critical(
                     self.manager,
                     "Error",
-                    f"Failed to save UDP:\n{e}"
+                    f"Failed to save UDP:\n{error}"
                 )
 
     def edit_connection(self, item):

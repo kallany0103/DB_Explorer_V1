@@ -106,6 +106,7 @@ class WorksheetToolbar(QWidget):
 
         # Execute
         self.exec_btn = ToolbarActionButton(icon=manager.ws_execute_action.icon())
+        self.exec_btn.setProperty("toolbarVariant", "primary_tint")
         self.exec_btn.setDefaultAction(manager.ws_execute_action)
         self.exec_btn.setIconSize(QSize(16, 16))
         self.exec_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
@@ -113,7 +114,7 @@ class WorksheetToolbar(QWidget):
         apply_menu_style(exec_menu)
         exec_menu.addAction(manager.ws_execute_new_tab_action)
         self.exec_btn.setMenu(exec_menu)
-        self.exec_btn.setFixedSize(54, 32)
+        self.exec_btn.setFixedSize(50, 30)
         layout.addWidget(self.exec_btn)
 
         # Cancel
@@ -221,53 +222,13 @@ class WorksheetToolbar(QWidget):
         # Rows Limit
         self.rows_limit_combo = DropdownToolButton("No Limit")
         self.rows_limit_combo.setObjectName("rows_limit_combo")
-        self.rows_limit_combo.setFixedSize(82, 32)
+        self.rows_limit_combo.setProperty("toolbarVariant", "dropdown")
+        self.rows_limit_combo.setFixedSize(82, 30)
         self.rows_limit_combo.setToolTip("Row Limit: No Limit")
         self.rows_limit_combo.addItems(["No Limit", "100", "500", "1000"])
         self.rows_limit_combo.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
 
         self._current_row_limit = "No Limit"
-
-        def _update_limit_style():
-            self.rows_limit_combo.setStyleSheet("""
-                QToolButton {
-                    border: 1px solid #CBD5E1;
-                    border-radius: 6px;
-                    background-color: #ffffff;
-                    color: #334155;
-                    padding: 0px 16px 0px 4px;
-                    font-size: 8.5pt;
-                }
-                QToolButton:hover {
-                    background-color: #EEF2F6;
-                    border-color: #94A3B8;
-                    color: #0F172A;
-                }
-                QToolButton:pressed {
-                    background-color: #E2E8F0;
-                    border-color: #64748B;
-                }
-                QToolButton::menu-button {
-                    subcontrol-origin: border;
-                    subcontrol-position: right center;
-                    width: 14px;
-                    border: 1px solid transparent;
-                    border-top-right-radius: 6px;
-                    border-bottom-right-radius: 6px;
-                    background-color: transparent;
-                }
-                QToolButton::menu-button:hover, QToolButton::menu-button:open {
-                    background-color: #E2E8F0;
-                    border: 1px solid #94A3B8;
-                    border-left: 1px solid #CBD5E1;
-                }
-                QToolButton::menu-arrow {
-                    image: url(assets/toolbar-chevron-down.svg);
-                    width: 9px;
-                    height: 9px;
-                    subcontrol-position: center center;
-                }
-            """)
 
         def _get_current_limit():
             return self._current_row_limit
@@ -284,7 +245,6 @@ class WorksheetToolbar(QWidget):
                     action.setChecked(True)
                     break
 
-        _update_limit_style()
         self.rows_limit_combo.currentText = _get_current_limit
         self.rows_limit_combo.setCurrentText = _set_current_limit
         _set_current_limit("No Limit")
@@ -309,12 +269,13 @@ class WorksheetToolbar(QWidget):
         self.apply_feature_flags()
 
     def _add_separator(self, layout: QHBoxLayout) -> QFrame:
-        """Add a 16px vertical separator with 10px horizontal clearance on each side."""
-        layout.addSpacing(6)
+        """Add a soft 16px vertical separator with subtle horizontal clearance."""
+        layout.addSpacing(5)
         sep = self.manager.create_vertical_separator()
         sep.setFixedHeight(16)
+        sep.setStyleSheet("QFrame { background-color: #DDE3EA; border: none; max-width: 1px; }")
         layout.addWidget(sep)
-        layout.addSpacing(6)
+        layout.addSpacing(5)
         return sep
 
     def apply_feature_flags(self, flags=None):
