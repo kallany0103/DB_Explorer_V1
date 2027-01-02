@@ -757,10 +757,17 @@ class UDSConnectionDialog(QDialog):
         existing_linked_ids = {
             s.get("linked_connection_id") for s in self._pending_sources if s.get("linked_connection_id")
         }
-        existing_aliases = {
-            db.sanitize_sql_alias(s.get("alias") or s.get("short_name") or s.get("display_name") or "")
-            for s in self._pending_sources
-        }
+        existing_aliases: set[str] = set()
+        for source_record in self._pending_sources:
+            raw_alias = (
+                source_record.get("alias")
+                or source_record.get("short_name")
+                or source_record.get("source_name")
+                or source_record.get("display_name")
+                or ""
+            )
+            if str(raw_alias).strip():
+                existing_aliases.add(db.sanitize_sql_alias(raw_alias))
         skipped_privileged_oracle: list[str] = []
         for list_item, conn, _search_text in self._import_items:
             cid = conn.get("id")
@@ -874,11 +881,47 @@ class UDSConnectionDialog(QDialog):
             self._pending_sources.append(payload)
         return True
 
+    def _validate_pending_sources(self) -> tuple[bool, str, int | None]:
+        """Checks all pending sources for empty entries or duplicate SQL aliases."""
+        seen_source_keys: set[str] = set()
+        for row_index, source_record in enumerate(self._pending_sources):
+            raw_name = str(source_record.get("display_name") or source_record.get("name") or "").strip()
+            raw_alias = str(
+                source_record.get("short_name")
+                or source_record.get("source_name")
+                or source_record.get("alias")
+                or ""
+            ).strip()
+            if not raw_name and not raw_alias:
+                return (
+                    False,
+                    "Please configure or remove the empty data source before saving.",
+                    row_index,
+                )
+            source_key = db.sanitize_sql_alias(raw_alias or raw_name)
+            if source_key in seen_source_keys:
+                return (
+                    False,
+                    (
+                        f"More than one data source uses the SQL Alias '{source_key}'. "
+                        "Please give each data source a unique SQL Alias."
+                    ),
+                    row_index,
+                )
+            seen_source_keys.add(source_key)
+        return True, "", None
+
     def _on_save(self) -> None:
         if not self.name_input.text().strip():
             QMessageBox.warning(self, "Validation", "Please enter a Connection Name.")
             return
         if not self._commit_active_editor_if_needed():
+            return
+        is_valid, error_message, invalid_row = self._validate_pending_sources()
+        if not is_valid:
+            if invalid_row is not None and 0 <= invalid_row < len(self._pending_sources):
+                self.sources_list.setCurrentRow(invalid_row)
+            QMessageBox.warning(self, "Validation", error_message)
             return
         self.source_editor.stop_workers()
         accept_with_loading(

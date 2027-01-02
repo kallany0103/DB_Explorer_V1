@@ -963,7 +963,7 @@ _ORACLE_DIRECTIVE_RE = re.compile(
 
 def _split_non_plsql_chunk(chunk: str) -> list[str]:
     """Split a non-PL/SQL chunk into SQL*Plus directives and semicolon-delimited SQL statements."""
-    import sqlparse
+    from db.inspection.query_context import split_sql_statements
 
     parts: list[str] = []
     sql_buf: list[str] = []
@@ -973,7 +973,7 @@ def _split_non_plsql_chunk(chunk: str) -> list[str]:
         sql_buf.clear()
         if not raw:
             return
-        for stmt in sqlparse.split(raw):
+        for stmt in split_sql_statements(raw, dialect="oracle"):
             cleaned = stmt.strip()
             uncommented = re.sub(r"--[^\n]*", "", cleaned)
             uncommented = re.sub(r"/\*.*?\*/", "", uncommented, flags=re.DOTALL).strip()
@@ -1292,9 +1292,11 @@ _SIMPLE_SELECT_STAR_RE = re.compile(
 
 
 def _is_unsupported_oracle_ref_error(error: Exception) -> bool:
-    """Return True when python-oracledb Thin mode rejects an Oracle REF column (DPY-3006 type 111)."""
+    """Return True when python-oracledb rejects an Oracle REF column (Thin DPY-3006 / Thick DPI-1021)."""
     message = str(error)
-    return "DPY-3006" in message and "111" in message
+    if "DPY-3006" in message and "111" in message:
+        return True
+    return "DPI-1021" in message
 
 
 def _normalize_oracle_identifier(identifier: str | None) -> str:

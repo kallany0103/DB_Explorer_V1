@@ -220,6 +220,18 @@ GET_SEQUENCE_PRIVILEGES = """
 
 #Extension Queries
 
+LIST_EXTENSIONS = """
+    SELECT
+        e.extname as name,
+        e.extversion as version,
+        n.nspname as schema_name,
+        pg_get_userbyid(e.extowner) as owner,
+        obj_description(e.oid, 'pg_extension') as comment
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    ORDER BY e.extname;
+"""
+
 GET_EXTENSION_DETAILS = """
     SELECT 
         e.extname, 

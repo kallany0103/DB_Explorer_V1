@@ -54,6 +54,17 @@ def build_open_table_query(
     return clean_tbl, f"SELECT * FROM {_quote_ident(clean_tbl)};"
 
 
+def _format_oracle_target(item_data: dict[str, Any], table_name: str) -> str:
+    """Return a schema-qualified Oracle table target when schema_name is available."""
+    clean_table = str(table_name or "").strip()
+    if not clean_table or "." in clean_table:
+        return clean_table
+    schema = str(item_data.get("schema_name") or "").strip()
+    if schema:
+        return f"{_quote_ident(schema)}.{_quote_ident(clean_table)}"
+    return clean_table
+
+
 def build_curated_select_template(item_data: dict[str, Any], table_name: str) -> str:
     """Return a curated SELECT template for the given table."""
     code = normalize_connector_code(item_data.get("db_type"))
@@ -68,7 +79,12 @@ def build_curated_select_template(item_data: dict[str, Any], table_name: str) ->
             )
         col_str = ",\n    ".join(cols) if cols != ["*"] else "*"
         return f"SELECT\n    {col_str}\nFROM {table_name}\nLIMIT 1000;\n"
-    target = (format_uds_qualified_name(item_data) if code == "UDP" else None) or table_name
+    if code == "UDP":
+        target = format_uds_qualified_name(item_data) or table_name
+    elif is_oracle(code):
+        target = _format_oracle_target(item_data, table_name)
+    else:
+        target = table_name
     return f"SELECT *\nFROM {target}\nLIMIT 100;\n"
 
 
@@ -76,7 +92,12 @@ def build_select_all_template(code: str, item_data: dict[str, Any], table_name: 
     """Return a SELECT * worksheet template with a connector-appropriate LIMIT."""
     norm = normalize_connector_code(code)
     limit_val = 1000 if norm == "SERVICENOW" else 100
-    target = (format_uds_qualified_name(item_data) if norm == "UDP" else None) or table_name
+    if norm == "UDP":
+        target = format_uds_qualified_name(item_data) or table_name
+    elif is_oracle(norm):
+        target = _format_oracle_target(item_data, table_name)
+    else:
+        target = table_name
     return f"SELECT *\nFROM {target}\nLIMIT {limit_val};\n"
 
 
@@ -113,7 +134,11 @@ def build_table_rows_query(
     elif norm == "EXCEL":
         table_label = table_name
         query = f"SELECT * FROM {_quote_ident(table_name)}"
-    elif is_oracle(norm) or norm in ("SQLITE", "SERVICENOW", "SALESFORCE"):
+    elif is_oracle(norm):
+        target = _format_oracle_target(item_data, table_name)
+        table_label = target
+        query = f"SELECT * FROM {target}"
+    elif norm in ("SQLITE", "SERVICENOW", "SALESFORCE"):
         table_label = table_name
         query = f"SELECT * FROM {table_name}"
     else:
@@ -145,7 +170,8 @@ def build_export_select_query(
         schema_quoted = _quote_ident(schema_name)
         return f"{schema_name}.{table_name}", f"SELECT * FROM {schema_quoted}.{_quote_ident(table_name)}"
     if is_oracle(norm):
-        return str(table_name), f"SELECT * FROM {table_name}"
+        target = _format_oracle_target(item_data, table_name)
+        return target, f"SELECT * FROM {target}"
     clean_tbl = _strip_csv_ext(table_name) if norm == "CSV" else str(table_name)
     return clean_tbl, f"SELECT * FROM {_quote_ident(clean_tbl)}"
 

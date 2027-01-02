@@ -179,6 +179,8 @@ class InspectorWorker(QRunnable):
                 query = pg_queries.LIST_FDWS
             elif group_name == "Languages" or obj_type == "language_root":
                 query = pg_queries.LIST_LANGUAGES
+            elif group_name == "Extensions" or obj_type == "extension_root":
+                query = pg_queries.LIST_EXTENSIONS
             elif group_name == "Sequences":
                 query = pg_queries.LIST_SEQUENCES
             elif group_name.startswith("Columns"):
