@@ -38,15 +38,24 @@ def extract_salesforce_params(data: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
-def _normalize_domain(instance_url: str, domain: str = "login") -> str:
-    """Resolve Salesforce domain from an instance URL or domain string."""
+def _normalize_host(instance_url: str, domain: str = "login") -> str:
+    """Extract a clean Salesforce My Domain host from a full URL or domain string."""
     raw = (instance_url or "").strip()
     if raw:
-        raw = raw.replace("https://", "").replace("http://", "").rstrip("/")
-        if raw.endswith(".my.salesforce.com") or raw.endswith(".salesforce.com"):
-            return raw.split(".salesforce.com")[0]
+        raw = raw.replace("https://", "").replace("http://", "").split("/")[0].strip()
+        if raw.endswith(".lightning.force.com"):
+            raw = raw[: -len(".lightning.force.com")] + ".my.salesforce.com"
         return raw
-    return (domain or "login").strip() or "login"
+    resolved_domain = (domain or "login").strip() or "login"
+    return f"{resolved_domain}.salesforce.com"
+
+
+def _normalize_domain(instance_url: str, domain: str = "login") -> str:
+    """Resolve Salesforce domain from an instance URL or domain string."""
+    raw = _normalize_host(instance_url, domain)
+    if raw.endswith(".my.salesforce.com") or raw.endswith(".salesforce.com"):
+        return raw.split(".salesforce.com")[0]
+    return raw
 
 
 def _create_client(
@@ -69,9 +78,7 @@ def _create_client(
 
     resolved_domain = _normalize_domain(instance_url, domain)
     if client_id and client_secret and not (username and password):
-        host = (instance_url or "").strip().replace("https://", "").replace("http://", "").rstrip("/")
-        if not host:
-            host = f"{resolved_domain}.salesforce.com"
+        host = _normalize_host(instance_url, domain)
         token_url = f"https://{host}/services/oauth2/token"
         payload = urllib.parse.urlencode({
             "grant_type": "client_credentials",
