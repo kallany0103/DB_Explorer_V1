@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any
 
+import duckdb
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 import db
@@ -204,6 +205,17 @@ class UnifiedViewTableColumnsWorker(QRunnable):
                 pass
 
         if stype == "SALESFORCE":
+            try:
+                linked_id = self.ds_data.get("linked_connection_id") or self.ds_data.get("id") or "default"
+                sf_path = DuckDBManager.get_salesforce_duckdb_path(linked_id)
+                if sf_path and os.path.exists(sf_path):
+                    escaped_table = str(self.table_name).replace('"', '""')
+                    with duckdb.connect(sf_path, read_only=True) as sf_conn:
+                        sf_rows = sf_conn.execute(f'DESCRIBE main."{escaped_table}"').fetchall()
+                    if sf_rows:
+                        return [{"name": str(row[0]), "type": str(row[1] or "VARCHAR")} for row in sf_rows]
+            except Exception:
+                pass
             try:
                 from db.engines.salesforce_metadata import (
                     extract_salesforce_params,
