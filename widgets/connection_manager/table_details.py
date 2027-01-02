@@ -467,6 +467,33 @@ class TableDetailsLoader:
 
         self._run_virtual_task(index, model, _fetch, _build, "Error loading CSV columns")
 
+    def _load_excel_columns_virtual(self, index, model: SchemaTreeModel, item_data: dict) -> None:
+        table_name = item_data.get("table_name")
+        conn_data = item_data.get("conn_data")
+        if not table_name or not conn_data:
+            return
+
+        def _fetch():
+            schema = db.get_excel_schema(conn_data) or {}
+            return schema.get(table_name, {}).get("columns", [])
+
+        def _build(columns):
+            if not columns:
+                return [_SchemaNode(text="No columns", is_muted=True)]
+            column_nodes = []
+            for column in columns:
+                column_type = str(column.get("type", ""))
+                column_text = f"{column['name']} ({column_type})" if column_type else column["name"]
+                column_nodes.append(_SchemaNode(
+                    text=column_text,
+                    icon_name="msc.symbol-field",
+                    icon_color="#64748B",
+                    user_data={**item_data, "type": "column", "column_name": column["name"]},
+                ))
+            return column_nodes
+
+        self._run_virtual_task(index, model, _fetch, _build, "Error loading Excel columns")
+
     def _expand_postgres_virtual(self, index, model: SchemaTreeModel, item_data: dict) -> None:
         """Dispatch PostgreSQL lazy-expand operations directly onto the virtual tree model."""
         node = model._node_for_index(index)
@@ -717,6 +744,8 @@ class TableDetailsLoader:
                 self._load_sqlite_columns_virtual(index, uds_model, item_data)
             elif db_t == "csv":
                 self._load_csv_columns_virtual(index, uds_model, item_data)
+            elif db_t == "excel":
+                self._load_excel_columns_virtual(index, uds_model, item_data)
             else:
                 self._load_udp_columns_virtual(index, uds_model)
             return

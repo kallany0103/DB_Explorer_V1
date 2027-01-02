@@ -422,7 +422,7 @@ class CodeEditor(QPlainTextEdit):
             selection = QTextEdit.ExtraSelection()
 
             # You can change the highlight color here
-            lineColor = QColor("#e8f4ff")  # A light blue color
+            lineColor = QColor("#f1f5f9")  # Soft cool slate highlight
             selection.format.setBackground(lineColor)
 
             # This makes the highlight span the entire width of the editor

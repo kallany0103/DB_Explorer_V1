@@ -1,6 +1,42 @@
 # Release Notes — Universal SQL Client
 
-## [v1.45.0] — Latest Update
+## [v1.45.1] — Latest Update
+
+**Release Date:** January 2, 2027  
+**Supported Platforms:** Windows 10/11 (x64)
+
+### What's New
+- Salesforce now works inside Unified Data Plane (UDP).
+- Better Oracle support, including REF columns, LOBs, objects, and unsupported data types.
+- You can now switch storage mode when editing virtual unified views, with automatic duplicate name checks.
+- New one-click installer with a redesigned dark splash screen and updated app icons.
+- Added Inter and JetBrains Mono fonts (JetBrains Mono is now the default editor font).
+- More compact workspace tabs with hover-only close buttons and cleaner tooltips.
+- Added smooth loading spinners and loading states across dialogs.
+
+### Improvements
+- Updated Backup, Restore, ERD, and toolbar styling.
+- Cleaner results grid formatting (styled NULLs and right-aligned numbers).
+- Reorganized Actions and Tools menus and cleaned up unused context menu items.
+- Updated Dashboard, Properties, and Statistics icons.
+- Better reliability for Oracle connection pooling, SQL parsing, and local data/history storage.
+
+### Fixes
+- Fixed Help → Release Notes not opening in installed builds.
+- Fixed nested Explorer refresh and connection lookup issues.
+- Fixed UDP preview summary text and Oracle type errors.
+
+### Known Issues
+- ServiceNow Favorites button takes 2–3 minutes to appear and work.
+- PSQL tool queries are currently not working.
+- Editing table and column data types does not update the database schema (changes only reflect in the results view).
+- The SQL shown in unified views does not work when run as a regular UDP query.
+- Reset Layout conflicts with the worksheet close confirmation, prompting for each open worksheet.
+- Oracle CDB support is not yet added.
+
+---
+
+## [v1.45.0]
 
 **Release Date:** December 23, 2026  
 **Supported Platforms:** Windows 10/11 (x64)

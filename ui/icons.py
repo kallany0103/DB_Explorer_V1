@@ -91,6 +91,9 @@ class AppIcons:
 
 _SVG_ICON_MAP: dict[str, str] = {
     "reset_tree": "assets/reset_tree.svg",
+    "dashboard": "assets/dashboard.svg",
+    "properties": "assets/properties.svg",
+    "statistics": "assets/statistics.svg",
 }
 
 

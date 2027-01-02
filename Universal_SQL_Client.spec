@@ -2,7 +2,7 @@
 import ast
 import pathlib
 import sys
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 _SPEC_DIR = str(pathlib.Path(SPECPATH).resolve())
 if _SPEC_DIR not in sys.path:
@@ -141,17 +141,20 @@ datas = [
     ('databases/hierarchy.db', 'databases'),
     ('tools/duckdb', 'tools/duckdb'),
     ('ui', 'ui'),
+    ('RELEASE_NOTES.md', '.'),
+    ('TECHNICAL_DOCUMENTATION.md', '.'),
 ]
 binaries = []
 hiddenimports = [
     'xlsxwriter',
     'sqlglot',
-    'sqlparse',
     'simple_salesforce',
     'keyring.backends.Windows',
     'PySide6.QtSvg',
 ]
 hiddenimports.extend(hiddenimports_for_enabled_features(ENABLED_FEATURES))
+hiddenimports.extend(collect_submodules('sqlglot.dialects'))
+hiddenimports.extend(collect_submodules('sqlglot.optimizer'))
 
 _pkg_datas, _pkg_binaries, _pkg_hidden = collect_enabled_packages(ENABLED_FEATURES)
 datas += _pkg_datas

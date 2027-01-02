@@ -460,9 +460,9 @@ class BaseConnectionDialog(QDialog):
 
         mgr = getattr(self, "manager", None) or self.parent()
         toast_parent = mgr or self.parent() or self
-        if mgr and hasattr(mgr, "dialogs") and hasattr(mgr.dialogs, "_refresh_after_connection_change"):
+        if mgr and hasattr(mgr, "connection_dialogs") and hasattr(mgr.connection_dialogs, "_refresh_after_connection_change"):
             try:
-                mgr.dialogs._refresh_after_connection_change(result, code=code, refresh_subtree=True)
+                mgr.connection_dialogs._refresh_after_connection_change(result, code=code, refresh_subtree=True)
             except Exception:
                 pass
         elif mgr and hasattr(mgr, "load_data"):

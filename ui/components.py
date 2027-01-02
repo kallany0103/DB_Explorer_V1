@@ -266,6 +266,8 @@ class LoadingOverlay(QWidget):
 
 
 class LoadingButton:
+    _loading_bar_edge_color = "#0284c7"
+    _loading_bar_mid_color = "#38bdf8"
 
     def reserve_loading_width(self, loading_text: str) -> None:
         """Ensure button minimum width fits both idle text and loading text with ellipsis."""
@@ -317,21 +319,21 @@ class LoadingButton:
         self._progress_bar.setTextVisible(False)
         self._progress_bar.setFixedHeight(bar_h)
         self._progress_bar.setGeometry(2, max(0, self.height() - bar_h - 2), max(1, self.width() - 4), bar_h)
-        self._progress_bar.setStyleSheet("""
-            QProgressBar {
+        self._progress_bar.setStyleSheet(f"""
+            QProgressBar {{
                 border: none;
                 background: transparent;
                 border-radius: 1px;
-            }
-            QProgressBar::chunk {
+            }}
+            QProgressBar::chunk {{
                 background: qlineargradient(
                     x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #0284c7,
-                    stop:0.5 #38bdf8,
-                    stop:1 #0284c7
+                    stop:0 {self._loading_bar_edge_color},
+                    stop:0.5 {self._loading_bar_mid_color},
+                    stop:1 {self._loading_bar_edge_color}
                 );
                 border-radius: 1px;
-            }
+            }}
         """)
         self._progress_bar.show()
         self._progress_bar.raise_()
@@ -528,6 +530,9 @@ _AUTO_LOADING_LABELS: dict[str, str] = {
     "rename": "Renaming",
     "apply": "Applying",
     "add": "Adding",
+    "delete": "Deleting",
+    "remove": "Removing",
+    "drop": "Dropping",
 }
 
 
@@ -752,10 +757,155 @@ class PasswordBox(QLineEdit):
         self._password_action.setIcon(self._eye_off_icon if self._password_visible else self._eye_icon)
 
 
+_TOOLBAR_BUTTON_RADIUS = 7.0
+_TOOLBAR_MENU_WIDTH = 16
+_TOOLBAR_ICON_SIZE = 16
+
+
+def _is_button_menu_open(button: QToolButton) -> bool:
+    menu = button.menu()
+    return menu is not None and menu.isVisible()
+
+
+def _resolve_toolbar_colors(button: QToolButton) -> tuple[QColor, Optional[QColor], QColor, QColor]:
+    variant = button.property("toolbarVariant") or "ghost"
+    enabled = button.isEnabled()
+    pressed = button.isDown() or _is_button_menu_open(button)
+    hovered = bool(button.underMouse() or button.property("hovered"))
+    checked = button.isChecked()
+
+    if variant == "primary_tint":
+        text_color = QColor("#15803D") if enabled else QColor("#94A3B8")
+        divider_color = QColor(22, 163, 74, 60)
+        if not enabled:
+            return QColor(Qt.GlobalColor.transparent), None, text_color, divider_color
+        if pressed:
+            return QColor(22, 163, 74, 56), None, text_color, divider_color
+        if hovered:
+            return QColor(22, 163, 74, 41), None, text_color, divider_color
+        return QColor(22, 163, 74, 23), None, text_color, divider_color
+
+    if variant == "dropdown":
+        text_color = QColor("#334155") if enabled else QColor("#94A3B8")
+        divider_color = QColor(15, 23, 42, 26)
+        if not enabled:
+            return QColor("#F8FAFC"), QColor("#E2E8F0"), text_color, divider_color
+        if pressed:
+            return QColor("#EEF2F6"), QColor("#CBD5E1"), QColor("#0F172A"), divider_color
+        if hovered:
+            return QColor("#F8FAFC"), QColor("#CBD5E1"), QColor("#0F172A"), divider_color
+        return QColor("#FFFFFF"), QColor("#DCE3EC"), text_color, divider_color
+
+    # Default "ghost" variant
+    divider_color = QColor(15, 23, 42, 26)
+    if not enabled:
+        return QColor(Qt.GlobalColor.transparent), None, QColor("#94A3B8"), divider_color
+    if pressed:
+        return QColor("#DCE3EC"), None, QColor("#0F172A"), divider_color
+    if checked:
+        return QColor("#E2E8F0"), None, QColor("#0F172A"), divider_color
+    if hovered:
+        return QColor("#E8EDF3"), None, QColor("#0F172A"), divider_color
+    return QColor(Qt.GlobalColor.transparent), None, QColor("#334155"), divider_color
+
+
+def _paint_chevron_down(painter: QPainter, center_x: float, center_y: float, color: QColor) -> None:
+    pen = QPen(color, 1.4)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    path = QPainterPath()
+    path.moveTo(center_x - 3.2, center_y - 1.4)
+    path.lineTo(center_x, center_y + 1.8)
+    path.lineTo(center_x + 3.2, center_y - 1.4)
+    painter.drawPath(path)
+
+
+def _paint_ghost_tool_button(button: QToolButton) -> None:
+    painter = QPainter(button)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    fill_color, border_color, text_color, divider_color = _resolve_toolbar_colors(button)
+    button_rect = QRectF(button.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+    shape = QPainterPath()
+    shape.addRoundedRect(button_rect, _TOOLBAR_BUTTON_RADIUS, _TOOLBAR_BUTTON_RADIUS)
+
+    if fill_color.alpha() > 0:
+        painter.fillPath(shape, fill_color)
+    if border_color is not None:
+        border_pen = QPen(border_color, 1.0)
+        painter.setPen(border_pen)
+        painter.drawPath(shape)
+
+    has_menu_button = (
+        button.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup
+        and button.menu() is not None
+    )
+    hovered_or_active = bool(
+        button.isEnabled()
+        and (button.underMouse() or button.property("hovered") or button.isDown() or _is_button_menu_open(button))
+    )
+    main_right = button.width() - (_TOOLBAR_MENU_WIDTH if has_menu_button else 0)
+    content_rect = QRectF(0.0, 0.0, float(main_right), float(button.height()))
+
+    if has_menu_button:
+        if hovered_or_active:
+            divider_x = float(main_right) + 0.5
+            painter.setPen(QPen(divider_color, 1.0))
+            painter.drawLine(QPoint(int(divider_x), 7), QPoint(int(divider_x), button.height() - 7))
+        chevron_color = QColor("#475569") if button.isEnabled() else QColor("#94A3B8")
+        if button.property("toolbarVariant") == "primary_tint" and button.isEnabled():
+            chevron_color = QColor("#15803D")
+        _paint_chevron_down(
+            painter,
+            float(main_right) + (_TOOLBAR_MENU_WIDTH / 2.0),
+            button.height() / 2.0,
+            chevron_color,
+        )
+
+    style_mode = button.toolButtonStyle()
+    text = button.text() if style_mode != Qt.ToolButtonStyle.ToolButtonIconOnly else ""
+    icon = button.icon() if style_mode != Qt.ToolButtonStyle.ToolButtonTextOnly else QIcon()
+    icon_size = button.iconSize()
+    if not icon_size.isValid() or icon_size.width() <= 0:
+        icon_size = QSize(_TOOLBAR_ICON_SIZE, _TOOLBAR_ICON_SIZE)
+
+    has_icon = not icon.isNull()
+    has_text = bool(text)
+    icon_mode = QIcon.Mode.Normal if button.isEnabled() else QIcon.Mode.Disabled
+    icon_state = QIcon.State.On if button.isChecked() else QIcon.State.Off
+
+    if has_icon and not has_text:
+        icon_x = content_rect.center().x() - (icon_size.width() / 2.0)
+        icon_y = content_rect.center().y() - (icon_size.height() / 2.0)
+        pixmap = icon.pixmap(icon_size, button.devicePixelRatioF(), icon_mode, icon_state)
+        painter.drawPixmap(int(round(icon_x)), int(round(icon_y)), pixmap)
+    elif has_text and not has_icon:
+        painter.setFont(button.font())
+        painter.setPen(text_color)
+        text_rect = content_rect.adjusted(6.0, 0.0, -2.0, 0.0)
+        painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignCenter), text)
+    elif has_icon and has_text:
+        painter.setFont(button.font())
+        text_width = painter.fontMetrics().horizontalAdvance(text)
+        spacing = 5.0
+        total_width = icon_size.width() + spacing + text_width
+        start_x = content_rect.center().x() - (total_width / 2.0)
+        icon_y = content_rect.center().y() - (icon_size.height() / 2.0)
+        pixmap = icon.pixmap(icon_size, button.devicePixelRatioF(), icon_mode, icon_state)
+        painter.drawPixmap(int(round(start_x)), int(round(icon_y)), pixmap)
+        painter.setPen(text_color)
+        text_rect = QRectF(start_x + icon_size.width() + spacing, 0.0, float(text_width + 2), float(button.height()))
+        painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text)
+
+    painter.end()
+
+
 class ActionToolButton(QToolButton):
     """
-    A ToolButton that acts as a dropdown menu, styled consistently 
-    with the application's secondary buttons. Used for 'Edit', 'Explain', etc.
+    A ToolButton that acts as a dropdown menu, styled with anti-aliased
+    Ghost toolbar rendering. Used for 'Edit', 'Explain', etc.
     """
     itemTriggered = Signal(str)
 
@@ -764,7 +914,8 @@ class ActionToolButton(QToolButton):
         self._menu = QMenu(self)
         apply_menu_style(self._menu)
         self.setMenu(self._menu)
-        self.setFixedHeight(32)
+        self.setFixedHeight(30)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.clicked.connect(self.showMenu)
         if text:
@@ -772,75 +923,47 @@ class ActionToolButton(QToolButton):
         if icon:
             self.setIcon(icon)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._update_style()
+        self.setStyleSheet("QToolButton { background: transparent; border: none; }")
 
     def _update_style(self):
-        is_icon_only = self.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly or not self.text()
-        pad_left = 0 if is_icon_only else 8
-        pad_right = 16 if is_icon_only else 24
-        self.setStyleSheet(f"""
-            QToolButton {{
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                background-color: #ffffff;
-                color: #334155;
-                padding: 0px {pad_right}px 0px {pad_left}px;
-                font-size: 9pt;
-            }}
-            QToolButton:hover {{
-                background-color: #EEF2F6;
-                border-color: #94A3B8;
-                color: #0F172A;
-            }}
-            QToolButton:pressed {{
-                background-color: #E2E8F0;
-                border-color: #64748B;
-            }}
-            QToolButton::menu-button {{
-                subcontrol-origin: border;
-                subcontrol-position: right center;
-                width: 16px;
-                border: 1px solid transparent;
-                border-top-right-radius: 6px;
-                border-bottom-right-radius: 6px;
-                background-color: transparent;
-            }}
-            QToolButton::menu-button:hover, QToolButton::menu-button:open {{
-                background-color: #E2E8F0;
-                border: 1px solid #94A3B8;
-                border-left: 1px solid #CBD5E1;
-            }}
-            QToolButton::menu-arrow {{
-                image: url(assets/toolbar-chevron-down.svg);
-                width: 10px;
-                height: 10px;
-                subcontrol-position: center center;
-            }}
-        """)
+        self.update()
+
+    def paintEvent(self, event):
+        _paint_ghost_tool_button(self)
+
+    def enterEvent(self, event):
+        self.setProperty("hovered", True)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.setProperty("hovered", False)
+        self.update()
+        super().leaveEvent(event)
 
     def setToolButtonStyle(self, style):
         super().setToolButtonStyle(style)
-        self._update_style()
+        self.update()
 
     def setText(self, text):
         super().setText(text)
-        self._update_style()
-        
+        self.update()
+
     def addItems(self, items):
         for item in items:
             self.addItem(item)
-            
+
     def addItem(self, text, icon=None, data=None):
         action = QAction(text, self)
         if icon:
             action.setIcon(icon)
         if data:
             action.setData(data)
-        
+
         action.triggered.connect(lambda checked=False, t=text: self._on_action_triggered(t))
         self._menu.addAction(action)
         return action
-        
+
     def _on_action_triggered(self, text):
         self.itemTriggered.emit(text)
 
@@ -928,7 +1051,7 @@ class NavigationTabButton(QPushButton):
 class ToolbarActionButton(QToolButton):
     """
     A standard tool button for main toolbars (e.g., Open, Save, Execute).
-    Uses icon + text underneath or beside.
+    Rendered with anti-aliased Ghost QPainter styling.
     """
     def __init__(self, text=None, icon=None, parent=None):
         super().__init__(parent)
@@ -937,88 +1060,55 @@ class ToolbarActionButton(QToolButton):
         if icon:
             self.setIcon(icon)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.setFixedSize(32, 32)
+        self.setFixedSize(30, 30)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        self._update_style()
+        self.setStyleSheet("QToolButton { background: transparent; border: none; }")
 
     def setPopupMode(self, mode):
         super().setPopupMode(mode)
-        self._update_style()
+        self.update()
 
     def _update_style(self):
-        pad_right = 16 if self.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup else 0
-        self.setStyleSheet(f"""
-            QToolButton {{
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                background-color: #ffffff;
-                color: #334155;
-                padding: 0px {pad_right}px 0px 0px;
-                font-size: 9pt;
-            }}
-            QToolButton:hover, QToolButton[hovered="true"] {{
-                background-color: #EEF2F6;
-                border-color: #94A3B8;
-            }}
-            QToolButton:pressed {{
-                background-color: #E2E8F0;
-                border-color: #64748B;
-            }}
-            QToolButton::menu-button {{
-                subcontrol-origin: border;
-                subcontrol-position: right center;
-                width: 16px;
-                border: 1px solid transparent;
-                border-top-right-radius: 6px;
-                border-bottom-right-radius: 6px;
-                background-color: transparent;
-            }}
-            QToolButton::menu-button:hover, QToolButton::menu-button:open {{
-                background-color: #E2E8F0;
-                border: 1px solid #94A3B8;
-                border-left: 1px solid #CBD5E1;
-            }}
-            QToolButton::menu-arrow {{
-                image: url(assets/toolbar-chevron-down.svg);
-                width: 10px;
-                height: 10px;
-                subcontrol-position: center center;
-            }}
-        """)
+        self.update()
+
+    def paintEvent(self, event):
+        _paint_ghost_tool_button(self)
 
     def enterEvent(self, event):
         self.setProperty("hovered", True)
-        self.style().unpolish(self)
-        self.style().polish(self)
+        self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self.setProperty("hovered", False)
-        self.style().unpolish(self)
-        self.style().polish(self)
+        self.update()
         super().leaveEvent(event)
 
 
-class DangerButton(QPushButton):
+class DangerButton(QPushButton, LoadingButton):
     """
     A button for destructive actions like Delete, Drop, Remove.
     Features a red aesthetic.
     """
+    _loading_bar_edge_color = "#dc2626"
+    _loading_bar_mid_color = "#f87171"
+
     def __init__(self, text_or_icon, text=None, parent=None):
         if isinstance(text_or_icon, QIcon):
             super().__init__(text_or_icon, text if text else "", parent)
         else:
             super().__init__(text_or_icon, parent)
-            
+
         self.setStyleSheet("""
             QPushButton {
-                min-height: 26px;
-                padding: 4px 12px;
+                min-height: 22px;
+                padding: 3px 12px;
                 border: 1px solid #dc2626;
                 border-radius: 4px;
                 background-color: #ef4444;
                 color: #ffffff;
-                font-weight: 600;
+                font-weight: 400;
+                font-size: 9pt;
             }
             QPushButton:hover {
                 background-color: #dc2626;
@@ -1030,7 +1120,16 @@ class DangerButton(QPushButton):
                 background-color: #fca5a5;
                 border-color: #fca5a5;
             }
+            QPushButton[loading="true"],
+            QPushButton[loading="true"]:disabled {
+                background-color: #fee2e2;
+                color: #b91c1c;
+                border-color: #fca5a5;
+            }
         """)
+        idle_key = self.text().strip().lower()
+        if idle_key in _AUTO_LOADING_LABELS:
+            self.reserve_loading_width(_AUTO_LOADING_LABELS[idle_key])
 
 
 class LinkButton(QPushButton):
@@ -1398,12 +1497,32 @@ class ConfirmDialog(QDialog):
             self._confirm_btn = DangerButton(confirm_text)
         else:
             self._confirm_btn = PrimaryButton(confirm_text)
-        self._confirm_btn.setMinimumWidth(80)
+        button_width = max(
+            80,
+            self._cancel_btn.minimumWidth(),
+            self._confirm_btn.minimumWidth(),
+        )
+        self._cancel_btn.setMinimumWidth(button_width)
+        self._confirm_btn.setMinimumWidth(button_width)
         self._confirm_btn.setDefault(True)
-        self._confirm_btn.clicked.connect(self.accept)
+        self._confirm_btn.clicked.connect(self._on_confirm_clicked)
         btn_layout.addWidget(self._confirm_btn)
 
         layout.addLayout(btn_layout)
+
+    def _on_confirm_clicked(self) -> None:
+        """Show button loading animation before accepting the confirmation dialog."""
+        loading_label = _AUTO_LOADING_LABELS.get(
+            self._confirm_btn.text().strip().lower(),
+            "Working",
+        )
+        accept_with_loading(
+            self,
+            self._confirm_btn,
+            text=loading_label,
+            delay_ms=320,
+            disable_widgets=[self._cancel_btn],
+        )
 
     @classmethod
     def confirm(

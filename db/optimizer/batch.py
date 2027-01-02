@@ -9,8 +9,7 @@ from dataclasses import dataclass, field
 import logging
 from typing import List, Optional, Tuple
 
-import sqlparse
-
+from db.inspection.query_context import split_sql_statements
 from db.optimizer.cost_evaluator import evaluate_variant_costs
 from db.optimizer.engine import OptimizationResult, analyze_query
 from db.optimizer.variants import QueryVariant, generate_query_variants
@@ -51,13 +50,13 @@ class BatchOptimizationSummary:
     full_optimized_script: str
 
 
-def split_script_statements(script_text: str) -> List[Tuple[int, str]]:
+def split_script_statements(script_text: str, dialect: Optional[str] = None) -> List[Tuple[int, str]]:
     """Splits a multi-statement SQL script into individual statements with line numbers."""
     if not script_text or not script_text.strip():
         return []
 
     statements: List[Tuple[int, str]] = []
-    raw_stmts = sqlparse.split(script_text)
+    raw_stmts = split_sql_statements(script_text, dialect=dialect)
     current_char = 0
 
     for s in raw_stmts:
@@ -81,7 +80,7 @@ def analyze_batch_workload(
     conn_data: Optional[dict] = None,
 ) -> BatchOptimizationSummary:
     """Analyzes all statements in a workload script and generates a prioritized report."""
-    raw_statements = split_script_statements(script_text)
+    raw_statements = split_script_statements(script_text, dialect=dialect)
     if not raw_statements:
         return BatchOptimizationSummary(
             total_statements=0,

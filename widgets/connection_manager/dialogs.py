@@ -297,23 +297,27 @@ class ConnectionDialogs:
         """Return the source QModelIndex for a connection node matching conn_id."""
         if conn_id is None or not hasattr(self.manager, "model"):
             return None
-        model = self.manager.model
-        for type_row in range(model.rowCount()):
-            type_item = model.item(type_row)
-            if not type_item:
-                continue
-            for group_row in range(type_item.rowCount()):
-                group_item = type_item.child(group_row)
-                if not group_item:
+
+        def _search(parent_item):
+            for row in range(parent_item.rowCount()):
+                child_item = parent_item.child(row)
+                if not child_item:
                     continue
-                for conn_row in range(group_item.rowCount()):
-                    conn_item = group_item.child(conn_row)
-                    if not conn_item:
-                        continue
-                    item_data = conn_item.data(Qt.ItemDataRole.UserRole)
-                    if isinstance(item_data, dict) and item_data.get("id") == conn_id:
-                        return conn_item.index()
-        return None
+                node_type = child_item.data(Qt.ItemDataRole.UserRole + 2)
+                item_data = child_item.data(Qt.ItemDataRole.UserRole)
+                if (
+                    node_type in ("CONNECTION", None)
+                    and isinstance(item_data, dict)
+                    and item_data.get("id") == conn_id
+                ):
+                    return child_item.index()
+                if child_item.hasChildren():
+                    found_index = _search(child_item)
+                    if found_index is not None:
+                        return found_index
+            return None
+
+        return _search(self.manager.model.invisibleRootItem())
 
     def _refresh_after_connection_change(self, conn_data: dict, code: str = "", refresh_subtree: bool = True) -> None:
         """Invalidate stale pools/caches, reload Explorer tree & comboboxes, and refresh subtree."""
@@ -1284,6 +1288,7 @@ class ConnectionDialogs:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.getData()
 
+            new_conn_id = None
             try:
                 conn_name = data.get("name", "Connection")
                 new_conn_id = db.add_connection(data, connection_group_id)
@@ -1291,11 +1296,16 @@ class ConnectionDialogs:
                 self._reload_and_expand_group(parent_item, connection_id=new_conn_id)
                 ToastNotification.show_toast(self.manager, f"'{conn_name}' created successfully!", kind="success")
 
-            except Exception as e:
+            except Exception as error:
+                if new_conn_id is not None:
+                    try:
+                        db.delete_connection(new_conn_id)
+                    except Exception:
+                        pass
                 QMessageBox.critical(
                     self.manager,
                     "Error",
-                    f"Failed to save UDP:\n{e}"
+                    f"Failed to save UDP:\n{error}"
                 )
 
     def edit_connection(self, item):

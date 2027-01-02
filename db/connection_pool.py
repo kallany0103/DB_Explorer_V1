@@ -475,7 +475,7 @@ def close_all_pools():
     with _oracle_pools_lock:
         for pool in _oracle_connection_pools.values():
             try:
-                pool.close()
+                pool.close(force=True)
             except Exception:
                 pass
         _oracle_connection_pools.clear()
@@ -553,7 +553,7 @@ def invalidate_oracle_pool(conn_params: Dict) -> bool:
             pool = _oracle_connection_pools.pop(target_key, None)
             if pool is not None:
                 try:
-                    pool.close()
+                    pool.close(force=True)
                 except Exception:
                     pass
                 evicted = True
@@ -569,7 +569,7 @@ def invalidate_oracle_pool(conn_params: Dict) -> bool:
             p = _oracle_connection_pools.pop(k, None)
             if p is not None:
                 try:
-                    p.close()
+                    p.close(force=True)
                 except Exception:
                     pass
                 evicted = True
@@ -580,7 +580,7 @@ def invalidate_oracle_pool(conn_params: Dict) -> bool:
 
 
 def get_or_create_oracle_pool(conn_params: Dict,
-                              min_connections: int = 2,
+                              min_connections: int = 0,
                               max_connections: int = 5) -> Any:  # returns oracledb.ConnectionPool
     """
     Get or create a native connection pool for Oracle.
@@ -634,6 +634,10 @@ def get_or_create_oracle_pool(conn_params: Dict,
                 "max": max_connections,
                 "increment": 1,
                 "tcp_connect_timeout": 5,
+                "ping_interval": 60,
+                "expire_time": 10,
+                "getmode": _oracledb.POOL_GETMODE_TIMEDWAIT,
+                "wait_timeout": 10000,
             }
             if mode != _oracledb.AUTH_MODE_DEFAULT:
                 pool_kwargs["mode"] = mode

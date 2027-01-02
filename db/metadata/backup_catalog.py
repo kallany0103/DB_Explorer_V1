@@ -17,24 +17,25 @@ def fetch_pg_backup_objects(conn_data: dict[str, Any]) -> dict[str, list[str]]:
 
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT nspname FROM pg_namespace "
-            "WHERE nspname NOT LIKE 'pg_%' AND nspname != 'information_schema' "
-            "ORDER BY nspname"
+            """
+            SELECT n.nspname, obj.obj_name
+            FROM pg_namespace n
+            LEFT JOIN (
+                SELECT schemaname, tablename AS obj_name FROM pg_tables
+                UNION
+                SELECT schemaname, viewname AS obj_name FROM pg_views
+            ) obj ON obj.schemaname = n.nspname
+            WHERE n.nspname NOT LIKE 'pg_%'
+              AND n.nspname != 'information_schema'
+            ORDER BY n.nspname, obj.obj_name
+            """
         )
-        schemas = [row[0] for row in cursor.fetchall()]
 
         result: dict[str, list[str]] = {}
-        for schema in schemas:
-            cursor.execute(
-                """
-                SELECT tablename FROM pg_tables WHERE schemaname = %s
-                UNION
-                SELECT viewname FROM pg_views WHERE schemaname = %s
-                ORDER BY 1
-                """,
-                (schema, schema),
-            )
-            result[schema] = [row[0] for row in cursor.fetchall()]
+        for schema_name, object_name in cursor.fetchall():
+            tables = result.setdefault(schema_name, [])
+            if object_name is not None:
+                tables.append(object_name)
         cursor.close()
         return result
     finally:

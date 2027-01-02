@@ -8,7 +8,7 @@ import multiprocessing
 from utils.installer_hooks import is_first_run
 from utils.installer_hooks import run_velopack_app
 
-os.environ["QT_QPA_PLATFORM"] = "windows:darkmode=0:fontengine=freetype"
+os.environ["QT_QPA_PLATFORM"] = "windows:darkmode=0"
 # Suppress harmless Qt font warnings (legacy bitmap fonts and OpenType script fallbacks for Segoe UI Variable)
 _FONT_LOGGING_RULES = "qt.qpa.fonts.warning=false;qt.text.font.db=false;qt.text.font.db.warning=false"
 if "QT_LOGGING_RULES" in os.environ:
@@ -34,7 +34,8 @@ from utils.logging_setup import setup_logging  # noqa: E402
 
 # The AppMutex name must match the AppMutex directive in Universal_SQL_Client.iss.
 # Holding this mutex lets the installer/uninstaller detect a running instance.
-_APP_MUTEX_NAME = APP_MUTEX_NAME
+# Non-frozen (dev) runs use a separate mutex so they can run alongside an installed build.
+_APP_MUTEX_NAME = APP_MUTEX_NAME if getattr(sys, "frozen", False) else f"{APP_MUTEX_NAME}_Dev"
 _app_mutex_handle = None
 
 

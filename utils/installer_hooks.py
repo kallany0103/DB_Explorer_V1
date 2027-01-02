@@ -145,9 +145,32 @@ def _build_uninstall_dialog():
             background-color: #1A73E8;
             border: none;
         }
+        QFrame#topAccent[destructive="true"] {
+            background-color: #DC2626;
+        }
         QFrame#rowDivider {
             background-color: #E5E7EB;
             border: none;
+        }
+        QWidget#optionRow {
+            background-color: transparent;
+            border-radius: 6px;
+        }
+        QWidget#optionRow:hover {
+            background-color: #F8F9FA;
+        }
+        QCheckBox#selectAllChk {
+            color: #5F6368;
+            font-size: 8.5pt;
+            font-weight: 400;
+        }
+        QCheckBox#selectAllChk:hover {
+            color: #202124;
+        }
+        QLabel#footerHint {
+            color: #5F6368;
+            font-size: 8.5pt;
+            font-weight: 400;
         }
         QLabel#dialogTitle {
             color: #202124;
@@ -202,6 +225,7 @@ def _build_uninstall_dialog():
 
     accent = QFrame()
     accent.setObjectName("topAccent")
+    accent.setProperty("destructive", False)
     accent.setFixedHeight(3)
     root.addWidget(accent)
 
@@ -213,7 +237,7 @@ def _build_uninstall_dialog():
     # Header with real app icon
     header_row = QHBoxLayout()
     header_row.setSpacing(14)
-    icon_path = pathlib.Path(__file__).resolve().parent.parent / "assets" / "sql_icon.png"
+    icon_path = pathlib.Path(__file__).resolve().parent.parent / "assets" / "app_icon.png"
     if icon_path.exists():
         dialog.setWindowIcon(QIcon(str(icon_path)))
         icon_lbl = QLabel()
@@ -233,7 +257,7 @@ def _build_uninstall_dialog():
     title_lbl = QLabel(f"Removing {APP_NAME}")
     title_lbl.setObjectName("dialogTitle")
     sub_lbl = QLabel(
-        "App files are being removed. Select any saved data to delete as well — unchecked items are kept."
+        "App files are being removed. You can keep saved data if you plan to reinstall later."
     )
     sub_lbl.setObjectName("dialogSubtitle")
     sub_lbl.setWordWrap(True)
@@ -249,7 +273,9 @@ def _build_uninstall_dialog():
     sec_lbl = QLabel("YOUR DATA")
     sec_lbl.setObjectName("sectionHeader")
     chk_all = QCheckBox("Select all")
-    chk_all.setStyleSheet("QCheckBox { color: #5F6368; font-size: 8.5pt; }")
+    chk_all.setObjectName("selectAllChk")
+    chk_all.setTristate(True)
+    chk_all.setCursor(Qt.CursorShape.PointingHandCursor)
     section_row.addWidget(sec_lbl)
     section_row.addStretch()
     section_row.addWidget(chk_all)
@@ -263,14 +289,29 @@ def _build_uninstall_dialog():
         div.setFixedHeight(1)
         body.addWidget(div)
 
+    class _ClickableOptionRow(QWidget):
+        def __init__(self, checkbox: QCheckBox) -> None:
+            super().__init__()
+            self._checkbox = checkbox
+            self.setObjectName("optionRow")
+            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def mouseReleaseEvent(self, event) -> None:
+            if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+                self._checkbox.toggle()
+                event.accept()
+                return
+            super().mouseReleaseEvent(event)
+
     def _add_option_row(label_text: str, desc_text: str) -> QCheckBox:
-        row_widget = QWidget()
-        row_widget.setObjectName("optionRow")
+        chk = QCheckBox()
+        chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        row_widget = _ClickableOptionRow(chk)
         row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(0, 10, 0, 10)
+        row_layout.setContentsMargins(6, 10, 6, 10)
         row_layout.setSpacing(10)
 
-        chk = QCheckBox()
         row_layout.addWidget(chk, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         text_col = QVBoxLayout()
@@ -289,12 +330,12 @@ def _build_uninstall_dialog():
 
     _add_divider()
     chk_connections = _add_option_row(
-        "Saved Connections & Query History",
-        "Database connections, workspaces, and query logs",
+        "Saved Connections & Workspaces",
+        "Database connections, virtual views, and query history",
     )
     _add_divider()
     chk_settings = _add_option_row(
-        "Application Settings & Preferences",
+        "Application Settings",
         "User preferences, appearance themes, and console history",
     )
     _add_divider()
@@ -306,49 +347,75 @@ def _build_uninstall_dialog():
 
     item_checks = (chk_connections, chk_settings, chk_credentials)
 
-    def _toggle_all(state: int) -> None:
-        checked = state == Qt.CheckState.Checked.value
-        for c in item_checks:
-            c.blockSignals(True)
-            c.setChecked(checked)
-            c.blockSignals(False)
+    def _refresh_style(widget: QWidget) -> None:
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+    def _update_confirm_button() -> None:
+        selected_count = sum(1 for item_check in item_checks if item_check.isChecked())
+        has_selection = selected_count > 0
+        if selected_count == 0:
+            button_label = "Keep Data && Finish"
+        elif selected_count == len(item_checks):
+            button_label = "Delete All && Finish"
+        elif selected_count == 1:
+            button_label = "Delete 1 Item && Finish"
+        else:
+            button_label = f"Delete {selected_count} Items && Finish"
+        confirm_btn.setText(button_label)
+        confirm_btn.setProperty("destructive", has_selection)
+        accent.setProperty("destructive", has_selection)
+        _refresh_style(confirm_btn)
+        _refresh_style(accent)
+
+    def _toggle_all() -> None:
+        # Clicking from Unchecked or PartiallyChecked selects all; clicking from Checked clears all.
+        next_checked = chk_all.checkState() != Qt.CheckState.Unchecked
+        if chk_all.checkState() == Qt.CheckState.PartiallyChecked:
+            next_checked = True
+        chk_all.blockSignals(True)
+        chk_all.setCheckState(Qt.CheckState.Checked if next_checked else Qt.CheckState.Unchecked)
+        chk_all.blockSignals(False)
+        for item_check in item_checks:
+            item_check.blockSignals(True)
+            item_check.setChecked(next_checked)
+            item_check.blockSignals(False)
+        _update_confirm_button()
 
     def _sync_select_all() -> None:
+        selected_count = sum(1 for item_check in item_checks if item_check.isChecked())
         chk_all.blockSignals(True)
-        chk_all.setChecked(all(c.isChecked() for c in item_checks))
+        if selected_count == 0:
+            chk_all.setCheckState(Qt.CheckState.Unchecked)
+        elif selected_count == len(item_checks):
+            chk_all.setCheckState(Qt.CheckState.Checked)
+        else:
+            chk_all.setCheckState(Qt.CheckState.PartiallyChecked)
         chk_all.blockSignals(False)
+        _update_confirm_button()
 
-    chk_all.stateChanged.connect(_toggle_all)
-    for c in item_checks:
-        c.stateChanged.connect(_sync_select_all)
+    chk_all.clicked.connect(_toggle_all)
+    for item_check in item_checks:
+        item_check.stateChanged.connect(_sync_select_all)
 
     body.addSpacing(20)
 
     # Footer button (single clear action — Velopack uninstall cannot be cancelled from a hook)
     footer = QHBoxLayout()
     footer.setSpacing(8)
+    footer_hint = QLabel("Closing keeps all data")
+    footer_hint.setObjectName("footerHint")
+    footer.addWidget(footer_hint)
     footer.addStretch()
     confirm_btn = QPushButton("Keep Data && Finish")
     confirm_btn.setObjectName("confirmBtn")
     confirm_btn.setFixedWidth(190)
+    confirm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     confirm_btn.setProperty("destructive", False)
     confirm_btn.setDefault(True)
     confirm_btn.clicked.connect(dialog.accept)
     footer.addWidget(confirm_btn)
     body.addLayout(footer)
-
-    def _update_confirm_button() -> None:
-        has_selection = any(c.isChecked() for c in item_checks)
-        confirm_btn.setText(
-            "Delete Selected && Finish" if has_selection else "Keep Data && Finish"
-        )
-        confirm_btn.setProperty("destructive", has_selection)
-        confirm_btn.style().unpolish(confirm_btn)
-        confirm_btn.style().polish(confirm_btn)
-
-    chk_all.stateChanged.connect(_update_confirm_button)
-    for c in item_checks:
-        c.stateChanged.connect(_update_confirm_button)
 
     return dialog, chk_connections, chk_settings, chk_credentials
 

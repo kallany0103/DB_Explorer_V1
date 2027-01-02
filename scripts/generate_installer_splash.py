@@ -6,6 +6,7 @@ stays in sync with every release.
 
 from __future__ import annotations
 
+import argparse
 import pathlib
 import sys
 
@@ -33,12 +34,12 @@ from app_info import APP_VERSION  # noqa: E402
 _WIDTH = 600
 _HEIGHT = 360
 _STATUS_TEXT = "Installing and preparing your workspace..."
-_ICON_PNG = _ROOT / "assets" / "sql_icon.png"
+_ICON_PNG = _ROOT / "assets" / "app_icon.png"
 _ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
 def generate_multi_res_ico(output_path: pathlib.Path) -> pathlib.Path:
-    """Generate a crisp multi-resolution Windows .ico directly from sql_icon.png."""
+    """Generate a crisp multi-resolution Windows .ico directly from app_icon.png."""
     base = Image.open(_ICON_PNG).convert("RGBA")
     largest_size = max(_ICO_SIZES)
     largest = base.resize((largest_size, largest_size), Image.Resampling.LANCZOS)
@@ -198,12 +199,28 @@ def generate_splash_png(output_path: pathlib.Path) -> pathlib.Path:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate installer splash PNG and optional multi-res ICO.")
+    parser.add_argument(
+        "--output-dir",
+        type=pathlib.Path,
+        default=_ROOT / "assets",
+        help="Directory to write generated assets (defaults to assets/).",
+    )
+    parser.add_argument(
+        "--splash-only",
+        action="store_true",
+        help="Generate only installer_splash.png without overwriting app_icon.ico.",
+    )
+    args = parser.parse_args()
+
     app = QApplication.instance() or QApplication([])
     del app
 
-    ico_out = generate_multi_res_ico(_ROOT / "assets" / "app_icon.ico")
-    splash_out = generate_splash_png(_ROOT / "assets" / "installer_splash.png")
-    print(f"Generated {ico_out} ({ico_out.stat().st_size} bytes, sizes={_ICO_SIZES})")
+    output_dir = args.output_dir.resolve()
+    if not args.splash_only:
+        ico_out = generate_multi_res_ico(output_dir / "app_icon.ico")
+        print(f"Generated {ico_out} ({ico_out.stat().st_size} bytes, sizes={_ICO_SIZES})")
+    splash_out = generate_splash_png(output_dir / "installer_splash.png")
     print(f"Generated {splash_out} (v{APP_VERSION}, {splash_out.stat().st_size} bytes)")
 
 

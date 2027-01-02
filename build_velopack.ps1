@@ -31,10 +31,12 @@ $AppVersion = (& .\venv\Scripts\python.exe -c "from app_info import APP_VERSION;
 $PackId = (& .\venv\Scripts\python.exe -c "from app_info import VELOPACK_PACK_ID; print(VELOPACK_PACK_ID)").Trim()
 $AppName = (& .\venv\Scripts\python.exe -c "from app_info import APP_NAME; print(APP_NAME)").Trim()
 
-Write-Host "Generating vector-sharp icon and installer splash for v$AppVersion..."
-& .\venv\Scripts\python.exe ".\scripts\generate_installer_splash.py"
+Write-Host "Generating versioned installer splash for v$AppVersion..."
+$GeneratedSplash = ".\build\installer_splash.png"
+& .\venv\Scripts\python.exe ".\scripts\generate_installer_splash.py" --splash-only --output-dir ".\build"
 if ($LASTEXITCODE -ne 0) {
-    Write-Warning "Asset generation failed; falling back to existing assets."
+    Write-Warning "Splash generation failed; falling back to assets\installer_splash.png."
+    $GeneratedSplash = ".\assets\installer_splash.png"
 }
 
 Write-Host "Building PyInstaller bundle for $AppName v$AppVersion..."
@@ -84,9 +86,9 @@ $VpkArgs = @(
     "--outputDir", $OutputDir
 )
 
-if (Test-Path ".\assets\installer_splash.png") {
+if (Test-Path $GeneratedSplash) {
     # Use Velopack's real determinate progress bar (fills once from 0% -> 100%).
-    $VpkArgs += @("--splashImage", ".\assets\installer_splash.png", "--splashProgressColor", "#38BDF8")
+    $VpkArgs += @("--splashImage", $GeneratedSplash, "--splashProgressColor", "#38BDF8")
 }
 
 & $VpkExe @VpkArgs

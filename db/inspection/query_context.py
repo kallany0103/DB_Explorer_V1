@@ -1,5 +1,8 @@
 import re
 
+import sqlglot
+from sqlglot.tokens import TokenType
+
 from db.constants import (
     ORACLE_SYSTEM_NAME_PREFIXES as _ORACLE_SYSTEM_NAME_PREFIXES,
     ORACLE_SYSTEM_OWNERS as _ORACLE_SYSTEM_OWNERS,
@@ -50,6 +53,28 @@ COMPLEX_FROM_PATTERN = re.compile(r"\bJOIN\b|\bUNION\b|\bINTERSECT\b|\bEXCEPT\b"
 
 def strip_sql_comments(query):
     return COMMENT_PATTERN.sub("", query or "")
+
+
+def split_sql_statements(sql: str, dialect: str | None = None) -> list[str]:
+    """Split *sql* on top-level semicolons using sqlglot's lexer, preserving exact source slices."""
+    if not sql or not sql.strip():
+        return []
+
+    tokens = sqlglot.tokenize(sql, dialect=dialect)
+    statements: list[str] = []
+    start_pos = 0
+
+    for token in tokens:
+        if token.token_type == TokenType.SEMICOLON:
+            chunk = sql[start_pos : token.start].strip()
+            if chunk:
+                statements.append(chunk)
+            start_pos = token.end + 1
+
+    trailing = sql[start_pos:].strip()
+    if trailing:
+        statements.append(trailing)
+    return statements
 
 
 def strip_identifier_quotes(identifier):
